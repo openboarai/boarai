@@ -107,7 +107,20 @@ class AIExecutor(BaseTaskExecutor):
                 if hasattr(session, "ensure_session_capability_inject"):
                     session.ensure_session_capability_inject()
                 session.add_message("user", prompt)
+                # Unattended runs never reach the interactive title path, so a
+                # session auto-created here would stay "New Session" forever.
+                # The task title is the human-chosen label for this schedule;
+                # the prompt is the fallback. The helper no-ops unless the title
+                # is still a placeholder, so a session the user renamed is never
+                # clobbered on the next scheduled run.
+                titled = False
+                if hasattr(session, "maybe_auto_title_from_user"):
+                    titled = session.maybe_auto_title_from_user(
+                        (getattr(task, "title", "") or prompt or "")
+                    )
                 await session_manager.save_session(session_id)
+                if titled:
+                    await self._broadcast_title(session_id, session.title)
 
             loop = asyncio.get_running_loop()
             completion_future = loop.create_future()
@@ -187,6 +200,25 @@ class AIExecutor(BaseTaskExecutor):
             return TaskResult(success=False, error=str(e), exit_code=-1)
         finally:
             self._run_ids.pop(task.task_id, None)
+
+    @staticmethod
+    async def _broadcast_title(session_id: str, title: str) -> None:
+        """Publish session.updated so open clients pick the new title up.
+
+        This path has no HTTP/WS layer to lean on (the task runs unattended),
+        so it publishes on the bus — serve.py forwards session.* to every
+        socket. Payload shape matches SessionManager.update_session_fields.
+        """
+        try:
+            from boarai.core.event import EventType, publish_event
+
+            await publish_event(
+                EventType.SESSION_UPDATED,
+                {"session_id": session_id, "changes": {"title": title}},
+                "task_ai_executor",
+            )
+        except Exception as e:  # noqa: BLE001 — a missed rename is not a failure
+            logger.debug(f"Could not broadcast title for session {session_id}: {e}")
 
     async def cancel(self, task_id: str) -> bool:
         self._cancelled.add(task_id)

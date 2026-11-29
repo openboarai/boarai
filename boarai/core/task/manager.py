@@ -218,6 +218,14 @@ class TaskManager:
                     if s:
                         sid = getattr(s, "session_id", None) or getattr(s, "id", None) or str(getattr(s, "id", ""))
                         task.session_id = sid
+                        # Name it from the task title right away: this session is
+                        # listed before the first scheduled run ever happens, and
+                        # "New Session" says nothing about which task owns it.
+                        # create_session alone does not persist, so save here or
+                        # the title dies with the process.
+                        if title and getattr(s, "is_default_title", False):
+                            s.title = s.generate_title(title) or title
+                        await self._session_manager.save_session(sid)
                         await self._save(task)
                 except Exception:
                     pass
