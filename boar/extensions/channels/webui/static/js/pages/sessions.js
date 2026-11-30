@@ -1867,14 +1867,20 @@ const SessionsPage = {
                     <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                   </button>
                   <!-- Per-round consumption pills (tokens + wall-clock),
-                       styled for both themes (visible on dark canvas) -->
-                  <span v-if="!isSessionRunning && roundStats(index) && roundStats(index).hasTokens"
+                       styled for both themes (visible on dark canvas).
+                       Not gated on isSessionRunning: the footer container
+                       already hides in-flight rounds, and gating here hid the
+                       pills of an interrupted round while a later run ran. -->
+                  <span v-if="roundStats(index) && roundStats(index).hasTokens"
                         class="relative group inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full
                                text-[11px] text-gray-400 dark:text-gray-400
-                               select-none cursor-default">
+                               select-none cursor-default"
+                        :title="roundStats(index).estimated
+                                  ? (t('sessions.roundStatsEstimated') || 'Relay reported no usage; context estimate')
+                                  : (t('sessions.roundStatsTitle') || 'Tokens and wall-clock time for this round')">
                     <i data-lucide="database" class="w-3 h-3 opacity-70"></i>
                     <span>Tokens:</span>
-                    <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ (roundStats(index).input + roundStats(index).output).toLocaleString() }}</span>
+                    <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ roundStats(index).estimated ? '≈' : '' }}{{ (roundStats(index).input + roundStats(index).output).toLocaleString() }}</span>
                     <i data-lucide="info" class="w-3 h-3 opacity-40"></i>
                     <!-- Hover breakdown panel (desktop only) -->
                     <div class="hidden md:block absolute bottom-full left-0 mb-1.5 w-64 rounded-lg
@@ -1884,7 +1890,7 @@ const SessionsPage = {
                       <div class="flex items-center justify-between mb-2">
                         <span class="font-semibold">{{ t('sessions.tokenBreakdown') || 'Token breakdown' }}</span>
                         <span class="opacity-70">{{ t('sessions.totalLabel') || 'Total' }}
-                          <span class="font-semibold text-gray-900 dark:text-white tabular-nums ml-1">{{ (roundStats(index).input + roundStats(index).output).toLocaleString() }}</span>
+                          <span class="font-semibold text-gray-900 dark:text-white tabular-nums ml-1">{{ roundStats(index).estimated ? '≈' : '' }}{{ (roundStats(index).input + roundStats(index).output).toLocaleString() }}</span>
                         </span>
                       </div>
                       <div class="flex items-center justify-between py-0.5">
@@ -1933,7 +1939,7 @@ const SessionsPage = {
                       </div>
                     </div>
                   </span>
-                  <span v-if="!isSessionRunning && roundStats(index)"
+                  <span v-if="roundStats(index)"
                         class="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full
                                text-[11px] text-gray-400 dark:text-gray-400
                                select-none cursor-default"
@@ -3527,6 +3533,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (this.activeSession?.id === sessionId) {
         this.loadSessionStats(sessionId).catch(() => {});
       }
+      // The live bubbles never received the persisted run stamps (run_usage /
+      // run_finished_at) — without them the round footer (time + token pills)
+      // stays hidden for the interrupted round. Stamp the live usage snapshot
+      // now and force-reload once the backend persist has landed.
+      this._stampInterruptedRoundUsage(runId);
+      this._scheduleInterruptReload(sessionId, runId);
     };
 
     this._onToolPending = (sessionId, runId, tools, confirmationId) => {
@@ -4052,6 +4064,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       clearTimeout(this._streamErrorReloadTimer);
       this._streamErrorReloadTimer = null;
     }
+    if (this._streamInterruptReloadTimer) {
+      clearTimeout(this._streamInterruptReloadTimer);
+      this._streamInterruptReloadTimer = null;
+    }
     if (window.BoarAiStore) {
       const store = window.BoarAiStore;
       const callbacks = [
@@ -4512,6 +4528,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       const userIdx = (start > 0 && msgs[start - 1].role === 'user') ? start - 1 : start;
       let input = 0, output = 0, cacheRead = 0, cacheCreation = 0, reasoning = 0;
       let started = null, finished = null;
+      let anyEstimated = false;
       const seenRuns = new Set();
       for (let i = start; i <= index; i++) {
         const m = msgs[i];
@@ -4520,6 +4537,7 @@ ${SESSION_TOOLBAR_SNIPPET}
           const rid = m._runId || `idx_${i}`;
           if (!seenRuns.has(rid)) {
             seenRuns.add(rid);
+            if (m._runUsageEstimated) anyEstimated = true;
             input += Number(u.input) || 0;
             output += Number(u.output) || 0;
             cacheRead += Number(u.cache_read) || 0;
@@ -4559,7 +4577,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       const cacheMiss = Math.max(0, input - cacheRead);
       return {
         input, output, cacheRead, cacheMiss, cacheCreation, reasoning,
-        seconds: seconds || 0, hasTokens,
+        seconds: seconds || 0, hasTokens, estimated: anyEstimated,
       };
     },
 
@@ -5821,6 +5839,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         // Per-run consumption stamp (executor._stamp_run_usage_meta): the
         // WebUI sums these across a round for the "tokens · duration" chip.
         _runUsage: meta.run_usage || null,
+        _runUsageEstimated: !!(meta.run_usage && meta.run_usage.estimated),
         _runStartedAt: Number(meta.run_started_at) || null,
         _runFinishedAt: Number(meta.run_finished_at) || null,
         // Server message id so mid-stream chunks route to the right bubble
@@ -6156,7 +6175,71 @@ ${SESSION_TOOLBAR_SNIPPET}
           content: this.t('sessions.interrupted'),
           interrupt: true,
         });
+        // Same as the WS cancel path: give the interrupted round its time and
+        // token data immediately (live usage snapshot) and reconcile with the
+        // backend-persisted stamps shortly after.
+        this._stampInterruptedRoundUsage(runId);
+        this._scheduleInterruptReload(sessionId, runId);
       }
+    },
+
+    /** Fold the live run.usage snapshot onto the round's last message so an
+     *  interrupted round shows its token pill without waiting for a reload. */
+    _stampInterruptedRoundUsage(runId) {
+      const u = this._liveRunUsage;
+      if (!u || !runId || u.runId !== runId) return;
+      const usage = {
+        input: u.input || 0,
+        output: u.completion || 0,
+        cache_read: u.cache_read || 0,
+        cache_creation: u.cache_creation || 0,
+        reasoning: 0,
+      };
+      if (!usage.input && !usage.output) return;
+      const now = Date.now() / 1000;
+      this._scheduleMessageMutation(() => {
+        const msgs = this.messages;
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const m = msgs[i];
+          if (m.role === 'user' || m.role === 'system') break;
+          if (m.role !== 'assistant') continue;
+          if (!m._runId) m._runId = runId;
+          m._runUsage = usage;
+          if (!m._runStartedAt) m._runStartedAt = now;
+          m._runFinishedAt = now;
+          break;
+        }
+        this._sessionVersion++;
+      });
+    },
+
+    /** Force-reload messages after an interrupt so the backend-persisted run
+     *  stamps (run_usage / run_finished_at) replace the live snapshot; the
+     *  local-only interrupt banner is re-appended afterwards. */
+    _scheduleInterruptReload(sessionId, runId) {
+      clearTimeout(this._streamInterruptReloadTimer);
+      this._streamInterruptReloadTimer = setTimeout(() => {
+        this._streamInterruptReloadTimer = null;
+        if (this.activeSession?.id !== sessionId) return;
+        if (this.runningSessionIds[sessionId] || this._activeRunId) return;
+        const bannerId = this._runSystemMessageId(runId);
+        const banner = this.messages.find(m => m.id === bannerId && m._interrupt && !m._error);
+        const bannerCopy = banner ? { id: banner.id, content: banner.content } : null;
+        this.loadMessages(sessionId, { force: true })
+          .catch(() => {})
+          .then(() => {
+            if (this.activeSession?.id !== sessionId) return null;
+            if (bannerCopy && !this.messages.some(m => m.id === bannerCopy.id)) {
+              this._appendSystemMessage({
+                id: bannerCopy.id,
+                content: bannerCopy.content,
+                interrupt: true,
+              });
+            }
+            return this.loadSessionStats(sessionId);
+          })
+          .catch(() => {});
+      }, 600);
     },
 
     _runSystemMessageId(runId) {
@@ -6551,6 +6634,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (this._streamDoneReloadTimer) {
         clearTimeout(this._streamDoneReloadTimer);
         this._streamDoneReloadTimer = null;
+      }
+      if (this._streamInterruptReloadTimer) {
+        clearTimeout(this._streamInterruptReloadTimer);
+        this._streamInterruptReloadTimer = null;
       }
       if (this._toolFinishReloadTimer) {
         clearTimeout(this._toolFinishReloadTimer);

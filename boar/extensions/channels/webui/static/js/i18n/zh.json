@@ -116,6 +116,7 @@
     "agent": "角色",
     "modelShort": "模型",
     "session": "会话",
+    "estimatedHint": "中继未报用量，此为上下文估算值",
     "tokens": "Token"
   },
   "tasks": {
@@ -303,6 +304,7 @@
     "copyRound": "复制整轮对话",
     "roundsLabel": "对话轮次",
     "roundStatsTitle": "本轮消耗 token 与耗时（发送→完成）",
+    "roundStatsEstimated": "中继未报用量，此为上下文估算值",
     "durationLabel": "耗时:",
     "tokenBreakdown": "Token 消耗明细",
     "totalLabel": "总计",
@@ -781,8 +783,8 @@
     "apiBaseUrl": "API 地址",
     "deleteProviderTitle": "删除供应商",
     "deleteProviderMessage": "确定要删除 \"{name}\" 吗？",
-    "brandTheme": "钴蓝协作主题",
-    "brandThemeHint": "钴蓝主操作、明黄重点提示与薄荷绿状态反馈。",
+    "brandTheme": "桃粉协作主题",
+    "brandThemeHint": "桃粉主操作、明黄重点提示与薄荷绿状态反馈。",
     "globalDefaultModel": "全局默认模型",
     "provider": "供应商",
     "model": "模型",

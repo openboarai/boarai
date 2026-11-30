@@ -743,13 +743,13 @@
     primaryHex() {
       try {
         const rgb = getComputedStyle(document.documentElement).getPropertyValue('--primary-rgb').trim();
-        // Variable is a space-separated triplet: "37 99 235"
+        // Variable is a space-separated triplet: "214 51 108"
         const parts = (rgb || '').split(/\s+/).map((s) => parseInt(s, 10));
         if (parts.length === 3 && parts.every((n) => !isNaN(n))) {
           return '#' + parts.map((n) => n.toString(16).padStart(2, '0')).join('');
         }
       } catch (e) { /* fall through */ }
-      return '#2563eb'; // cobalt default
+      return '#d6336c'; // blossom default
     },
 
     /** Copy text to clipboard with legacy fallback. */

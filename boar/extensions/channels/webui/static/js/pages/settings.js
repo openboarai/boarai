@@ -393,8 +393,8 @@ const SettingsPage = {
               </div>
               <div class="flex items-center justify-between rounded-xl bg-primary/5 border border-primary/100 px-4 py-3">
                 <div>
-                  <div class="text-sm font-semibold text-primary">{{ t('settings.brandTheme') || 'Cobalt collaboration' }}</div>
-                  <div class="text-xs text-gray-600 dark:text-gray-400 mt-0.5">{{ t('settings.brandThemeHint') || 'Cobalt actions, sunny highlights, and mint status colors.' }}</div>
+                  <div class="text-sm font-semibold text-primary">{{ t('settings.brandTheme') || 'Blossom collaboration' }}</div>
+                  <div class="text-xs text-gray-600 dark:text-gray-400 mt-0.5">{{ t('settings.brandThemeHint') || 'Blossom-pink actions, sunny highlights, and mint status colors.' }}</div>
                 </div>
                 <div class="flex items-center gap-2" aria-hidden="true">
                   <span class="w-5 h-5 rounded-md bg-primary shadow-sm"></span>
@@ -911,16 +911,33 @@ const SettingsPage = {
           <card-section icon="info" :title="t('settings.about')" body-class="p-0">
             <div class="p-4">
               <div class="text-center py-6">
-                <svg class="w-20 h-20 mx-auto mb-4 text-primary" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <rect width="100" height="100" rx="22" fill="currentColor"/>
-                  <path d="M32 46c0-10 8-18 18-18s18 8 18 18v22l-6-4-6 4-6-4-6 4-6-4-6 4z"
-                        fill="none" stroke="white" stroke-width="5" stroke-linejoin="round"/>
-                  <circle cx="43" cy="47" r="3" fill="white"/>
-                  <circle cx="57" cy="47" r="3" fill="white"/>
-                  <circle cx="43" cy="47" r="1.5" fill="currentColor"/>
-                  <circle cx="57" cy="47" r="1.5" fill="currentColor"/>
-                  <ellipse cx="36" cy="43" rx="4" ry="2" fill="white" transform="rotate(-25 36 43)"/>
-                  <ellipse cx="64" cy="43" rx="4" ry="2" fill="white" transform="rotate(25 64 43)"/>
+                <svg class="w-20 h-20 mx-auto mb-4" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="aboutBoarGrad" x1="40" y1="30" x2="216" y2="230" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#FFC2D6"/>
+                      <stop offset="50%" stop-color="#FFA3C2"/>
+                      <stop offset="100%" stop-color="#F279A6"/>
+                    </linearGradient>
+                    <filter id="aboutBoarShadow" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#E06392" flood-opacity="0.22"/>
+                    </filter>
+                  </defs>
+                  <g filter="url(#aboutBoarShadow)">
+                    <path d="M128 54C146 54,160 58,172 65C186 48,218 46,224 66C230 84,212 102,202 110C220 128,226 156,208 184C186 214,152 218,128 218C104 218,70 214,48 184C30 156,36 128,54 110C44 102,26 84,32 66C38 46,70 48,84 65C96 58,110 54,128 54Z" fill="url(#aboutBoarGrad)"/>
+                    <path d="M58 76C66 68,78 72,84 82" stroke="#AD3E68" stroke-width="5.5" stroke-linecap="round" fill="none" opacity="0.55"/>
+                    <path d="M198 76C190 68,178 72,172 82" stroke="#AD3E68" stroke-width="5.5" stroke-linecap="round" fill="none" opacity="0.55"/>
+                    <ellipse cx="70" cy="134" rx="13" ry="7.5" fill="#FF5C93" opacity="0.32"/>
+                    <ellipse cx="186" cy="134" rx="13" ry="7.5" fill="#FF5C93" opacity="0.32"/>
+                    <circle cx="90" cy="115" r="10.5" fill="#6E2646"/>
+                    <circle cx="93.5" cy="111.5" r="3.6" fill="#FFFFFF"/>
+                    <circle cx="87.5" cy="117.5" r="1.6" fill="#FFFFFF" opacity="0.85"/>
+                    <circle cx="166" cy="115" r="10.5" fill="#6E2646"/>
+                    <circle cx="169.5" cy="111.5" r="3.6" fill="#FFFFFF"/>
+                    <circle cx="163.5" cy="117.5" r="1.6" fill="#FFFFFF" opacity="0.85"/>
+                    <rect x="93" y="138" width="70" height="44" rx="22" fill="#FFF0F5" stroke="#AD3E68" stroke-width="6"/>
+                    <rect x="114" y="152" width="7" height="15" rx="3.5" fill="#AD3E68"/>
+                    <rect x="135" y="152" width="7" height="15" rx="3.5" fill="#AD3E68"/>
+                  </g>
                 </svg>
                 <div class="text-xl font-bold text-gray-900 dark:text-white mb-1">BoarAi WebUI</div>
                 <div class="text-sm text-gray-500 dark:text-gray-400 mb-4">{{ t('settings.version', { version: (updateStatus && updateStatus.current_version) || '—' }) }}</div>

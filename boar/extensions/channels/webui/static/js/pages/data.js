@@ -508,7 +508,7 @@ const DataPage = {
               </div>
               <div class="mt-3 flex items-center justify-between gap-2">
                 <span class="text-[11px] text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('data.cacheWrite') }} {{ formatNumber(stats.range?.cache_created ?? stats.cache?.total_created ?? 0) }}</span>
-                <sparkline :data="stats.cache?.trend || [0,0,0,0,0,0,0]" color="#2563eb" class="w-20 shrink-0"></sparkline>
+                <sparkline :data="stats.cache?.trend || [0,0,0,0,0,0,0]" :color="chartColor" class="w-20 shrink-0"></sparkline>
               </div>
             </div>
           </div>
@@ -524,7 +524,7 @@ const DataPage = {
             <!-- Cache Hit Rate Over Time -->
             <div class="${UiClasses.card} p-4">
               <h3 class="text-sm font-semibold text-gray-900 dark:text-white mb-4">{{ t('data.cacheHitRateTrend') }}</h3>
-              <line-chart :data="cacheRateChartData" :height="200" color="#2563eb" :show-area="true" unit="%"></line-chart>
+              <line-chart :data="cacheRateChartData" :height="200" :color="chartColor" :show-area="true" unit="%"></line-chart>
             </div>
           </div>
 
@@ -791,7 +791,7 @@ const DataPage = {
 
   computed: {
     chartColor() {
-      return window.UiKit ? window.UiKit.primaryHex() : '#2563eb';
+      return window.UiKit ? window.UiKit.primaryHex() : '#d6336c';
     },
     statRanges() {
       return [
@@ -862,7 +862,7 @@ const DataPage = {
       return weeks;
     },
     providerDonutData() {
-      const palette = ['#2563eb','#2dd4a8','#ffd43b','#0b8f68','#e5484d','#60a5fa','#a87b00','#475467'];
+      const palette = ['#d6336c','#2dd4a8','#ffd43b','#0b8f68','#e5484d','#f279a6','#a87b00','#475467'];
       return (this.stats.per_provider || []).slice(0, 8).map((p, i) => ({
         label: p.provider,
         value: p.input,

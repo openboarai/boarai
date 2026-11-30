@@ -29,6 +29,29 @@ HOST = os.getenv("BOARAI_HOST", "0.0.0.0")
 PORT = int(os.getenv("BOARAI_PORT", "26620"))
 
 
+def _process_rss_mb() -> float:
+    """Resident-set size of THIS process in MiB, or -1 when unavailable.
+
+    Tries psutil first (optional dependency), then parses ``VmRSS`` from
+    /proc/self/status so slim Linux containers without psutil still report
+    memory. Windows without psutil yields -1.
+    """
+    try:
+        import psutil
+
+        return psutil.Process().memory_info().rss / (1024 * 1024)
+    except Exception:  # noqa: BLE001 — psutil missing or probe failed; try /proc
+        pass
+    try:
+        with open("/proc/self/status", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024  # /proc reports KiB
+    except (OSError, ValueError, IndexError):
+        pass
+    return -1
+
+
 def _host_is_loopback(host: str) -> bool:
     """Whether a bind address keeps the server on this machine only."""
     import ipaddress
@@ -790,13 +813,10 @@ class UnifiedServer:
         except Exception as e:  # noqa: BLE001
             logger.debug("status: route listing unavailable: %s", e)
 
-        # System info
-        try:
-            import psutil
-            proc = psutil.Process()
-            mem_mb = proc.memory_info().rss / (1024 * 1024)
-        except ImportError:
-            mem_mb = -1
+        # System info — process RSS. psutil is an optional extra that slim
+        # container images (e.g. the PyPI channel) do not install, so fall back
+        # to /proc/self/status on Linux; only report -1 when neither works.
+        mem_mb = _process_rss_mb()
 
         uptime_sec = int(time.time() - self._start_time)
         hours, rem = divmod(uptime_sec, 3600)

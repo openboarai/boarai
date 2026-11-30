@@ -101,12 +101,11 @@ def _safe_path(ctx, target: str) -> Tuple[Optional[Path], Optional[str]]:
         if proj:
             try:
                 p.relative_to(Path(proj).resolve())
-                warn = None
-                if is_relative:
-                    warn = (
-                        f"Relative path '{target}' resolved outside the session "
-                        f"workspace to '{p}' (under project root)."
-                    )
+                warn = (
+                    f"Path '{target}' resolves outside the session workspace "
+                    f"to '{p}' (under project root); the session workspace is "
+                    f"'{root}'."
+                )
                 return p, warn
             except ValueError:
                 pass
@@ -196,18 +195,16 @@ def _lexical_boundary(ctx, target: Path) -> Optional[Path]:
 
 
 def _rel_path(ctx, path: Path) -> str:
-    """Convert absolute path back to workspace-relative string using forward slashes."""
+    """Convert absolute path back to workspace-relative string using forward slashes.
+
+    Paths outside the session workspace are returned as absolute paths so the
+    UI / change log never disguise an out-of-workspace write as a
+    workspace-relative one.
+    """
     root = _workspace_root(ctx)
     if root:
         try:
             rel = path.relative_to(Path(root).resolve())
-            return rel.as_posix()
-        except ValueError:
-            pass
-    proj = getattr(ctx, "project_root", None)
-    if proj:
-        try:
-            rel = path.relative_to(Path(proj).resolve())
             return rel.as_posix()
         except ValueError:
             pass

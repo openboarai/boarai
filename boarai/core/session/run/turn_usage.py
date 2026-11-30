@@ -41,6 +41,28 @@ class TurnUsageMixin:
             agg = getattr(run, "_usage_agg", None) or {}
             actual = getattr(run, "_actual_usage", None)
             if not actual and not agg.get("turns"):
+                # Silent run: the relay reported no usage at all. No cache
+                # entry / ledger fallback row is written (nothing reported),
+                # but the UI chip still gets a per-turn assembly estimate so
+                # the round does not look consumption-free.
+                turn_usages = getattr(run, "_turn_usages", None) or []
+                est_input = sum(
+                    int(t.get("input_tokens", 0) or 0) for t in turn_usages
+                )
+                if est_input > 0:
+                    self._stamp_run_usage_meta(
+                        session,
+                        run,
+                        {
+                            "input": est_input,
+                            "output": 0,
+                            "cache_read": 0,
+                            "cache_creation": 0,
+                            "reasoning": 0,
+                            "estimated": True,
+                        },
+                    )
+                    await self._cfg.save_session(run.session_id)
                 logger.debug(
                     "Run %s: no LLM usage captured (%s), skipping usage record",
                     run.run_id, status,
@@ -111,6 +133,19 @@ class TurnUsageMixin:
                     }
                 )
             run._usage_recorded = True
+            # Silent run (relay reported no usage at all): fall back to the
+            # per-turn assembly estimates for the UI stamp only — the session
+            # cache entry above stays reported-only so monitoring merges and
+            # hit-rate denominators never see estimates.
+            stamp_input = run_input
+            stamp_estimated = False
+            if not stamp_input and getattr(run, "_turn_usages", None):
+                est_input = sum(
+                    int(t.get("input_tokens", 0) or 0) for t in run._turn_usages
+                )
+                if est_input > 0:
+                    stamp_input = est_input
+                    stamp_estimated = True
             # Per-round UI stats: stamp this run's consumption + wall-clock
             # span onto its last assistant message so the WebUI can render
             # "tokens · duration" chips per round without extra API calls.
@@ -118,11 +153,12 @@ class TurnUsageMixin:
                 session,
                 run,
                 {
-                    "input": run_input,
+                    "input": stamp_input,
                     "output": run_output,
                     "cache_read": int(agg.get("cache_read", 0) or 0),
                     "cache_creation": int(agg.get("cache_creation", 0) or 0),
                     "reasoning": int(agg.get("reasoning", 0) or 0),
+                    "estimated": stamp_estimated,
                 },
             )
             await self._cfg.save_session(run.session_id)

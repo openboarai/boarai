@@ -290,52 +290,71 @@ class TurnStreamMixin:
     async def _count_turn_usage(
         self, st: RunLoopState, req: TurnRequest, tf: TurnFrame
     ) -> None:
-        """Count this turn once from the LAST usage block and ledger it live."""
+        """Count this turn once from the LAST usage block and ledger it live.
+
+        A turn whose stream carried NO usage block still books a zero-token
+        entry (``usage_reported=false``): one ledger row per API request is
+        the contract, and a silent provider must not hide the request.
+        """
         run = st.run; session = st.session
-        usage = getattr(tf, "pending_turn_usage", None)
-        if not usage or tf.usage_counted:
+        if tf.usage_counted:
             return
         tf.usage_counted = True
+        usage = getattr(tf, "pending_turn_usage", None) or {}
+        estimated = False
+        if not usage:
+            # Relay stayed silent for this stream: fall back to the turn's
+            # assembly estimate so the row shows a plausible context size
+            # instead of a useless zero (marked estimated, never aggregated).
+            te = getattr(req.assembled, "token_estimates", None) or {}
+            prompt = (
+                int(te.get("total_cached", 0) or 0)
+                + int(te.get("total_dynamic", 0) or 0)
+                + int(te.get("tools_param", 0) or 0)
+            )
+            estimated = prompt > 0
+        else:
+            prompt = int(usage.get("prompt_tokens", 0) or 0)
         cache_read = int(
             usage.get("cached_tokens", 0)
             or usage.get("cache_hit_tokens", 0)
             or usage.get("cache_read_input_tokens", 0)
             or 0
         )
-        prompt = int(usage.get("prompt_tokens", 0) or 0)
         completion = int(usage.get("completion_tokens", 0) or 0)
         cache_creation = int(
             usage.get("cache_creation_input_tokens", 0) or 0
         )
-        agg = getattr(run, "_usage_agg", None) or {
-            "turns": 0, "input": 0, "completion": 0,
-            "cache_read": 0, "cache_creation": 0, "cost_usd": 0.0,
-        }
-        run._usage_agg = {
-            "turns": agg["turns"] + 1,
-            "input": agg["input"] + prompt,
-            "completion": agg["completion"] + completion,
-            "cache_read": agg.get("cache_read", 0) + cache_read,
-            "cache_creation": agg.get("cache_creation", 0) + cache_creation,
-            # Reasoning tokens (thinking) so the WebUI can split output into
-            # thinking vs reply content.
-            "reasoning": (
-                agg.get("reasoning", 0)
-                + int(
-                    (usage.get("completion_tokens_details") or {}).get(
-                        "reasoning_tokens", 0
+        if usage:
+            agg = getattr(run, "_usage_agg", None) or {
+                "turns": 0, "input": 0, "completion": 0,
+                "cache_read": 0, "cache_creation": 0, "cost_usd": 0.0,
+            }
+            run._usage_agg = {
+                "turns": agg["turns"] + 1,
+                "input": agg["input"] + prompt,
+                "completion": agg["completion"] + completion,
+                "cache_read": agg.get("cache_read", 0) + cache_read,
+                "cache_creation": agg.get("cache_creation", 0) + cache_creation,
+                # Reasoning tokens (thinking) so the WebUI can split output
+                # into thinking vs reply content.
+                "reasoning": (
+                    agg.get("reasoning", 0)
+                    + int(
+                        (usage.get("completion_tokens_details") or {}).get(
+                            "reasoning_tokens", 0
+                        )
+                        or usage.get("reasoning_tokens", 0)
+                        or 0
                     )
-                    or usage.get("reasoning_tokens", 0)
-                    or 0
-                )
-            ),
-            # Only providers that report a cost populate this; the budget's
-            # cost limit stays inert otherwise.
-            "cost_usd": (
-                float(agg.get("cost_usd", 0.0) or 0.0)
-                + float(usage.get("cost_usd", 0.0) or 0.0)
-            ),
-        }
+                ),
+                # Only providers that report a cost populate this; the
+                # budget's cost limit stays inert otherwise.
+                "cost_usd": (
+                    float(agg.get("cost_usd", 0.0) or 0.0)
+                    + float(usage.get("cost_usd", 0.0) or 0.0)
+                ),
+            }
         # Per-turn snapshot for the usage ledger: one entry per LLM API
         # request, stamped with this turn's own model/tokens/timestamp.
         turn_usages = getattr(run, "_turn_usages", None)
@@ -367,11 +386,14 @@ class TurnStreamMixin:
             "cache_creation_tokens": cache_creation,
             "context_tokens": prompt,
             "turns": 1,
+            "usage_reported": bool(usage),
+            "estimated": estimated,
             "status": "turn",
         })
         # Live sidebar/toolbar counters: push the cumulative run usage as this
         # turn completes (WS "usage" frame + run.usage event).
-        await self._broadcaster.broadcast_usage(run, run._usage_agg)
+        if getattr(run, "_usage_agg", None):
+            await self._broadcaster.broadcast_usage(run, run._usage_agg)
 
     async def _close_turn(self, st: RunLoopState, req: TurnRequest, tf: TurnFrame) -> LoopStep:
         """Close this turn's stream: flush the tail, flush thinking, update the fallback ledger, retry on silence, persist."""

@@ -173,13 +173,15 @@ const DashboardPage = {
                   <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 max-w-[180px] truncate"
                       :title="r.session_title || r.session_id">{{ r.session_title || r.session_id || '-' }}</td>
                   <td class="py-2 pr-3 text-right">
-                    <span class="inline-flex items-center gap-1"
+                    <span v-if="r.hit_rate == null" class="text-gray-400 dark:text-gray-500">-</span>
+                    <span v-else class="inline-flex items-center gap-1"
                           :class="r.hit_rate > 70 ? 'text-mint-600 dark:text-mint-400' : 'text-sun-600 dark:text-sun-400'">
                       <i :data-lucide="r.hit_rate > 70 ? 'check-circle' : 'alert-circle'" class="w-3 h-3"></i>
-                      {{ (r.hit_rate || 0).toFixed(0) }}%
+                      {{ r.hit_rate.toFixed(0) }}%
                     </span>
                   </td>
-                  <td class="py-2 text-right font-mono tabular-nums text-gray-700 dark:text-gray-300">{{ formatNumber(r.input_tokens) }}</td>
+                  <td class="py-2 text-right font-mono tabular-nums text-gray-700 dark:text-gray-300"
+                      :title="r.estimated ? t('dashboard.estimatedHint') : ''">{{ r.estimated ? '≈' : '' }}{{ formatNumber(r.input_tokens) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -232,14 +234,10 @@ const DashboardPage = {
         this.tokens = d.tokens || { total: 0, today: 0, hit_rate: 0 };
         this.sessions = { ...(d.sessions || {}), today: (d.sessions && d.sessions.today) || d.sessions?.active || 0 };
 
-        // Build recent requests with hit_rate computed
+        // Recent requests: hit_rate comes from the backend (null = unknown
+        // for estimated rows — the UI shows a dash, never a fake 0%).
         const raw = (d.recent_requests || []).slice(0, 20);
-        this.recentRequests = raw.map(r => ({
-          ...r,
-          hit_rate: r.input_tokens > 0
-            ? ((r.cache_read_tokens || 0) / r.input_tokens) * 100
-            : 0,
-        }));
+        this.recentRequests = raw.map(r => ({ ...r }));
       } catch (e) {
         console.warn('Failed to load monitoring stats:', e);
       }

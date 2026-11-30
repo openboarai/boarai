@@ -116,6 +116,7 @@
     "agent": "Agent",
     "modelShort": "Model",
     "session": "Session",
+    "estimatedHint": "Relay reported no usage; context estimate",
     "tokens": "Tokens"
   },
   "tasks": {
@@ -303,6 +304,7 @@
     "copyRound": "Copy round",
     "roundsLabel": "Rounds",
     "roundStatsTitle": "Tokens and wall-clock time for this round (send → done)",
+    "roundStatsEstimated": "Relay reported no usage; context estimate",
     "durationLabel": "Duration:",
     "tokenBreakdown": "Token breakdown",
     "totalLabel": "Total",
@@ -781,8 +783,8 @@
     "apiBaseUrl": "API Base URL",
     "deleteProviderTitle": "Delete Provider",
     "deleteProviderMessage": "Are you sure you want to delete \"{name}\"?",
-    "brandTheme": "Cobalt collaboration",
-    "brandThemeHint": "Cobalt actions, sunny highlights, and mint status colors.",
+    "brandTheme": "Blossom collaboration",
+    "brandThemeHint": "Blossom-pink actions, sunny highlights, and mint status colors.",
     "globalDefaultModel": "Global Default Model",
     "provider": "Provider",
     "model": "Model",

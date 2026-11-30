@@ -374,14 +374,14 @@ body {
   background-color: rgb(var(--primary-rgb) / 0.08);
   border: 1px solid rgb(var(--primary-rgb) / 0.2);
   border-radius: 5px;
-  color: #1d4ed8;
+  color: #ad3e68;
   font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
 }
 
 .dark .markdown-body code {
   background-color: rgb(var(--primary-rgb) / 0.16);
   border-color: rgb(var(--primary-rgb) / 0.32);
-  color: #93c5fd;
+  color: #ffa3c2;
 }
 
 /* Inline-code tint must not leak into code blocks: this reset needs one more

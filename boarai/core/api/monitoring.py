@@ -77,6 +77,13 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     total_compressions = 0
     today_input = 0
     today_cache_read = 0
+    # Hit-rate denominators: reported-input only. Estimated rows (relay sent
+    # no usage) carry no cache facts, so including their input would drag
+    # every hit rate toward 0. Token totals still count them in full.
+    reported_input = 0
+    today_reported_input = 0
+    month_reported_input = 0
+    r_reported_input = 0
 
     all_requests: List[Dict] = []
     # Local-time windows: "today" must mean the USER's today, not UTC's.
@@ -109,9 +116,11 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     daily_read: Dict[str, int] = {}
     daily_created: Dict[str, int] = {}
     daily_requests: Dict[str, int] = {}
+    daily_reported_input: Dict[str, int] = {}
     monthly: Dict[str, Dict] = {}
     hourly: List[int] = [0] * 24
     hourly_read: List[int] = [0] * 24
+    hourly_reported: List[int] = [0] * 24
     # Range-window aggregates (drive the KPI cards + hit-rate trend)
     r_input = 0
     r_completion = 0
@@ -200,11 +209,18 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
         )
         sid = req.get("session_id", "")
         ts_raw = req.get("ts", "")
+        # Estimated rows (relay sent no usage; input is an assembly estimate)
+        # carry NO cache facts: they must not dilute any hit-rate numerator
+        # or denominator. Their input still counts toward token totals.
+        est = bool(req.get("estimated"))
+        cr_eff = 0 if est else cr
+        cc_eff = 0 if est else cc
 
         total_input += inp
         total_completion += comp
-        total_cache_read += cr
-        total_cache_created += cc
+        total_cache_read += cr_eff
+        total_cache_created += cc_eff
+        reported_input += 0 if est else inp
 
         # Parse timestamp once (drives today/month/hourly + range filter).
         # Always converted to LOCAL aware — see _parse_ts_local.
@@ -213,25 +229,27 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
         if in_range:
             r_input += inp
             r_completion += comp
-            r_cache_read += cr
-            r_cache_created += cc
+            r_cache_read += cr_eff
+            r_cache_created += cc_eff
             r_requests += 1
+            r_reported_input += 0 if est else inp
 
         # Per-model / per-session (range-filtered) + per-day / per-month
         # trends (always full-window)
         if in_range:
             mst = model_stats.setdefault(model, {
                 "provider": provider, "requests": 0, "input": 0,
-                "completion": 0, "cache_read": 0,
+                "completion": 0, "cache_read": 0, "reported_input": 0,
             })
             mst["requests"] += 1
             mst["input"] += inp
             mst["completion"] += comp
-            mst["cache_read"] += cr
+            mst["cache_read"] += cr_eff
+            mst["reported_input"] += 0 if est else inp
             if sid:
                 sst = session_stats.setdefault(sid, {
                     "title": "", "requests": 0, "input": 0, "completion": 0,
-                    "cache_read": 0,
+                    "cache_read": 0, "reported_input": 0,
                 })
                 # Prefer the CURRENT session title (renames don't reach the
                 # append-only ledger snapshot).
@@ -244,15 +262,19 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
                 sst["requests"] += 1
                 sst["input"] += inp
                 sst["completion"] += comp
-                sst["cache_read"] += cr
+                sst["cache_read"] += cr_eff
+                sst["reported_input"] += 0 if est else inp
         # Day/month buckets come from the parsed LOCAL timestamp — slicing
         # the raw string would bucket by UTC date for new aware entries.
         if ts is not None:
             day_key = ts.strftime("%Y-%m-%d")
             daily[day_key] = daily.get(day_key, 0) + inp
-            daily_read[day_key] = daily_read.get(day_key, 0) + cr
-            daily_created[day_key] = daily_created.get(day_key, 0) + cc
+            daily_read[day_key] = daily_read.get(day_key, 0) + cr_eff
+            daily_created[day_key] = daily_created.get(day_key, 0) + cc_eff
             daily_requests[day_key] = daily_requests.get(day_key, 0) + 1
+            daily_reported_input[day_key] = (
+                daily_reported_input.get(day_key, 0) + (0 if est else inp)
+            )
             month_key = ts.strftime("%Y-%m")
             mo = monthly.setdefault(month_key, {"input": 0, "requests": 0})
             mo["input"] += inp
@@ -262,16 +284,19 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
         if ts is not None:
             if ts >= today_start:
                 today_input += inp
-                today_cache_read += cr
+                today_cache_read += cr_eff
                 today_completion += comp
                 today_requests += 1
+                today_reported_input += 0 if est else inp
                 hourly[ts.hour] += inp
-                hourly_read[ts.hour] += cr
+                hourly_read[ts.hour] += cr_eff
+                hourly_reported[ts.hour] += 0 if est else inp
                 if sid:
                     today_active_sessions.add(sid)
             if ts >= month_start:
                 month_input += inp
-                month_cache_read += cr
+                month_cache_read += cr_eff
+                month_reported_input += 0 if est else inp
 
         all_requests.append({
             "ts": req.get("ts", ""),
@@ -285,16 +310,22 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
             "input_tokens": inp,
             "completion_tokens": req.get("completion_tokens", 0),
             "cache_read_tokens": cr,
+            "estimated": est,
+            # Per-row hit rate; null = unknown (estimated row), the UI shows
+            # a dash instead of a misleading 0%.
+            "hit_rate": (
+                None if est or inp <= 0 else round(cr / inp * 100, 1)
+            ),
         })
 
-    # Compute derived metrics
+    # Compute derived metrics (hit rates use reported-input denominators)
     hit_rate = (
-        round((total_cache_read / total_input) * 100, 1)
-        if total_input > 0 else 0.0
+        round((total_cache_read / reported_input) * 100, 1)
+        if reported_input > 0 else 0.0
     )
     today_hit_rate = (
-        round((today_cache_read / today_input) * 100, 1)
-        if today_input > 0 else 0.0
+        round((today_cache_read / today_reported_input) * 100, 1)
+        if today_reported_input > 0 else 0.0
     )
 
     # Cost savings (avoid double-counting: total_cache_created is already in total_input)
@@ -315,9 +346,10 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
                 "input": st["input"],
                 "completion": st["completion"],
                 "cache_read": st["cache_read"],
+                "reported_input": st["reported_input"],
                 "hit_rate": (
-                    round(st["cache_read"] / st["input"] * 100, 1)
-                    if st["input"] > 0 else 0.0
+                    round(st["cache_read"] / st["reported_input"] * 100, 1)
+                    if st["reported_input"] > 0 else 0.0
                 ),
             }
             for name, st in model_stats.items()
@@ -329,11 +361,13 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     for item in per_model:
         p = prov_agg.setdefault(item["provider"], {
             "requests": 0, "input": 0, "completion": 0, "cache_read": 0,
+            "reported_input": 0,
         })
         p["requests"] += item["requests"]
         p["input"] += item["input"]
         p["completion"] += item["completion"]
         p["cache_read"] += item["cache_read"]
+        p["reported_input"] += item["reported_input"]
     per_provider = sorted(
         (
             {
@@ -343,8 +377,8 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
                 "completion": st["completion"],
                 "cache_read": st["cache_read"],
                 "hit_rate": (
-                    round(st["cache_read"] / st["input"] * 100, 1)
-                    if st["input"] > 0 else 0.0
+                    round(st["cache_read"] / st["reported_input"] * 100, 1)
+                    if st["reported_input"] > 0 else 0.0
                 ),
             }
             for name, st in prov_agg.items()
@@ -364,8 +398,8 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
                 "completion": st["completion"],
                 "cache_read": st["cache_read"],
                 "hit_rate": (
-                    round(st["cache_read"] / st["input"] * 100, 1)
-                    if st["input"] > 0 else 0.0
+                    round(st["cache_read"] / st["reported_input"] * 100, 1)
+                    if st["reported_input"] > 0 else 0.0
                 ),
             }
             for sid, st in session_stats.items()
@@ -398,7 +432,8 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
 
     # Range-window derived metrics (KPI cards follow the selected range)
     range_hit_rate = (
-        round((r_cache_read / r_input) * 100, 1) if r_input > 0 else 0.0
+        round((r_cache_read / r_reported_input) * 100, 1)
+        if r_reported_input > 0 else 0.0
     )
     range_cost_without = r_input * CACHE_WRITE_COST_PER_TOKEN
     range_cost_with = (
@@ -411,11 +446,12 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     cache_trend_30d = []
     for i in range(29, -1, -1):
         day = (now - timedelta(days=i)).strftime("%Y-%m-%d")
-        din = daily.get(day, 0)
+        din = daily_reported_input.get(day, 0)
         drd = daily_read.get(day, 0)
         cache_trend_30d.append(round((drd / din * 100) if din > 0 else 0, 1))
     trend_today_rate = [
-        round((hourly_read[h] / hourly[h] * 100) if hourly[h] > 0 else 0, 1)
+        round((hourly_read[h] / hourly_reported[h] * 100)
+              if hourly_reported[h] > 0 else 0, 1)
         for h in range(24)
     ]
 
@@ -441,8 +477,8 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     recent = sorted(all_requests, key=lambda r: r.get("ts", ""), reverse=True)[:20]
 
     month_hit_rate = (
-        round((month_cache_read / month_input) * 100, 1)
-        if month_input > 0 else 0.0
+        round((month_cache_read / month_reported_input) * 100, 1)
+        if month_reported_input > 0 else 0.0
     )
 
     result = {
@@ -536,6 +572,8 @@ def _compute_cache_trend(requests: List[Dict]) -> List[float]:
     daily_read = defaultdict(int)
     for r in requests:
         try:
+            if r.get("estimated"):
+                continue  # no cache facts; would drag the rate toward 0
             day = r.get("day") or r.get("ts", "")[:10]
             if day:
                 daily_input[day] += r.get("input_tokens", 0)
