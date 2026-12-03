@@ -337,6 +337,12 @@ class ExtensionManager:
                             f"FAILED — see GET /api/extensions/{extension.name}"
                             f" (error field)")
                 except Exception as e:  # noqa: BLE001
+                    # deps.installing is a transient PROGRESS state, not a
+                    # failure: the install panel + extension.deps_* events
+                    # carry it, and the next watcher tick retries the load
+                    # without backoff or a misleading red card.
+                    if getattr(e, "code", "") == "deps.installing":
+                        continue
                     attempts = (previous[1] + 1) if previous else 1
                     known_failures[str(ext_path)] = (time.monotonic(), attempts)
                     await self._record_load_failure(name, ext_path, e, source=src)
@@ -385,11 +391,14 @@ class ExtensionManager:
 
                 except Exception as e:
                     # deps.installing is an expected transient state while
-                    # the background pip install runs — warning, not error.
-                    log_fn = (logger.warning
-                              if getattr(e, "code", "") == "deps.installing"
-                              else logger.error)
-                    log_fn(f"Failed to load extension from {ext_path}: {e}")
+                    # the background pip install runs — warning, not error,
+                    # and NOT a failure record: the install panel and the
+                    # extension.deps_* events own that state, so the WebUI
+                    # never shows a red "load failed" card for it.
+                    if getattr(e, "code", "") == "deps.installing":
+                        logger.warning(f"Extension '{ext_path.name}': {e}")
+                        continue
+                    logger.error(f"Failed to load extension from {ext_path}: {e}")
                     try:
                         await self._record_load_failure(
                             ext_path.name, ext_path, e,
@@ -753,12 +762,23 @@ class ExtensionManager:
             if name not in self._extensions
         ]
 
+    def list_deps_installing(self) -> List[Dict[str, Any]]:
+        """Live dependency-install states (API/WebUI install panel feed)."""
+        if self._loader is None:
+            return []
+        return self._loader.list_deps_installing()
+
     def get_failed(self, name: str) -> Optional[Dict[str, Any]]:
         entry = self._failed.get(name)
         return dict(entry) if entry else None
 
     def _clear_failure(self, name: str) -> None:
         self._failed.pop(name, None)
+        # A cleared failure means the extension's lifecycle moved on (loaded,
+        # uninstalled, disabled): a leftover install-state entry would keep
+        # the WebUI install panel lit forever.
+        if self._loader is not None:
+            self._loader._deps_installing.pop(name, None)
 
     def list_discovered_disabled(self) -> List[Dict[str, Any]]:
         """Metadata for discovered-but-disabled extensions."""

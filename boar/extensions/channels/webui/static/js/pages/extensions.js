@@ -48,6 +48,8 @@ const ExtensionsPage = {
                    class="flex flex-col bg-white dark:bg-gray-800 rounded-xl border overflow-hidden hover:shadow-md transition-shadow duration-200"
                    :class="ext.status === 'failed'
                      ? 'border-red-300 dark:border-red-800'
+                     : ext.status === 'installing'
+                     ? 'border-sun-300 dark:border-sun-800'
                      : 'border-gray-200 dark:border-gray-700'">
                 <div class="flex flex-col flex-1 p-4">
                   <div class="flex items-start justify-between pb-3">
@@ -56,10 +58,13 @@ const ExtensionsPage = {
                       <div class="flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center"
                            :class="ext.status === 'failed'
                              ? 'bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400'
+                             : ext.status === 'installing'
+                             ? 'bg-sun-100 dark:bg-sun-900/40 text-sun-600 dark:text-sun-400'
                              : (ext.enabled
                              ? 'bg-primary/10 text-primary'
                              : 'bg-gray-100 dark:bg-gray-700 text-gray-500')">
-                        <i :data-lucide="ext.status === 'failed' ? 'alert-triangle' : getTabIcon(tab.id)" class="w-5 h-5"></i>
+                        <i :data-lucide="ext.status === 'failed' ? 'alert-triangle' : ext.status === 'installing' ? 'loader-circle' : getTabIcon(tab.id)"
+                           :class="ext.status === 'installing' ? 'animate-spin' : ''" class="w-5 h-5"></i>
                       </div>
                       <div class="flex-1 min-w-0">
                         <div class="flex items-center gap-2">
@@ -67,6 +72,10 @@ const ExtensionsPage = {
                           <span v-if="ext.status === 'failed'"
                                 class="${UiClasses.badgeSm} bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300">
                             {{ t('extensions.loadFailed') }}
+                          </span>
+                          <span v-else-if="ext.status === 'installing'"
+                                class="${UiClasses.badgeSm} bg-sun-100 dark:bg-sun-900/40 text-sun-700 dark:text-sun-300">
+                            {{ t('extensions.depsInstalling') }}
                           </span>
                         </div>
                         <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-2">{{ ext.description }}</p>
@@ -89,6 +98,24 @@ const ExtensionsPage = {
                             {{ c.label }}
                           </span>
                         </div>
+                        <!-- Dependency install progress: amber, non-alarming.
+                             The global panel carries the pip output tail; the
+                             card summarizes state + last error on failure. -->
+                        <div v-if="ext.status === 'installing'"
+                             class="mt-2 text-xs rounded-lg bg-sun-50 dark:bg-sun-900/20 border border-sun-200 dark:border-sun-800 p-2 space-y-1">
+                          <p class="text-sun-700 dark:text-sun-300 break-words">
+                            {{ t('extensions.depsInstallingHint', { packages: (installState(ext.id) && installState(ext.id).packages || []).join(', ') }) }}
+                          </p>
+                          <p v-if="installState(ext.id) && installState(ext.id).status === 'installing' && installState(ext.id).last_line"
+                             class="text-[10px] font-mono text-sun-600/80 dark:text-sun-400/80 truncate"
+                             :title="installState(ext.id).last_line">{{ installState(ext.id).last_line }}</p>
+                          <template v-else-if="installState(ext.id) && installState(ext.id).status === 'failed'">
+                            <p class="text-red-600 dark:text-red-400 break-words line-clamp-3">{{ installState(ext.id).last_error }}</p>
+                            <p class="text-[10px] text-sun-600 dark:text-sun-400 font-mono">
+                              deps.installing · {{ t('extensions.retryCount', { count: installState(ext.id).attempts || 0 }) }}
+                            </p>
+                          </template>
+                        </div>
                         <!-- Load failure detail: error + actionable hint (the
                              answer to "code or declaration?" must not require
                              reading server logs) -->
@@ -110,7 +137,7 @@ const ExtensionsPage = {
                               class="inline-flex items-center justify-center w-9 h-9 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
                         <i data-lucide="refresh-cw" class="w-4 h-4"></i>
                       </button>
-                      <toggle-switch v-else :model-value="ext.enabled" size="lg"
+                      <toggle-switch v-else-if="ext.status !== 'installing'" :model-value="ext.enabled" size="lg"
                                      @update:model-value="toggleExtension(tab.id, ext.id, $event)"></toggle-switch>
                     </div>
                   </div>
@@ -134,6 +161,9 @@ const ExtensionsPage = {
                         <i data-lucide="ban" class="w-3.5 h-3.5"></i>
                         {{ t('extensions.stopRetries') }}
                       </button>
+                    </template>
+                    <template v-else-if="ext.status === 'installing'">
+                      <span class="text-[11px] text-sun-600 dark:text-sun-400 mr-auto">{{ t('extensions.depsInstallingAuto') }}</span>
                     </template>
                     <template v-else>
                       <button v-if="ext.source !== 'system' && ext.trusted" @click="untrustExtension(tab.id, ext.id)"
@@ -192,6 +222,11 @@ const ExtensionsPage = {
     
     extensions() {
       return window.BoarAiStore ? window.BoarAiStore.state.extensions : { adapters: [], tools: [], plugins: [], skills: [], mcp: [], failed: [] };
+    },
+
+    // Live background pip-install states (global panel + amber cards here).
+    installing() {
+      return window.BoarAiStore ? window.BoarAiStore.state.depsInstalls : [];
     },
     
     enabledCount() {
@@ -256,9 +291,25 @@ const ExtensionsPage = {
     
     getExtensionsByType(type) {
       const loaded = this.extensions[type] || [];
+      const typeMap = { channel: 'adapters', tool: 'tools', plugin: 'plugins', skill: 'skills', mcp: 'mcp' };
+      // Extensions whose pip dependencies are installing in the background:
+      // amber "installing" cards (progress lives in the global panel), not
+      // red failure cards — nothing is broken yet.
+      const installing = (this.installing || [])
+        .filter((d) => (typeMap[d.extension_type] || 'plugins') === type)
+        .map((d) => ({
+          id: d.name,
+          name: d.name,
+          description: d.description || '',
+          version: d.version || '',
+          enabled: false,
+          status: 'installing',
+          source: 'user',
+          deps: d,
+          contributes: {},
+        }));
       // Discovered-but-failed loads render as cards in their manifest type's
       // tab (red border, error + hint, retry / stop-retries actions).
-      const typeMap = { channel: 'adapters', tool: 'tools', plugin: 'plugins', skill: 'skills', mcp: 'mcp' };
       const failed = (this.extensions.failed || [])
         .filter((f) => (typeMap[f.extension_type] || 'plugins') === type)
         .map((f) => ({
@@ -276,7 +327,12 @@ const ExtensionsPage = {
           trusted: !!f.trusted,
           contributes: {},
         }));
-      return [...loaded, ...failed];
+      return [...loaded, ...installing, ...failed];
+    },
+
+    // Live install-state entry for a card id (panel data), or null.
+    installState(id) {
+      return (this.installing || []).find((d) => d.name === id) || null;
     },
 
     async stopFailedRetries(type, id) {

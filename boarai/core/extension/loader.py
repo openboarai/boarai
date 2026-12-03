@@ -32,6 +32,8 @@ import subprocess
 
 import sys
 
+import time
+
 from pathlib import Path
 
 from typing import Any, Callable, Dict, List, Optional, Set, Type
@@ -66,6 +68,12 @@ _DEPS_INSTALL_GRACE_S = 10.0
 # extensions persist in the data dir, so every rebuild re-installs; slow
 # networks need more headroom than the old inline 120 s cap allowed.
 _PIP_INSTALL_TIMEOUT_S = 600.0
+
+# Live install progress: pip output lines are streamed to the WebUI panel,
+# but a chatty resolver must not flood the WS bus — cap the pushed tail and
+# throttle pushes to at most one per interval per extension.
+_DEPS_PROGRESS_TAIL_LINES = 12
+_DEPS_PROGRESS_MIN_INTERVAL_S = 1.0
 
 
 def _per_extension_trusted(name: str, source: str) -> bool:
@@ -105,6 +113,13 @@ class ExtensionLoader:
         # so the next deps.installing error can surface the real reason.
         self._deps_install_lock = asyncio.Lock()
         self._deps_last_error: Dict[str, str] = {}
+        # Live install state surfaced to the WebUI (GET /api/extensions
+        # `deps_installing` + extension.deps_* events): ext name -> entry dict
+        # {packages, started_at, lines, last_line, last_error}. Entries live
+        # only while an install runs; success/failure remove them and publish
+        # the terminal event so clients can clear their panel.
+        self._deps_installing: Dict[str, Dict[str, Any]] = {}
+        self._deps_progress_last_push: Dict[str, float] = {}
 
     async def load_extension_from_path(
 
@@ -314,17 +329,19 @@ class ExtensionLoader:
                 )
 
             # deps.installing is an expected transient state (background pip
-            # still running), not a malfunction — keep it out of ERROR.
+            # still running), not a malfunction — progress wording, no ERROR
+            # line, and no extension.error event (the install panel and the
+            # extension.deps_* events own this state end to end).
             if code == "deps.installing":
-                logger.warning(error_msg)
+                # Progress wording end to end: the wrapped message must not
+                # read like a failure in logs or in any UI that shows str(e).
+                error_msg = str(e) or detail
+                logger.warning(f"Extension '{manifest.name}': {error_msg}")
             else:
                 logger.error(error_msg)
-
-            await publish_event(EventType.EXTENSION_ERROR,
-
-                                {"path": str(extension_path), "error": detail},
-
-                                "extension_loader")
+                await publish_event(EventType.EXTENSION_ERROR,
+                                    {"path": str(extension_path), "error": detail},
+                                    "extension_loader")
 
             # PROPAGATE the structured code (gate.inprocess_untrusted,
             # manifest.*, syntax.*, deps.missing_import...): consumers
@@ -504,6 +521,142 @@ class ExtensionLoader:
                 f"'system', or set plugin.pip_auto_install to 'all'."
             )
 
+    async def _publish_deps_event(self, event_type: str, name: str,
+                                  payload: Dict[str, Any]) -> None:
+        """Best-effort bus publish for the dependency-install lifecycle."""
+        try:
+            await publish_event(event_type, payload, "extension_loader")
+        except Exception as e:  # noqa: BLE001 — UI feed only, never fatal
+            logger.debug(f"deps event publish skipped for '{name}': {e}")
+
+    def _push_deps_progress(self, name: str, line: str,
+                            loop: asyncio.AbstractEventLoop) -> None:
+        """Buffer one pip output line and throttle-push a progress event."""
+        entry = self._deps_installing.get(name)
+        if entry is None:
+            return
+        clean = line.rstrip()
+        if not clean:
+            return
+        entry["lines"] = (entry.get("lines") or [])[-(_DEPS_PROGRESS_TAIL_LINES - 1):]
+        entry["lines"].append(clean)
+        entry["last_line"] = clean[:200]
+        now = loop.time()
+        if now - self._deps_progress_last_push.get(name, 0.0) < _DEPS_PROGRESS_MIN_INTERVAL_S:
+            return
+        self._deps_progress_last_push[name] = now
+        snapshot = {
+            "name": name,
+            "packages": list(entry.get("packages") or []),
+            "lines": list(entry["lines"]),
+            "last_line": entry["last_line"],
+        }
+        # Called from the pip reader worker thread: hop back onto the loop.
+        loop.call_soon_threadsafe(
+            lambda: loop.create_task(self._publish_deps_event(
+                EventType.EXTENSION_DEPS_PROGRESS, name, snapshot))
+        )
+
+    def list_deps_installing(self) -> List[Dict[str, Any]]:
+        """Live dependency-install states (installing or awaiting retry)."""
+        return [
+            {
+                "name": name,
+                "packages": list(entry.get("packages") or []),
+                "started_at": entry.get("started_at", 0.0),
+                "status": entry.get("status", "installing"),
+                "last_line": entry.get("last_line", ""),
+                "lines": list(entry.get("lines") or [])[-_DEPS_PROGRESS_TAIL_LINES:],
+                "last_error": entry.get("last_error", ""),
+                "attempts": entry.get("attempts", 0),
+                "next_retry_at": entry.get("next_retry_at", 0.0),
+                "extension_type": entry.get("extension_type", ""),
+                "description": entry.get("description", ""),
+                "version": entry.get("version", ""),
+            }
+            for name, entry in self._deps_installing.items()
+        ]
+
+    def get_deps_state(self, name: str) -> Optional[Dict[str, Any]]:
+        """Current install-state entry for `name`, if any."""
+        return self._deps_installing.get(name)
+
+    def _install_pip_deps_sync(self, manifest: ExtensionManifest,
+                               missing: List[str],
+                               loop: asyncio.AbstractEventLoop) -> None:
+        """Stream pip output into the live install state; raise on failure."""
+        name = manifest.name
+        cmd = [sys.executable, "-m", "pip", "install",
+               "--no-input", "--disable-pip-version-check"]
+        # Outside a virtualenv, install into the user site-packages instead of
+        # polluting the shared interpreter environment.
+        if not self._in_virtualenv():
+            cmd.append("--user")
+        cmd.extend(missing)
+
+        popen_kwargs: Dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            # House rule: no console window flash for spawned processes.
+            popen_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+        except FileNotFoundError:
+            self._audit_pip_install(manifest, missing, ok=False, detail="pip not found")
+            raise ExtensionError(
+                f"pip not found; cannot install dependencies for "
+                f"'{name}': {', '.join(missing)}"
+            ) from None
+
+        tail: List[str] = []
+        try:
+            deadline = loop.time() + _PIP_INSTALL_TIMEOUT_S
+            for raw in proc.stdout:  # line-buffered; ends at EOF
+                if loop.time() > deadline:
+                    proc.kill()
+                    self._audit_pip_install(manifest, missing, ok=False, detail="timeout")
+                    raise ExtensionError(
+                        f"pip install timed out for '{name}' dependencies: "
+                        f"{', '.join(missing)}"
+                    ) from None
+                line = raw.rstrip("\n")
+                tail = (tail + [line])[-8:]
+                self._push_deps_progress(name, line, loop)
+            returncode = proc.wait()
+        except ExtensionError:
+            raise
+        except Exception as e:  # noqa: BLE001 — reader/pipe faults
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            self._audit_pip_install(manifest, missing, ok=False, detail=str(e)[:300])
+            raise ExtensionError(
+                f"pip install failed for '{name}' dependencies "
+                f"{missing}: {e}"
+            ) from None
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if returncode != 0:
+            err = "\n".join(t for t in tail if t.strip())[:300]
+            self._audit_pip_install(manifest, missing, ok=False, detail=err)
+            raise ExtensionError(
+                f"pip install failed for '{name}' dependencies "
+                f"{missing}: {err}"
+            )
+        self._audit_pip_install(manifest, missing, ok=True, detail="installed")
+        logger.info(f"pip dependencies installed for '{name}'")
+
     async def _install_pip_deps(self, manifest: ExtensionManifest) -> None:
         """Install missing pip dependencies for an extension (supply-chain guard)."""
         missing = self._missing_pip_deps(manifest)
@@ -514,54 +667,55 @@ class ExtensionLoader:
         logger.info(f"Installing pip dependencies for '{manifest.name}': {missing}")
         self._audit_pip_install(manifest, missing, ok=True, detail="attempt")
 
-        cmd = [sys.executable, "-m", "pip", "install",
-               "--no-input", "--disable-pip-version-check"]
-        # Outside a virtualenv, install into the user site-packages instead of
-        # polluting the shared interpreter environment.
-        if not self._in_virtualenv():
-            cmd.append("--user")
-        cmd.extend(missing)
+        # Run the streaming pip reader in a worker thread: blocking pipe reads
+        # must not stall the async load flow / event loop.
+        loop = asyncio.get_running_loop()
+        await asyncio.to_thread(self._install_pip_deps_sync, manifest, missing, loop)
 
-        try:
-            # Run pip in a worker thread: subprocess is blocking and must not
-            # stall the async load flow / event loop.
-            result = await asyncio.to_thread(
-                subprocess.run,
-                cmd,
-                capture_output=True, text=True, timeout=_PIP_INSTALL_TIMEOUT_S,
+    def _deps_transient_error(self, name: str,
+                              entry: Dict[str, Any]) -> ExtensionError:
+        """Non-fatal load error carrying the live install state for the UI."""
+        packages = list(entry.get("packages") or [])
+        last = entry.get("last_error") or self._deps_last_error.get(name, "")
+        status = entry.get("status", "installing")
+        if status == "failed":
+            msg = (
+                f"pip dependencies for '{name}' failed to install "
+                f"({', '.join(packages)}); retrying automatically"
+                + (f": {last}" if last else "")
             )
-        except subprocess.TimeoutExpired:
-            self._audit_pip_install(manifest, missing, ok=False, detail="timeout")
-            raise ExtensionError(
-                f"pip install timed out for '{manifest.name}' dependencies: "
-                f"{', '.join(missing)}"
-            ) from None
-        except FileNotFoundError:
-            self._audit_pip_install(manifest, missing, ok=False, detail="pip not found")
-            raise ExtensionError(
-                f"pip not found; cannot install dependencies for "
-                f"'{manifest.name}': {', '.join(missing)}"
-            ) from None
-
-        if result.returncode != 0:
-            err = (result.stderr or result.stdout or "")[:300]
-            self._audit_pip_install(manifest, missing, ok=False, detail=err)
-            raise ExtensionError(
-                f"pip install failed for '{manifest.name}' dependencies "
-                f"{missing}: {err}"
+        else:
+            msg = (
+                f"pip dependencies for '{name}' are installing in the "
+                f"background ({', '.join(packages)}); this load aborts and "
+                f"the extension loads automatically once the install finishes"
             )
-        self._audit_pip_install(manifest, missing, ok=True, detail="installed")
-        logger.info(f"pip dependencies installed for '{manifest.name}'")
+        error = ExtensionError(msg, code="deps.installing")
+        # Structured fields so the WebUI can render an install-progress card
+        # instead of an opaque error blob.
+        error.packages = packages  # type: ignore[attr-defined]
+        error.last_error = last  # type: ignore[attr-defined]
+        error.install_status = status  # type: ignore[attr-defined]
+        error.attempts = int(entry.get("attempts", 0))  # type: ignore[attr-defined]
+        error.next_retry_at = float(entry.get("next_retry_at", 0.0))  # type: ignore[attr-defined]
+        return error
 
     async def _ensure_pip_deps(self, manifest: ExtensionManifest) -> None:
         """Fail-fast dependency gate: brief inline grace, then background."""
         missing = self._missing_pip_deps(manifest)
         if not missing:
+            self._deps_installing.pop(manifest.name, None)
             return
         # Policy refusals are cheap and deterministic: keep them inline so an
         # unauthorized extension never spawns a background install.
         self._authorize_pip_install(manifest, missing)
         name = manifest.name
+        entry = self._deps_installing.get(name)
+        if (entry is not None and entry.get("status") == "failed"
+                and time.time() < entry.get("next_retry_at", 0.0)):
+            # A failed install retries on a backoff; re-running pip on every
+            # watcher tick would hammer the index and the disk.
+            raise self._deps_transient_error(name, entry)
         task = self._deps_install_tasks.get(name)
         if task is None or task.done():
             task = asyncio.create_task(self._install_pip_deps_bg(manifest))
@@ -578,15 +732,37 @@ class ExtensionLoader:
             # Finished inside the grace window: classic install-then-load.
             self._deps_ready.discard(name)
             return
-        msg = (
-            f"pip dependencies for '{name}' are installing in the background "
-            f"({', '.join(missing)}); this load aborts and the extension "
-            f"loads automatically once the install finishes"
-        )
-        last = self._deps_last_error.get(name)
-        if last:
-            msg += f". Previous attempt failed: {last}"
-        raise ExtensionError(msg, code="deps.installing")
+        # Still installing: the background task registered the live state at
+        # start; refresh it here for restart-path re-entries, then tell the
+        # UI what is pending instead of leaving it log-only.
+        cur = self._deps_installing.get(name)
+        if cur is None:
+            cur = {
+                "packages": list(missing),
+                "started_at": time.time(),
+                "status": "installing",
+                "lines": [],
+                "last_line": "",
+                "last_error": self._deps_last_error.get(name, ""),
+                "attempts": 0,
+                "next_retry_at": 0.0,
+                "extension_type": manifest.extension_type or "",
+                "description": manifest.description or "",
+                "version": manifest.version or "",
+            }
+            self._deps_installing[name] = cur
+        cur.setdefault("packages", list(missing))
+        cur.setdefault("started_at", time.time())
+        cur.setdefault("status", "installing")
+        await self._publish_deps_event(
+            EventType.EXTENSION_DEPS_INSTALLING, name, {
+                "name": name,
+                "packages": list(cur.get("packages") or missing),
+                "started_at": cur.get("started_at", 0.0),
+                "attempts": cur.get("attempts", 0),
+                "last_error": cur.get("last_error", ""),
+            })
+        raise self._deps_transient_error(name, cur)
 
     async def _install_pip_deps_bg(
         self, manifest: ExtensionManifest,
@@ -594,15 +770,75 @@ class ExtensionLoader:
         """Serialized background install; returns failure instead of raising."""
         name = manifest.name
         async with self._deps_install_lock:
+            missing = self._missing_pip_deps(manifest)
+            if not missing:
+                # Nothing left to install (another extension's install or a
+                # manual pip run satisfied it): drop any stale state.
+                self._deps_installing.pop(name, None)
+                self._deps_last_error.pop(name, None)
+                self._deps_ready.add(name)
+                return None
+            previous = self._deps_installing.get(name) or {}
+            attempts = int(previous.get("attempts", 0)) + 1
+            self._deps_installing[name] = {
+                "packages": list(missing),
+                "started_at": previous.get("started_at") or time.time(),
+                "status": "installing",
+                "lines": [],
+                "last_line": "",
+                "last_error": "",
+                "attempts": attempts,
+                "next_retry_at": 0.0,
+                "extension_type": manifest.extension_type or "",
+                "description": manifest.description or "",
+                "version": manifest.version or "",
+            }
+            self._deps_progress_last_push.pop(name, None)
+            await self._publish_deps_event(
+                EventType.EXTENSION_DEPS_INSTALLING, name, {
+                    "name": name,
+                    "packages": list(missing),
+                    "started_at": self._deps_installing[name]["started_at"],
+                    "attempts": attempts,
+                    "last_error": "",
+                })
             try:
                 await self._install_pip_deps(manifest)
             except Exception as e:  # noqa: BLE001 — handed to load attempts
                 self._deps_last_error[name] = str(e)
+                # Keep the state entry visible (status=failed) with a backoff
+                # deadline: the UI shows the real reason, and the next load
+                # attempt before the deadline is a cheap no-op.
+                self._deps_installing[name] = {
+                    "packages": list(missing),
+                    "started_at": self._deps_installing[name]["started_at"],
+                    "status": "failed",
+                    "lines": list(self._deps_installing[name].get("lines") or []),
+                    "last_line": self._deps_installing[name].get("last_line", ""),
+                    "last_error": str(e),
+                    "attempts": attempts,
+                    "next_retry_at": time.time() + min(
+                        60.0 * (2 ** max(0, attempts - 1)), 900.0),
+                }
                 logger.warning(
                     f"Background pip dependency install failed for '{name}': {e}")
+                await self._publish_deps_event(
+                    EventType.EXTENSION_DEPS_FAILED, name, {
+                        "name": name,
+                        "packages": list(missing),
+                        "error": str(e),
+                        "attempts": attempts,
+                        "next_retry_at": self._deps_installing[name]["next_retry_at"],
+                    })
                 return e
         self._deps_last_error.pop(name, None)
+        self._deps_installing.pop(name, None)
         self._deps_ready.add(name)
+        await self._publish_deps_event(
+            EventType.EXTENSION_DEPS_INSTALLED, name, {
+                "name": name,
+                "packages": list(missing),
+            })
         return None
 
     def consume_deps_ready(self, name: str) -> bool:

@@ -273,6 +273,7 @@
     "welcomeHint": "Type a message to start chatting with your AI agent.",
     "loadingConversation": "Loading conversation",
     "loadingEarlier": "Loading earlier messages",
+    "expandRendered": "Expand {count} earlier messages",
     "emptyConversationTitle": "A fresh conversation",
     "emptyConversationHint": "Send a message below and your agent will pick up from here.",
     "activityWorking": "Working on your request",
@@ -300,6 +301,8 @@
     "uploadFailed": "File upload failed",
     "attachNoSession": "Start a session first",
     "editMessage": "Edit",
+    "oversizedPreview": "This message is very long; Markdown rendering is skipped",
+    "oversizedShowFull": "Show full content as plain text",
     "editingLabel": "Editing message",
     "copyRound": "Copy round",
     "roundsLabel": "Rounds",
@@ -540,7 +543,19 @@
     "toolsDesc": "Manage available tools",
     "pluginsDesc": "Install and manage plugins",
     "skillsDesc": "View and configure skills",
-    "mcpDesc": "Model Context Protocol configuration"
+    "mcpDesc": "Model Context Protocol configuration",
+    "depsInstalling": "Installing deps",
+    "depsInstallingHint": "Installing pip dependencies in the background: {packages}. The extension loads automatically once the install finishes — no action needed.",
+    "depsInstallingAuto": "Loads automatically when done"
+  },
+  "depsPanel": {
+    "title": "Installing extension dependencies",
+    "expand": "Expand",
+    "collapse": "Collapse",
+    "installingBadge": "installing",
+    "failedBadge": "install failed",
+    "packages": "Packages: {list}",
+    "retryIn": "auto-retry in {seconds}s"
   },
   "data": {
     "import": "Import",

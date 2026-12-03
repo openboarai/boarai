@@ -141,6 +141,14 @@ class EventType(str, Enum):
     EXTENSION_UNINSTALLED = "extension.uninstalled"
     EXTENSION_RELOADED = "extension.reloaded"
     EXTENSION_CONFIG_CHANGED = "extension.config_changed"
+    # pip dependency auto-install lifecycle (background, non-fatal). Mirrored
+    # to WS clients; the WebUI shows a live install panel while an entry is
+    # present and clears it on installed/failed (dual channel: GET
+    # /api/extensions `deps_installing`).
+    EXTENSION_DEPS_INSTALLING = "extension.deps_installing"
+    EXTENSION_DEPS_PROGRESS = "extension.deps_progress"
+    EXTENSION_DEPS_INSTALLED = "extension.deps_installed"
+    EXTENSION_DEPS_FAILED = "extension.deps_failed"
 
     # Agent loop and subagent dispatch
     AGENT_ITERATION_START = "agent.iteration_start"

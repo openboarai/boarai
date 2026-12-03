@@ -1752,10 +1752,25 @@ class SessionAPIHandler:
         self._ext_failure_bridge_on = True
 
         async def _bridge(event) -> None:
-            data = dict(getattr(event, "data", None) or {})
+            data = dict(getattr(event, "payload", None) or {})
             await self._safe_broadcast("extension.load_failed", data)
 
         await self._event_bus.subscribe(EventType.EXTENSION_LOAD_FAILED, _bridge)
+
+        # Dependency-install lifecycle (installing/progress/installed/failed):
+        # the WebUI install panel lives off these; HTTP counterpart is GET
+        # /api/extensions `deps_installing`.
+        for evt in (
+            EventType.EXTENSION_DEPS_INSTALLING,
+            EventType.EXTENSION_DEPS_PROGRESS,
+            EventType.EXTENSION_DEPS_INSTALLED,
+            EventType.EXTENSION_DEPS_FAILED,
+        ):
+            async def _deps_bridge(event, _type=evt) -> None:
+                data = dict(getattr(event, "payload", None) or {})
+                await self._safe_broadcast(_type, data)
+
+            await self._event_bus.subscribe(evt, _deps_bridge)
 
     async def _broadcast_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         """Broadcast event to all connected WebSocket clients."""

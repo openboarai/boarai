@@ -26,6 +26,11 @@ const BoarAiStore = {
     // date / unknown). The navbar badge stays lit while this is set — it only
     // clears when a status refresh finds the server up to date again.
     updateAvailable: null,
+
+    // Latest server-pushed system status snapshot (30s broadcast). The
+    // statusbar seeds from this on mount instead of waiting for its own poll.
+    lastSystemSnapshot: null,
+    lastSystemSnapshotAt: 0,
     
     // Confirm dialog state
     confirmDialog: {
@@ -49,6 +54,12 @@ const BoarAiStore = {
       failed: []
     },
     extensionsLoading: false,
+
+    // Live background pip-install states (extension.deps_* events + GET
+    // /api/extensions `deps_installing`). Each entry: { name, packages,
+    // started_at, status, last_line, lines, last_error, attempts,
+    // next_retry_at }. The global install panel renders while non-empty.
+    depsInstalls: [],
     
     // Sessions state
     sessions: [],
@@ -350,6 +361,14 @@ const BoarAiStore = {
           if (msg.type === 'fs.changed' && this.onFsChanged) {
             this.onFsChanged(msg.payload?.path, msg.payload?.mtime ?? null);
           }
+          // Server-side single-point status collection (30s broadcast):
+          // replaces per-tab /api/status polling. The statusbar consumes it;
+          // state.lastSystemSnapshot lets late-mounted components seed from it.
+          if (msg.type === 'system.status.snapshot') {
+            this.state.lastSystemSnapshot = msg.payload || null;
+            this.state.lastSystemSnapshotAt = Date.now();
+            if (this.onSystemSnapshot) this.onSystemSnapshot(msg.payload || null);
+          }
           // Access gate: the key was rotated or this device was revoked. The
           // cookie is already dead server-side; drop the socket and let the
           // router show /unlock rather than trickling 401s page by page.
@@ -420,6 +439,18 @@ const BoarAiStore = {
               6000
             );
             this.actions.loadExtensions();
+          }
+          // Dependency-install lifecycle: drives the global install panel.
+          // HTTP half: GET /api/extensions `deps_installing`. Terminal events
+          // clear the entry (installed) or flip it to failed-with-retry.
+          if (msg.type === 'extension.deps_installing' ||
+              msg.type === 'extension.deps_progress' ||
+              msg.type === 'extension.deps_installed' ||
+              msg.type === 'extension.deps_failed') {
+            this.actions.applyDepsEvent(msg.type, msg.payload?.data || msg.payload || {});
+            if (msg.type === 'extension.deps_installed') {
+              this.actions.loadExtensions();
+            }
           }
           // Skill events: non-blocking notice when the agent auto-writes a skill
           if (msg.type === 'skill.created' || msg.type === 'skill.updated' || msg.type === 'skill.archived') {
@@ -514,6 +545,35 @@ const BoarAiStore = {
     });
   },
   
+  // Read-only polling served over WS first so periodic probes stop consuming
+  // same-origin HTTP/1.1 connections (a hung HTTP probe used to pile up until
+  // the 6-connection budget was exhausted and unrelated ops queued). Falls
+  // back to HTTP fetch when the socket is down or the WS request fails; both
+  // channels return the same body shape so callers read fields identically.
+  async pollViaWsOrHttp(wsType, wsPayload, httpUrl, httpTimeoutMs = 10000) {
+    if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+      try {
+        // Short WS timeout: a local server answers in milliseconds, so a hung
+        // probe should fail fast and let the HTTP fallback run — not sit for
+        // the full HTTP window first.
+        return await this._sendWsMessage(wsType, wsPayload || {}, 3000);
+      } catch (e) {
+        // WS request failed/timed out: fall through to HTTP (own timeout).
+      }
+    }
+    // The HTTP fallback gets its OWN timeout window (not shared with the WS
+    // attempt above), so a slow-then-failed WS probe cannot leave the HTTP
+    // retry with an already-expired controller.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), httpTimeoutMs);
+    try {
+      const resp = await fetch(httpUrl, { signal: ctrl.signal });
+      return await resp.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
   _waitForWsConnection(timeout = 5000) {
     if (this._wsConnected) return Promise.resolve();
     this._connectWebSocket();
@@ -823,28 +883,46 @@ const BoarAiStore = {
     async fsRead(path, sessionId) {
       const q = new URLSearchParams({ path });
       if (sessionId) q.set('session_id', sessionId);
-      const response = await fetch(`/api/fs/read?${q.toString()}`);
-      if (!response.ok) {
-        const errBody = await response.json().catch(() => null);
-        throw new Error(errBody?.error?.message || `Read failed (HTTP ${response.status})`);
+      // Hard timeout: a hung read must release its same-origin connection and
+      // surface an error instead of queueing the user's next action forever.
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      try {
+        const response = await fetch(`/api/fs/read?${q.toString()}`, { signal: ctrl.signal });
+        if (!response.ok) {
+          const errBody = await response.json().catch(() => null);
+          throw new Error(errBody?.error?.message || `Read failed (HTTP ${response.status})`);
+        }
+        const result = await response.json();
+        if (!result.success) throw new Error(result.error?.message || 'Failed to read file');
+        return result.data || result;
+      } finally {
+        clearTimeout(timer);
       }
-      const result = await response.json();
-      if (!result.success) throw new Error(result.error?.message || 'Failed to read file');
-      return result.data || result;
     },
 
     // baseMtime enables the server-side optimistic lock: a mismatch yields
     // HTTP 409 whose message surfaces through the thrown Error.
     async fsWrite(path, content, sessionId, baseMtime) {
-      const response = await fetch('/api/fs/write', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path, content,
-          session_id: sessionId || undefined,
-          base_mtime: baseMtime ?? undefined,
-        }),
-      });
+      // Hard timeout: a hung save must release its same-origin connection and
+      // surface an error instead of queueing the user's next action forever.
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      let response;
+      try {
+        response = await fetch('/api/fs/write', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path, content,
+            session_id: sessionId || undefined,
+            base_mtime: baseMtime ?? undefined,
+          }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
       if (!response.ok) {
         const errBody = await response.json().catch(() => null);
         const err = new Error(errBody?.error?.message || `Write failed (HTTP ${response.status})`);
@@ -1682,11 +1760,93 @@ const BoarAiStore = {
       try {
         const extensions = await BoarAiStore.api.getExtensions();
         BoarAiStore.state.extensions = extensions;
+        // Refresh-resilient install panel: seed from the HTTP half so an
+        // in-flight background install survives a page reload.
+        BoarAiStore.actions.seedDepsInstalls(extensions.deps_installing || []);
       } catch (error) {
         BoarAiStore.actions.error(window.i18n.t('notifications.loadExtensionsFailed'));
         console.error('Failed to load extensions:', error);
       } finally {
         BoarAiStore.state.extensionsLoading = false;
+      }
+    },
+
+    // Replace the install-panel state from GET /api/extensions (HTTP half).
+    seedDepsInstalls(items) {
+      const list = Array.isArray(items) ? items : [];
+      BoarAiStore.state.depsInstalls = list.map((it) => ({
+        name: it.name || '',
+        packages: it.packages || [],
+        started_at: it.started_at || 0,
+        status: it.status || 'installing',
+        last_line: it.last_line || '',
+        lines: it.lines || [],
+        last_error: it.last_error || '',
+        attempts: it.attempts || 0,
+        next_retry_at: it.next_retry_at || 0,
+      }));
+    },
+
+    // Fold one extension.deps_* WS event into the install-panel state.
+    applyDepsEvent(type, data) {
+      const name = data.name || '';
+      if (!name) return;
+      const list = BoarAiStore.state.depsInstalls;
+      const idx = list.findIndex((it) => it.name === name);
+      if (type === 'extension.deps_installed') {
+        if (idx > -1) list.splice(idx, 1);
+        return;
+      }
+      const entry = idx > -1 ? list[idx] : null;
+      if (type === 'extension.deps_installing') {
+        const next = {
+          name,
+          packages: data.packages || (entry ? entry.packages : []),
+          started_at: data.started_at || (entry ? entry.started_at : Date.now() / 1000),
+          status: 'installing',
+          last_line: entry ? entry.last_line : '',
+          lines: entry ? entry.lines : [],
+          last_error: data.last_error || '',
+          attempts: data.attempts || (entry ? entry.attempts : 0),
+          next_retry_at: 0,
+        };
+        if (idx > -1) list.splice(idx, 1, next); else list.push(next);
+        return;
+      }
+      if (type === 'extension.deps_progress') {
+        const target = entry || {
+          name,
+          packages: data.packages || [],
+          started_at: Date.now() / 1000,
+          status: 'installing',
+          last_line: '',
+          lines: [],
+          last_error: '',
+          attempts: 0,
+          next_retry_at: 0,
+        };
+        if (Array.isArray(data.lines) && data.lines.length) target.lines = data.lines.slice(-12);
+        if (data.last_line) target.last_line = data.last_line;
+        if (!entry) list.push(target);
+        return;
+      }
+      if (type === 'extension.deps_failed') {
+        const target = entry || {
+          name,
+          packages: data.packages || [],
+          started_at: Date.now() / 1000,
+          status: 'failed',
+          last_line: '',
+          lines: [],
+          last_error: '',
+          attempts: 0,
+          next_retry_at: 0,
+        };
+        target.status = 'failed';
+        target.last_error = data.error || '';
+        target.attempts = data.attempts || target.attempts;
+        target.next_retry_at = data.next_retry_at || 0;
+        if (!entry) list.push(target);
       }
     },
     

@@ -149,6 +149,29 @@ body {
   box-sizing: border-box;
 }
 
+/* Jump-to-round highlight: a soft rounded wash that fades itself out. The
+   previous 2px primary ring wrapped the whole column with square corners
+   and stacked up on consecutive jumps, reading as a stuck frame. */
+.session-message-flash {
+  border-radius: 14px;
+  animation: session-message-flash 1.6s ease-out forwards;
+}
+
+@keyframes session-message-flash {
+  0% {
+    background-color: rgb(var(--primary-rgb) / 0.12);
+    box-shadow: inset 0 0 0 1px rgb(var(--primary-rgb) / 0.30);
+  }
+  55% {
+    background-color: rgb(var(--primary-rgb) / 0.07);
+    box-shadow: inset 0 0 0 1px rgb(var(--primary-rgb) / 0.16);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
 .session-user-bubble {
   border-radius: 14px 14px 4px 14px !important;
   background: var(--primary-color) !important;
@@ -1263,3 +1286,17 @@ body.fm-resizing-v *, body.fm-resizing-h * { cursor: inherit !important; }
 /* lucide keeps the <i> wrapper (display:contents) and nests the svg inside,
    so a child combinator would miss it — match descendants. */
 .session-toolbar.fm-compact .session-toolbar-pill svg { width: 12px; height: 12px; }
+
+/* Dependency install panel: slide/fade in from the bottom-right corner so a
+   background pip install is visible without stealing focus; it unmounts
+   itself once every install resolves. */
+.deps-panel-enter-active,
+.deps-panel-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.deps-panel-enter-from,
+.deps-panel-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}

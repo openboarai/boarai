@@ -1,0 +1,7 @@
+/* Tailwind build entry — mirrors what the Play CDN injected at runtime.
+   Brand colours in tailwind.config.js reference the custom properties defined
+   in static/css/variables.css; Tailwind only needs the var() references at
+   build time, the values resolve at runtime, so no @import is needed here. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

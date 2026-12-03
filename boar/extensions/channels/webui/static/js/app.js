@@ -110,15 +110,11 @@
     });
   };
 
-  // Safety net for icons injected asynchronously after the initial load
-  // (toasts, live-updated lists, dialogs). Reuses the same coalescing so it
-  // never fights Vue's patch cycle.
-  function scheduleMutationHydrate() {
-    lucide.createIcons({ root: document });
-  }
+  // Safety net for icons injected asynchronously after the initial load: the
+  // MutationObserver below hydrates each added subtree directly, so no
+  // document-wide rescan is needed on stream chunks.
   if (typeof window.MutationObserver === 'function') {
     const observer = new MutationObserver((mutations) => {
-      let needsHydrate = false;
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         // Dynamic :data-lucide swap (e.g. copy→check, chevron-toggle). Vue only
@@ -126,7 +122,11 @@
         // element directly and let hydrateElement rebuild the svg in place.
         if (m.type === 'attributes' && m.attributeName === 'data-lucide') {
           const el = m.target;
-          if (el && el.nodeType === 1 && el.getAttribute('data-lucide') !== m.oldValue) {
+          const next = el && el.nodeType === 1 ? el.getAttribute('data-lucide') : null;
+          // The removeAttribute that follows a hydration also lands here with
+          // next=null: that means "icon consumed", not "icon changed". Skipping
+          // it avoids a pointless second svg rebuild per icon.
+          if (next !== null && next !== m.oldValue) {
             hydrateElement(el, 'data-lucide');
           }
           continue;
@@ -135,14 +135,19 @@
         if (!added || !added.length) continue;
         for (let j = 0; j < added.length; j++) {
           const node = added[j];
-          if (node.nodeType === 1 && (node.hasAttribute && node.hasAttribute('data-lucide') || (node.querySelectorAll && node.querySelectorAll('[data-lucide]').length > 0))) {
-            needsHydrate = true;
-            break;
+          if (!node || node.nodeType !== 1) continue;
+          // Hydrate only inside the newly added subtree. Scanning the whole
+          // document on every stream chunk (the old scheduleMutationHydrate
+          // path) was the main-thread cost that made animations stutter.
+          if (node.hasAttribute && node.hasAttribute('data-lucide')) {
+            hydrateElement(node, 'data-lucide');
+          }
+          if (node.querySelectorAll) {
+            const nested = node.querySelectorAll('[data-lucide]');
+            for (let k = 0; k < nested.length; k++) hydrateElement(nested[k], 'data-lucide');
           }
         }
-        if (needsHydrate) break;
       }
-      if (needsHydrate) scheduleMutationHydrate();
     });
     // attributes:true so dynamic :data-lucide swaps hydrate automatically; no
     // manual lucide.createIcons() calls are needed anywhere in the app.
@@ -393,6 +398,7 @@ const app = createApp({
 
       <!-- Global Components -->
       <notification-component></notification-component>
+      <deps-install-panel-component></deps-install-panel-component>
       <loading-overlay-component></loading-overlay-component>
       <confirm-dialog-component></confirm-dialog-component>
     </div>
@@ -443,6 +449,7 @@ app.component('statusbar-component', StatusbarComponent);
 
 // Register new global components
 app.component('notification-component', NotificationComponent);
+app.component('deps-install-panel-component', DepsInstallPanelComponent);
 app.component('loading-component', LoadingComponent);
 app.component('loading-overlay-component', LoadingOverlayComponent);
 app.component('empty-state-component', EmptyStateComponent);

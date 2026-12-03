@@ -218,17 +218,31 @@ const DashboardPage = {
     },
 
     async loadAll() {
-      await Promise.all([
-        this.loadMonitoringStats(),
-        this.loadLLMStatus(),
-        this.loadExtensions(),
-      ]);
+      // Re-entrancy guard: the 10s poll fires three fetches per cycle. If a
+      // cycle hangs (half-open keep-alive socket), the next cycle would add
+      // three more pending requests and exhaust the six same-origin HTTP/1.1
+      // connections, queueing unrelated operations behind them.
+      if (this._loadAllInFlight) return;
+      this._loadAllInFlight = true;
+      try {
+        await Promise.all([
+          this.loadMonitoringStats(),
+          this.loadLLMStatus(),
+          this.loadExtensions(),
+        ]);
+      } finally {
+        this._loadAllInFlight = false;
+      }
     },
 
     async loadMonitoringStats() {
       try {
-        const res = await fetch('/api/monitoring/stats');
-        const json = await res.json();
+        // WS-first polling (see store.pollViaWsOrHttp): the 10s dashboard
+        // cycle fires three probes; over HTTP a hung cycle stacks and can
+        // exhaust the six same-origin connections.
+        const json = (window.BoarAiStore && window.BoarAiStore.pollViaWsOrHttp)
+          ? await window.BoarAiStore.pollViaWsOrHttp('monitoring.stats', {}, '/api/monitoring/stats', 10000)
+          : await (await fetch('/api/monitoring/stats')).json();
         if (!json.success) return;
         const d = json.data;
         this.tokens = d.tokens || { total: 0, today: 0, hit_rate: 0 };
@@ -245,8 +259,9 @@ const DashboardPage = {
 
     async loadLLMStatus() {
       try {
-        const res = await fetch('/api/llm/status');
-        const json = await res.json();
+        const json = (window.BoarAiStore && window.BoarAiStore.pollViaWsOrHttp)
+          ? await window.BoarAiStore.pollViaWsOrHttp('llm.status', {}, '/api/llm/status', 10000)
+          : await (await fetch('/api/llm/status')).json();
         if (json.success) this.llmStatus = json.data;
       } catch (e) {
         console.warn('Failed to load LLM status:', e);
@@ -255,8 +270,9 @@ const DashboardPage = {
 
     async loadExtensions() {
       try {
-        const res = await fetch('/api/extensions/stats');
-        const json = await res.json();
+        const json = (window.BoarAiStore && window.BoarAiStore.pollViaWsOrHttp)
+          ? await window.BoarAiStore.pollViaWsOrHttp('extensions.stats', {}, '/api/extensions/stats', 10000)
+          : await (await fetch('/api/extensions/stats')).json();
         if (!json.success) return;
         const d = json.data;
         this.extensions = {

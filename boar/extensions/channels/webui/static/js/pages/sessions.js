@@ -7,8 +7,101 @@
  * Uses Lucide Icons for all icons.
  */
 
+// One parser instance for the page's lifetime: constructing a DOMParser per
+// sanitize call (i.e. per rendered message per re-render) was measurable
+// overhead during streaming. DOMParser is stateless and safe to reuse.
+const MD_PARSER = new DOMParser();
+
+// ── Markdown render cache ───────────────────────────────────────────────────
+// renderMarkdown is a Vue method bound via v-html inside the message v-for:
+// it re-executes for EVERY message on EVERY component re-render, including
+// each streaming chunk. Finished messages never change their HTML, so the
+// finished-render result is memoized by content (pi-web MarkdownBlock memo
+// equivalent). Streaming renders deliberately DO NOT populate the cache:
+// every chunk would add a new entry and evict the history it exists to
+// protect. Cache is invalidated wholesale on a language switch because the
+// code-block copy-button label is baked into the HTML via i18n t().
+const MD_CACHE_MAX = 300;
+// Byte budget (chars ≈ UTF-16 units, close enough for a memory guard): 300
+// oversized messages could otherwise pin tens of MB of HTML strings. Whichever
+// limit trips first wins; eviction is oldest-first in both cases.
+const MD_CACHE_MAX_BYTES = 12 * 1024 * 1024;
+const MD_CACHE = new Map();
+let MD_CACHE_BYTES = 0;
+let MD_CACHE_LANG = null;
+let MD_MARKED_READY = false;
+
+// A single oversized message would run the full parse + sanitize + highlight
+// pipeline over hundreds of KB on every re-render, stalling the whole list.
+// Above this cap renderMarkdown degrades to a click-to-reveal plain-text <pre>
+// (pi-web SafeMarkdownBody / MAX_MARKDOWN_CHARS equivalent). Escaping is one
+// O(n) pass and the result is cached, so the pipeline cost never materializes.
+const MD_MAX_CHARS = 100000;
+
+// Streaming mutations arriving within this window are applied in ONE flush
+// (one Vue update cycle). 60ms ≈ one 16ms frame plus slack for a burst of
+// server-coalesced chunks; terminal events flush immediately regardless.
+const MUTATION_BATCH_MS = 60;
+
+// DOM render window (see visibleEntries computed): rows kept in the DOM for a
+// long session. Data stays full; the window only bounds layout/diff cost.
+const RENDER_WINDOW = 200;
+
+function mdCacheGet(content) {
+  const lang = (window.i18n && window.i18n.getCurrentLanguage) ? window.i18n.getCurrentLanguage() : 'en';
+  if (lang !== MD_CACHE_LANG) {
+    MD_CACHE.clear();
+    MD_CACHE_BYTES = 0;
+    MD_CACHE_LANG = lang;
+  }
+  const hit = MD_CACHE.get(content);
+  if (hit !== undefined) {
+    // Refresh LRU position: Map preserves insertion order.
+    MD_CACHE.delete(content);
+    MD_CACHE.set(content, hit);
+    return hit;
+  }
+  return undefined;
+}
+
+function mdCachePut(content, html) {
+  MD_CACHE.set(content, html);
+  MD_CACHE_BYTES += content.length + html.length;
+  while (MD_CACHE.size > MD_CACHE_MAX || MD_CACHE_BYTES > MD_CACHE_MAX_BYTES) {
+    // Evict the least-recently-used (oldest insertion order) entry.
+    const oldest = MD_CACHE.keys().next();
+    if (oldest.done) break;
+    const oldHtml = MD_CACHE.get(oldest.value);
+    MD_CACHE_BYTES -= oldest.value.length + (oldHtml ? oldHtml.length : 0);
+    MD_CACHE.delete(oldest.value);
+  }
+  if (MD_CACHE.size === 0) MD_CACHE_BYTES = 0;
+}
+
+// i18n label for the oversized-message fallback. `t` is the global declared by
+// i18n.js (same lookup mdCopyLabel uses); fall back to English when missing.
+function mdOversizedLabel(key, fallback) {
+  const label = typeof t === 'function' ? t(key) : null;
+  return mdEscapeHtml(label || fallback);
+}
+
+// Oversized message: a click-to-reveal plain-text <pre> instead of the full
+// markdown pipeline. The toggle is a delegated click (v-html cannot bind Vue
+// handlers), see the .md-oversized-toggle listener below.
+function mdRenderOversized(text) {
+  const note = mdOversizedLabel('sessions.oversizedPreview',
+    'This message is very long; Markdown rendering is skipped');
+  const show = mdOversizedLabel('sessions.oversizedShowFull',
+    'Show full content as plain text');
+  return '<div class="md-oversized">'
+    + '<div class="md-oversized-note">' + note + '</div>'
+    + '<button type="button" class="md-oversized-toggle">' + show + '</button>'
+    + '<pre class="md-oversized-body" hidden>' + mdEscapeHtml(text) + '</pre>'
+    + '</div>';
+}
+
 function sanitizeMarkdownHtml(html) {
-  const documentFragment = new DOMParser().parseFromString(String(html), 'text/html');
+  const documentFragment = MD_PARSER.parseFromString(String(html), 'text/html');
   const allowedTags = new Set([
     'A', 'B', 'BLOCKQUOTE', 'BR', 'CODE', 'DEL', 'EM', 'H1', 'H2', 'H3',
     'H4', 'H5', 'H6', 'HR', 'I', 'IMG', 'KBD', 'LI', 'OL', 'P', 'PRE', 'S',
@@ -238,9 +331,13 @@ function mdDecodeEntities(html) {
     .replace(/&amp;/g, '&');
 }
 
-function mdHighlight(code, lang) {
+function mdHighlight(code, lang, plain) {
   const text = String(code ?? '');
   if (!text) return '';
+  // Streaming fences render as plain monospace text: re-tokenizing a growing
+  // block every chunk is the single most expensive part of streamed rendering
+  // (pi-web CodeBlock). Full highlighting runs once on the final content.
+  if (plain) return mdEscapeHtml(text);
   // Very large blocks stay plain: the per-position rule loop is O(n·rules).
   if (text.length > 50000) return mdEscapeHtml(text);
   const rules = mdRulesFor(MD_LANG_ALIAS[lang] || lang || '');
@@ -343,7 +440,8 @@ function mdCopyLabel() {
 
 // Wrap every <pre><code> in an IDE-style frame: language tab + copy button.
 // Runs AFTER sanitizeMarkdownHtml so the injected chrome needs no allowlist.
-function mdEnhanceCodeBlocks(html) {
+// `plain` skips token highlighting (streaming fences; see mdHighlight).
+function mdEnhanceCodeBlocks(html, plain) {
   return String(html).replace(
     /<pre><code(?:\s+class="([^"]*)")?>([\s\S]*?)<\/code><\/pre>/g,
     (match, cls, inner) => {
@@ -357,7 +455,7 @@ function mdEnhanceCodeBlocks(html) {
         + '<button type="button" class="md-codeblock-copy" title="' + copyLabel + '">'
         + MD_COPY_SVG + MD_CHECK_SVG + '<span>' + copyLabel + '</span></button>'
         + '</div>'
-        + '<pre><code>' + mdHighlight(mdDecodeEntities(inner), lang) + '</code></pre>'
+        + '<pre><code>' + mdHighlight(mdDecodeEntities(inner), lang, plain) + '</code></pre>'
         + '</div>';
     }
   );
@@ -420,6 +518,24 @@ if (typeof document !== 'undefined' && !document.__mdCodeCopyBound) {
       button.classList.remove('is-copied');
       label.textContent = button.dataset.mdLabel || '';
     }, 1600));
+  });
+}
+
+// Oversized-message toggle: reveal the plain-text body on first click, then
+// collapse/expand on subsequent clicks. Same delegation rationale as the code
+// copy button — v-html content cannot bind Vue handlers.
+if (typeof document !== 'undefined' && !document.__mdOversizedBound) {
+  document.__mdOversizedBound = true;
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    const toggle = target && target.closest ? target.closest('.md-oversized-toggle') : null;
+    if (!toggle) return;
+    const wrap = toggle.closest('.md-oversized');
+    const body = wrap ? wrap.querySelector('.md-oversized-body') : null;
+    if (!body) return;
+    event.preventDefault();
+    body.hidden = !body.hidden;
+    toggle.classList.toggle('is-open', !body.hidden);
   });
 }
 
@@ -743,6 +859,12 @@ const FileChangeCard = {
       return b ? b + '/' + p : p;
     },
     ctype() { return (this.change && this.change.change_type) || 'modified'; },
+    // Basename on the left; the faded full path rides on the right.
+    fileName() {
+      const p = String(this.path || '').replace(/[\\/]+$/, '');
+      const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+      return i >= 0 ? p.slice(i + 1) : p;
+    },
     additions() { return (this.change && this.change.additions) || 0; },
     deletions() { return (this.change && this.change.deletions) || 0; },
     hasDiff() { return !!(this.change && this.change.diff); },
@@ -819,7 +941,8 @@ const FileChangeCard = {
     <div class="my-0.5 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/60 text-xs font-mono overflow-hidden">
       <div class="flex items-center gap-2 px-3 py-1.5">
         <i :data-lucide="icon" class="w-3.5 h-3.5 text-gray-500 dark:text-gray-400 shrink-0"></i>
-        <span class="truncate text-gray-700 dark:text-gray-300 min-w-0" :title="fullPath">{{ path }}</span>
+        <span class="shrink-0 max-w-[35%] truncate font-medium text-gray-700 dark:text-gray-200" :title="fileName">{{ fileName }}</span>
+        <span class="flex-1 min-w-0 truncate text-[10px] text-gray-400 dark:text-gray-500" :title="fullPath">{{ fullPath }}</span>
         <span class="shrink-0 px-1.5 py-0.5 rounded leading-none font-semibold"
               :class="{
                 'bg-mint-100 dark:bg-mint-900/50 text-mint-700 dark:text-mint-300': ctype === 'added',
@@ -1489,9 +1612,19 @@ const SessionsPage = {
                 {{ t('sessions.loadingEarlier') }}
               </span>
             </div>
-            <div v-for="(message, index) in messages" :key="messageKey(message, index)" 
+            <!-- Render window: data stays full (round wheel / search need it),
+                 but the DOM only carries the most recent RENDER_WINDOW rows.
+                 Older rows render on demand via this bar or an auto-expand on
+                 jump/search navigation. -->
+            <div v-if="renderWindowStart > 0" class="flex justify-center py-1.5">
+              <button type="button" class="render-window-bar" @click="expandRenderWindow()">
+                <i data-lucide="chevrons-up" class="w-3.5 h-3.5"></i>
+                {{ t('sessions.expandRendered', { count: renderWindowStart }) }}
+              </button>
+            </div>
+            <div v-for="{ message, index } in visibleEntries" :key="messageKey(message, index)" 
                  :data-message-id="message.id"
-                 class="session-message-row flex flex-col transition-all duration-300"
+                 class="session-message-row flex flex-col"
                  :class="[message.role === 'user' ? 'items-end gap-1' : 'items-stretch gap-1', msgSpacing(index)]">
               <!-- Tool messages: cards are self-contained and start at the
                    column edge, like assistant replies. -->
@@ -1693,7 +1826,7 @@ const SessionsPage = {
                 </div>
                 <!-- Tool Result Message → as ToolCallCard with result -->
                 <!-- Prefer pairing onto assistant tool_calls cards when possible -->
-                <div v-else-if="message.role === 'tool' && !isToolMsgPairedToAssistant(message) && planAt(index).showProcess"
+                <div v-else-if="message.role === 'tool' && !pairedToolFlags[index] && planAt(index).showProcess"
                      class="min-w-0 session-tool-standalone">
                   <file-change-card
                     v-if="getFileChange(message)"
@@ -1792,8 +1925,8 @@ const SessionsPage = {
                   </div>
                   <!-- Text: normal reply, or partial stream before failure (not the [Error] stamp) -->
                   <div v-if="message.content && !message._error" class="assistant-message-content">
-                    <div v-html="renderMarkdown(message.content)"></div>
-                    <span v-if="isAssistantStreaming(message, index)" class="assistant-stream-caret" aria-hidden="true"></span>
+                    <div v-html="renderMarkdown(message.content, streamingFlags[index])"></div>
+                    <span v-if="streamingFlags[index]" class="assistant-stream-caret" aria-hidden="true"></span>
                   </div>
                   <div v-else-if="message.content && message._error && !isPersistedErrorStamp(message)"
                        class="mb-2 opacity-70" v-html="renderMarkdown(message.content)"></div>
@@ -1969,7 +2102,7 @@ const SessionsPage = {
                  already shown by the toolbar status dot + per-card badges. -->
             <div v-if="liveRetryInfo && !interrupting" class="flex justify-center py-2 animate-fade-in">
               <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium
-                           shadow-sm backdrop-blur-sm"
+                           shadow-sm"
                     :class="liveRetryInfo
                       ? 'bg-sun-50 text-sun-700 dark:bg-sun-900/30 dark:text-sun-300 border border-sun-200/60 dark:border-sun-800/40'
                       : 'bg-primary/10 text-primary dark:bg-primary/20 dark:text-primary-light'">
@@ -1994,7 +2127,7 @@ const SessionsPage = {
         <button v-if="activeSession && (showScrollBtn || unreadCount > 0)"
                 @click="scrollToLatest"
                 :title="t('sessions.scrollToLatest')"
-                class="absolute z-40 bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 pl-3 pr-3.5 h-10 rounded-full shadow-lg border bg-white/95 dark:bg-gray-800/95 backdrop-blur-sm transition-all hover:scale-105 hover:shadow-xl"
+                class="absolute z-40 bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 pl-3 pr-3.5 h-10 rounded-full shadow-lg border bg-white/95 dark:bg-gray-800/95 transition-transform hover:scale-105"
                 :class="unreadCount > 0
                   ? 'border-primary/40 text-primary dark:text-primary-light'
                   : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'">
@@ -2095,7 +2228,11 @@ const SessionsPage = {
                 <span class="px-1 py-0.5 rounded text-[10px] font-medium flex-shrink-0" :class="changeBadgeClass(f.change_type)">
                   {{ changeTypeLabel(f.change_type) }}
                 </span>
-                <span class="flex-1 min-w-0 truncate text-gray-700 dark:text-gray-300" :title="absFilePath(f.path)">{{ f.path }}</span>
+                <!-- Name hugs the left at content width; the faded full path
+                     follows immediately (left-aligned), never a 50/50 split
+                     that strands the path mid-row. -->
+                <span class="shrink-0 max-w-[35%] truncate font-medium text-gray-700 dark:text-gray-200" :title="fileNameOf(f.path)">{{ fileNameOf(f.path) }}</span>
+                <span class="flex-1 min-w-0 truncate text-[10px] text-gray-400 dark:text-gray-500" :title="absFilePath(f.path)">{{ absFilePath(f.path) }}</span>
                 <span class="flex-shrink-0 tabular-nums whitespace-nowrap">
                   <span class="text-mint-600 dark:text-mint-400">+{{ f.additions || 0 }}</span>
                   <span class="text-red-500 dark:text-red-400 ml-0.5">-{{ f.deletions || 0 }}</span>
@@ -2611,6 +2748,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Vue DOM diff corruption (insertBefore / emitsOptions on null nodes).
       _messageMutationQueue: [],
       _flushMessageMutationsScheduled: false,
+      _flushMessageMutationsTimer: null,
+      _lastMutationFlushAt: 0,
       _messageObjectKeys: new WeakMap(),
       _messageObjectKeyCounter: 0,
       // Track last WS stream event time to avoid watchdog force-replacing
@@ -2631,6 +2770,13 @@ ${SESSION_TOOLBAR_SNIPPET}
       _watermarkSeq: 0,
       // Whether older messages exist (drives upward-scroll lazy load via before_seq).
       _hasMore: false,
+      // Extra rows added to the DOM render window (expand bar / jump / top
+      // scroll). Reset on session switch; data layer is always complete.
+      renderExtra: 0,
+      // Reading anchor: non-null pins the render window start (see
+      // renderWindowStart computed) so streaming doesn't eject the row being
+      // read. Cleared on return-to-bottom and session switch.
+      renderWindowAnchor: null,
       // Guard against concurrent upward-scroll "load older" requests.
       _loadingOlder: false,
       // Tool start/finished WS events that arrived while loadMessages was
@@ -2836,6 +2982,56 @@ ${SESSION_TOOLBAR_SNIPPET}
         { v: 'detailed', l: this.t('sessions.displayDetailed') || 'Detailed', tip: this.t('sessions.displayDetailedTip') || '' },
         { v: 'concise', l: this.t('sessions.displayConcise') || 'Concise', tip: this.t('sessions.displayConciseTip') || '' },
       ];
+    },
+
+    // ── O(1) lookups for the transcript's two O(n) per-message predicates ──
+    // isAssistantStreaming scans forward and isToolMsgPairedToAssistant does
+    // indexOf + a backward scan; the template called them per message on every
+    // render, so each streaming chunk cost O(messages^2). Both depend only on
+    // message structure + run/tool state, never on message.content, so caching
+    // them in computeds keeps the arrays stable across chunk-driven re-renders
+    // (a content mutation does not invalidate them). The existing methods stay
+    // the single source of truth — these just memoize their per-index results.
+    streamingFlags() {
+      return this.messages.map((m, i) => this.isAssistantStreaming(m, i));
+    },
+    pairedToolFlags() {
+      return this.messages.map((m) => this.isToolMsgPairedToAssistant(m));
+    },
+
+    /**
+     * DOM render window: `messages` stays the full data source (round wheel,
+     * search and transcript planning all read it), but only the most recent
+     * RENDER_WINDOW + renderExtra rows are rendered. Long sessions used to
+     * keep every row in the DOM, so each stream re-render diffed/patched the
+     * whole history and layout cost grew with conversation length.
+     *
+     * Reading anchor: once the user scrolls up / jumps into history, the
+     * window start is PINNED at renderWindowAnchor instead of tracking
+     * messages.length — otherwise each incoming stream chunk would slide the
+     * window right by one and push the very message being read out of the DOM
+     * (scroll jump + lost highlight). The anchor clears when the user returns
+     * to the bottom (auto-follow resumes) or switches session.
+     */
+    renderWindowStart() {
+      if (this.renderWindowAnchor != null) {
+        return Math.max(0, Math.min(this.renderWindowAnchor, this.messages.length - 1));
+      }
+      return Math.max(0, this.messages.length - (RENDER_WINDOW + this.renderExtra));
+    },
+    visibleEntries() {
+      const msgs = this.messages;
+      const start = this.renderWindowStart;
+      const out = [];
+      // Anchored mode renders a fixed span from the anchor (grows downward as
+      // new messages arrive below it); follow mode renders to the tail.
+      const end = this.renderWindowAnchor != null
+        ? Math.min(msgs.length, start + RENDER_WINDOW + this.renderExtra)
+        : msgs.length;
+      for (let i = start; i < end; i++) {
+        out.push({ message: msgs[i], index: i });
+      }
+      return out;
     },
 
     /**
@@ -3306,6 +3502,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     };
     
     this._onStreamDone = (sessionId, runId) => {
+      this._flushMessageMutationsNow();
       this._clearRunTimeout();
       // A completed run must erase any false-positive client error stamp
       // (stall timeout / watchdog race) left on its bubbles mid-flight.
@@ -3337,6 +3534,10 @@ ${SESSION_TOOLBAR_SNIPPET}
           }
         }
       });
+      // The fold above is itself a queued mutation: drain it now so the
+      // terminal frame (fold + final content) lands in one paint instead of
+      // up to MUTATION_BATCH_MS after the done event.
+      this._flushMessageMutationsNow();
       this._clearPendingRunStatusMessage(runId);
       this.toolExecuting = false;
       if (this._runningToolIds) this._runningToolIds.clear();
@@ -3367,6 +3568,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     };
     
     this._onStreamError = (sessionId, error, runId) => {
+      this._flushMessageMutationsNow();
       this._clearRunTimeout();
       const errText = error || this.t('sessions.llmError') || 'Run encountered an error';
       const stamp = () => {
@@ -3474,6 +3676,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     };
 
     this._onStreamRetry = (sessionId, info) => {
+      this._flushMessageMutationsNow();
       if (!sessionId || sessionId !== this.activeSession?.id) return;
       if (this.isLoadingMessages) return;
       const runId = info?.runId || null;
@@ -3517,6 +3720,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     };
 
     this._onStreamCancelled = (sessionId, reason, runId) => {
+      this._flushMessageMutationsNow();
       this._clearRunTimeout();
       if (!this._acceptTerminalRunEvent(sessionId, runId)) return;
       const isActiveRun = this._finalizeTerminalRun(sessionId, runId);
@@ -3542,6 +3746,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     };
 
     this._onToolPending = (sessionId, runId, tools, confirmationId) => {
+      this._flushMessageMutationsNow();
       if (sessionId !== this.activeSession?.id) return;
       this.pendingTools = tools;
       this.pendingRunId = runId;
@@ -3552,6 +3757,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Tool execution started — attach tool_calls onto last assistant bubble only
     // (do NOT also render a second floating activeTools list — that caused duplicates)
     this._onToolStart = (sessionId, tools, runId, messageId, seq) => {
+      this._flushMessageMutationsNow();
       if (sessionId !== this.activeSession?.id) return;
       if (this.isLoadingMessages) {
         this._deferredToolEvents.push(
@@ -3613,6 +3819,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     // Tool execution finished — insert results; status comes from paired tool msgs
     this._onToolFinished = (sessionId, tools, toolResults, runId, messageId, seq) => {
+      this._flushMessageMutationsNow();
       if (sessionId !== this.activeSession?.id) return;
       if (this.isLoadingMessages) {
         this._deferredToolEvents.push(
@@ -3731,6 +3938,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     // batches) into the executing card; the final result arrives with
     // tool.finished and loadMessages replaces the tail wholesale.
     this._onToolOutput = (sessionId, info, runId) => {
+      this._flushMessageMutationsNow();
       if (sessionId !== this.activeSession?.id) return;
       if (this.isLoadingMessages || !info?.tool_call_id || !info.delta) return;
       this._lastWsStreamEventTime = Date.now();
@@ -4098,6 +4306,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       // Clear pending message mutations to avoid stale references
       if (this._messageMutationQueue) this._messageMutationQueue.length = 0;
+      if (this._flushMessageMutationsTimer) {
+        clearTimeout(this._flushMessageMutationsTimer);
+        this._flushMessageMutationsTimer = null;
+      }
       this._flushMessageMutationsScheduled = false;
     }
     document.removeEventListener('click', this._onDocumentClick, true);
@@ -4129,14 +4341,40 @@ ${SESSION_TOOLBAR_SNIPPET}
      * Schedule a message mutation to be applied in a batched synchronous block.
      * Prevents Vue DOM diff corruption when multiple WS events fire in rapid
      * succession and each triggers reactivity in separate microtasks.
+     *
+     * Batch window: mutations arriving within MUTATION_BATCH_MS of the last
+     * flush are coalesced into ONE flush (one Vue update cycle) instead of one
+     * per network event — server-side chunk coalescing (40ms) still lets
+     * bursts through, and each WS message is its own macrotask so the old
+     * microtask-only batching never actually merged them. The first mutation
+     * after a quiet period still flushes on a microtask (no added latency).
+     * Terminal/interactive events call _flushMessageMutationsNow() to drain
+     * immediately, so ordering vs run.done / tool cards is preserved.
      */
     _scheduleMessageMutation(fn) {
       this._messageMutationQueue.push(fn);
-      if (!this._flushMessageMutationsScheduled) {
-        this._flushMessageMutationsScheduled = true;
-        // Use microtask to collect all mutations from the current event loop tick
-        // before Vue's async scheduler processes them.
+      if (this._flushMessageMutationsScheduled) return;
+      const wait = MUTATION_BATCH_MS - (Date.now() - (this._lastMutationFlushAt || 0));
+      this._flushMessageMutationsScheduled = true;
+      if (wait <= 0) {
+        // Quiet period ended: flush on a microtask like before.
         Promise.resolve().then(() => this._flushMessageMutations());
+      } else {
+        this._flushMessageMutationsTimer = setTimeout(() => {
+          this._flushMessageMutationsTimer = null;
+          this._flushMessageMutations();
+        }, wait);
+      }
+    },
+
+    /** Drain queued mutations immediately (terminal events, navigation). */
+    _flushMessageMutationsNow() {
+      if (this._flushMessageMutationsTimer) {
+        clearTimeout(this._flushMessageMutationsTimer);
+        this._flushMessageMutationsTimer = null;
+      }
+      if (this._flushMessageMutationsScheduled || this._messageMutationQueue.length) {
+        this._flushMessageMutations();
       }
     },
 
@@ -4222,6 +4460,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     /** Apply all queued message mutations in a single synchronous block. */
     _flushMessageMutations() {
       this._flushMessageMutationsScheduled = false;
+      this._lastMutationFlushAt = Date.now();
       const batch = this._messageMutationQueue.splice(0);
       if (batch.length === 0) return;
       const beforeSig = this._messagesTailSig();
@@ -4349,18 +4588,43 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
     },
 
-    renderMarkdown(content) {
+    renderMarkdown(content, isStreaming) {
+      const text = String(content ?? '');
+      // Finished messages are immutable HTML: serve from the LRU cache. Every
+      // streaming chunk re-renders the whole message list, and without this
+      // each history bubble re-runs the full parse/sanitize/highlight pipeline
+      // on every chunk (O(messages × frames)).
+      if (!isStreaming) {
+        const cached = mdCacheGet(text);
+        if (cached !== undefined) return cached;
+      }
+      // Oversized message: skip the parse/sanitize/highlight pipeline entirely
+      // and degrade to a click-to-reveal plain-text <pre>. Cached like normal
+      // renders, so the O(n) escape pass runs at most once per message.
+      if (text.length > MD_MAX_CHARS) {
+        const html = mdRenderOversized(text);
+        if (!isStreaming) mdCachePut(text, html);
+        return html;
+      }
       if (window.marked) {
-        // Configure marked options
-        window.marked.setOptions({
-          breaks: true,
-          gfm: true
-        });
-        const normalized = mdNormalizeTableDelimiters(String(content ?? ''));
-        return mdEnhanceCodeBlocks(sanitizeMarkdownHtml(window.marked.parse(normalized)));
+        // Configure once: setOptions was previously called on every render.
+        if (!MD_MARKED_READY) {
+          window.marked.setOptions({
+            breaks: true,
+            gfm: true
+          });
+          MD_MARKED_READY = true;
+        }
+        const normalized = mdNormalizeTableDelimiters(text);
+        const html = mdEnhanceCodeBlocks(
+          sanitizeMarkdownHtml(window.marked.parse(normalized)),
+          !!isStreaming,
+        );
+        if (!isStreaming) mdCachePut(text, html);
+        return html;
       }
       // Fallback remains text-only when the Markdown parser is unavailable.
-      return String(content ?? '')
+      return text
         .replace(/[&<>"']/g, (char) => ({
           '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
         })[char])
@@ -5111,16 +5375,37 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     
     scrollToMessage(messageId) {
+      // The target may sit above the DOM render window: widen it first so the
+      // row exists by the time $nextTick runs. Pin the reading anchor so
+      // incoming stream chunks don't slide the window and eject this row.
+      const idx = this.messages.findIndex((m) => m.id === messageId);
+      if (idx >= 0) {
+        const followStart = Math.max(0, this.messages.length - (RENDER_WINDOW + this.renderExtra));
+        if (idx < followStart) {
+          // Anchor so the target sits ~1/3 into the rendered span, with room
+          // below for subsequent messages to append without ejecting it.
+          this.renderWindowAnchor = Math.max(0, idx - Math.floor(RENDER_WINDOW / 3));
+        }
+      }
       this.$nextTick(() => {
         const messageEl = document.querySelector(`[data-message-id="${messageId}"]`);
-        if (messageEl) {
-          messageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          // Highlight effect
-          messageEl.classList.add('ring-2', 'ring-primary', 'ring-offset-2', 'dark:ring-offset-gray-900');
-          setTimeout(() => {
-            messageEl.classList.remove('ring-2', 'ring-primary', 'ring-offset-2', 'dark:ring-offset-gray-900');
-          }, 2000);
+        if (!messageEl) return;
+        messageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // Soft one-shot wash instead of the old full-width 2px ring: the ring
+        // wrapped the whole column with square corners and stacked up when
+        // rounds were jumped in quick succession, reading as a stuck frame.
+        if (this._flashEl && this._flashEl !== messageEl) {
+          this._flashEl.classList.remove('session-message-flash');
         }
+        messageEl.classList.remove('session-message-flash');
+        void messageEl.offsetWidth; // restart the fade on repeat jumps
+        messageEl.classList.add('session-message-flash');
+        this._flashEl = messageEl;
+        clearTimeout(this._flashTimer);
+        this._flashTimer = setTimeout(() => {
+          messageEl.classList.remove('session-message-flash');
+          if (this._flashEl === messageEl) this._flashEl = null;
+        }, 1700);
       });
     },
 
@@ -5134,6 +5419,32 @@ ${SESSION_TOOLBAR_SNIPPET}
       // highlight to a neighbouring round mid-scroll.
       this._roundSelectLockUntil = Date.now() + 800;
       this.scrollToMessage(msg.id);
+    },
+
+    /** Expand-bar click: render one more window of older rows. */
+    expandRenderWindow() {
+      if (this._expandingWindow) return;
+      const container = this.$refs.messagesContainer;
+      // Anchor on the current first rendered row so the viewport doesn't jump
+      // when ~200 rows materialize above it.
+      let anchorId = null;
+      let anchorTop = 0;
+      if (container) {
+        const first = container.querySelector('[data-message-id]');
+        if (first) {
+          anchorId = first.getAttribute('data-message-id');
+          anchorTop = first.offsetTop;
+        }
+      }
+      this._expandingWindow = true;
+      this.renderExtra += RENDER_WINDOW;
+      this.$nextTick(() => {
+        if (container && anchorId) {
+          const nowEl = container.querySelector(`[data-message-id="${anchorId}"]`);
+          if (nowEl) container.scrollTop += (nowEl.offsetTop - anchorTop);
+        }
+        this._expandingWindow = false;
+      });
     },
 
     // Hover enter/leave with a grace period so crossing the gap between the
@@ -5206,9 +5517,34 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       const line = container.scrollTop + container.clientHeight * 0.4;
       let current = 0;
+      // Rows above the DOM render window have no element: track the last
+      // in-data round index that passed the probe line so a fully-unrendered
+      // old stretch still yields the right current round instead of sticking
+      // at the first rendered one.
+      let lastPassed = -1;
+      let lastPassedId = null;
       for (let i = 0; i < rounds.length; i++) {
         const el = container.querySelector(`[data-message-id="${rounds[i].id}"]`);
-        if (el && el.offsetTop <= line) current = i;
+        if (!el) continue;
+        if (el.offsetTop <= line) {
+          lastPassed = i;
+          lastPassedId = rounds[i].id;
+        }
+      }
+      if (lastPassedId === null) {
+        // No rendered round passed the probe line: the current round is the
+        // newest one that lives above the render window (not in the DOM).
+        // One id→index pass avoids an O(rounds × messages) indexOf loop.
+        const startIdx = this.renderWindowStart;
+        const idxById = new Map();
+        const msgs = this.messages;
+        for (let i = 0; i < msgs.length; i++) idxById.set(msgs[i].id, i);
+        for (let i = rounds.length - 1; i >= 0; i--) {
+          const mIdx = idxById.get(rounds[i].id);
+          if (mIdx !== undefined && mIdx < startIdx) { current = i; break; }
+        }
+      } else {
+        current = lastPassed;
       }
       this.currentRoundIndex = current;
     },
@@ -5381,6 +5717,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     
     selectSession(session, navigate = true) {
+      this._flushMessageMutationsNow();
       const prevId = this.activeSession?.id;
       this.activeSession = session;
       this._coldProbeDone = false;
@@ -5553,6 +5890,9 @@ ${SESSION_TOOLBAR_SNIPPET}
     async loadMessages(sessionId, options = {}) {
       if (!sessionId) return;
       if (this._pendingDeleteIds && this._pendingDeleteIds.has(sessionId)) return;
+      // Drain any queued stream mutations before the table-level replace so
+      // they cannot land on the stale array afterwards.
+      this._flushMessageMutationsNow();
       const force = !!(options && options.force);
       const older = !!(options && options.older);
 
@@ -5954,6 +6294,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       this._hasMore = false;
       this._loadingOlder = false;
       this.loadingOlder = false;
+      this.renderExtra = 0;
+      this.renderWindowAnchor = null;
     },
 
     /** True when the local list still contains optimistic temp bubbles. */
@@ -6793,6 +7135,11 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (now >= (this._programmaticScrollUntil || 0)) {
         this._stickToBottom = nearBottom;
         this.showScrollBtn = !nearBottom;
+        if (nearBottom && this.renderWindowAnchor != null) {
+          // User scrolled back to the live tail: drop the reading anchor so
+          // the window follows the newest messages again.
+          this.renderWindowAnchor = null;
+        }
         if (nearBottom && (!this._unreadShownAt || now - this._unreadShownAt >= 3000)) {
           this.unreadCount = 0;
           this._unreadPending = false;
@@ -6802,6 +7149,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       this._updateCurrentRound();
       // Upward-scroll lazy load of older history (seq cursor pagination).
       const nearTop = container.scrollTop < 120;
+      // Render-window rows are already in memory: widen the DOM window before
+      // (or instead of) fetching another page from disk.
+      if (nearTop && this.renderWindowStart > 0) {
+        this.expandRenderWindow();
+        return;
+      }
       if (nearTop && this._hasMore && !this._loadingOlder && this.activeSession) {
         const sid = this.activeSession.id;
         const running = !!(this.runningSessionIds[sid]) || !!this._activeRunId;
@@ -6823,6 +7176,9 @@ ${SESSION_TOOLBAR_SNIPPET}
       this._unreadPending = false;
       this._unreadShownAt = 0;
       this.showScrollBtn = false;
+      // Return-to-bottom: release the reading anchor so the render window
+      // tracks the tail again (new chunks stay visible while following).
+      this.renderWindowAnchor = null;
       this.scrollToBottom(true);
     },
 
@@ -7086,6 +7442,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       const base = String(this.workspaceDisplayPath || '').replace(/[\\/]+$/, '');
       return base ? base + '/' + p : p;
     },
+    // Basename shown on the left of a change row.
+    fileNameOf(rel) {
+      const p = String(rel || '').replace(/[\\/]+$/, '');
+      const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+      return i >= 0 ? p.slice(i + 1) : p;
+    },
 
     async loadChanges(sessionId) {
       if (!sessionId) return;
@@ -7253,15 +7615,30 @@ ${SESSION_TOOLBAR_SNIPPET}
       const seq = (this._thinkingCapsSeq || 0) + 1;
       this._thinkingCapsSeq = seq;
       const model = this.selectedModel || '';
+      // Per-model cache: session switching and reloads re-probe the same model
+      // repeatedly, but the mapping only changes when LLM config is edited.
+      if (!this._thinkingCapsCache) this._thinkingCapsCache = new Map();
+      if (this._thinkingCapsCache.has(model)) {
+        this.thinkingCapabilities = this._thinkingCapsCache.get(model);
+        return;
+      }
+      // Hard timeout: a hung probe must release its same-origin connection
+      // instead of sitting pending (a superseded probe otherwise keeps its
+      // socket until the server answers, contributing to connection pile-up).
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
       try {
         const url = '/api/llm/thinking' + (model ? `?model=${encodeURIComponent(model)}` : '');
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: ctrl.signal });
         const json = await response.json();
         if (seq !== this._thinkingCapsSeq) return;
         this.thinkingCapabilities = (json && json.success) ? json.data : null;
+        this._thinkingCapsCache.set(model, this.thinkingCapabilities);
       } catch (e) {
         if (seq !== this._thinkingCapsSeq) return;
         this.thinkingCapabilities = null;
+      } finally {
+        clearTimeout(timer);
       }
     },
 

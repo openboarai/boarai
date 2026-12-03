@@ -17,5 +17,5 @@
 ## 边界
 
 - **核心依赖不归这里装**：入口 import 期绝不触网，核心依赖只有显式 `--ensure-deps` 一条安装路径（在运行时引导模块）。
-- 扩展加载链路的 `pip_dependencies` 检查/安装**不经本模块**，由 `extension/loader.py` 自有实现（`_ensure_pip_deps`：10s 内联宽限 + 后台安装 + `deps.installing` 快速失败，装好后监视器绕过退避热载）。
+- 扩展加载链路的 `pip_dependencies` 检查/安装**不经本模块**，由 `extension/loader.py` 自有实现（`_ensure_pip_deps`：10s 内联宽限 + 后台流式安装 + `deps.installing` 快速失败——安装态经 `extension.deps_*` 事件与 `GET /api/extensions` 的 `deps_installing` 对前端可见，装好后监视器绕过退避热载；失败按退避自动重试）。
 - 任务系统的脚本执行器有独立的运行环境处理，不共用本缓存。

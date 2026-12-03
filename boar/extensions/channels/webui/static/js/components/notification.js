@@ -14,7 +14,7 @@ const NotificationComponent = {
         <div v-for="notification in notifications" 
              :key="notification.id"
              v-show="notification.show"
-             class="flex items-start gap-3 p-4 rounded-lg shadow-lg border backdrop-blur-sm"
+             class="flex items-start gap-3 p-4 rounded-lg shadow-lg border"
              :class="notificationClasses(notification.type)">
           <!-- Icon -->
           <div class="flex-shrink-0 mt-0.5">

@@ -264,6 +264,11 @@ class ExtensionAPIHandler:
                 )
             grouped["failed"] = failed
 
+            # Live background pip-install states (installing / failed-awaiting
+            # -retry). WS counterpart: extension.deps_* events; the WebUI
+            # install panel seeds from this on refresh.
+            grouped["deps_installing"] = self._manager.list_deps_installing()
+
             return self._success(grouped)
         except Exception as e:
             logger.error(f"Failed to list extensions: {e}")

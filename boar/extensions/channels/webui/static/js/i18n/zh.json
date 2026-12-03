@@ -273,6 +273,7 @@
     "welcomeHint": "输入消息，直接与您的 AI Agent 开始新的对话。",
     "loadingConversation": "正在加载对话",
     "loadingEarlier": "正在加载更早的消息",
+    "expandRendered": "展开更早的 {count} 条消息",
     "emptyConversationTitle": "开启一段新对话",
     "emptyConversationHint": "在下方发送消息，Agent 会从这里开始处理。",
     "activityWorking": "正在处理你的请求",
@@ -300,6 +301,8 @@
     "uploadFailed": "文件上传失败",
     "attachNoSession": "请先创建会话再添加附件",
     "editMessage": "编辑",
+    "oversizedPreview": "此消息过长，已跳过 Markdown 渲染",
+    "oversizedShowFull": "仍以纯文本显示完整内容",
     "editingLabel": "正在编辑",
     "copyRound": "复制整轮对话",
     "roundsLabel": "对话轮次",
@@ -540,7 +543,19 @@
     "toolsDesc": "管理可用工具",
     "pluginsDesc": "安装和管理插件",
     "skillsDesc": "查看和配置技能",
-    "mcpDesc": "Model Context Protocol 配置"
+    "mcpDesc": "Model Context Protocol 配置",
+    "depsInstalling": "依赖安装中",
+    "depsInstallingHint": "正在后台安装 pip 依赖：{packages}。安装完成后扩展会自动加载，无需手动操作。",
+    "depsInstallingAuto": "安装完成后自动加载"
+  },
+  "depsPanel": {
+    "title": "扩展依赖安装中",
+    "expand": "展开",
+    "collapse": "收起",
+    "installingBadge": "安装中",
+    "failedBadge": "安装失败",
+    "packages": "依赖：{list}",
+    "retryIn": "{seconds} 秒后自动重试"
   },
   "data": {
     "import": "导入",

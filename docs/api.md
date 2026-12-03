@@ -42,3 +42,28 @@ HTTP and WS are two views of the same domain:
 - **Adding/changing an API requires dual-channel sync**: fields, semantics and broadcast scope must match; a parity contract test guards this.
 - Broadcast scope has two levels: global (all WS clients) and per-session subscription; the chosen level is documented in the event registration comment. Global events such as session deletion go out over both the HTTP response and the WS broadcast.
 - The domain service is the single implementation: `core/session/service.py` feeds both REST and WS; handlers must not each carry their own copy of business logic.
+
+### Read-only polling over WS (connection-budget relief)
+
+The WebUI's periodic probes are served over WS first and fall back to HTTP when the socket is down, so they stop consuming same-origin HTTP/1.1 connections (a hung HTTP probe used to pile up until the 6-connection budget was exhausted and unrelated operations queued). Request shape is the standard WS request/response envelope `{id, type, payload}`; the response payload mirrors the matching GET body exactly, so one client code path serves both channels.
+
+| WS type | Mirrors | Payload |
+|---------|---------|---------|
+| `system.status` | `GET /api/status` | full status body (`status/version/host/port/commands/extension_routes/ws_clients/system/server`) |
+| `system.ping` | — (WS only) | `{t}` — zero-aggregation round-trip probe used by the statusbar latency readout; answers immediately |
+| `monitoring.stats` | `GET /api/monitoring/stats` | `{success, data}`; optional `payload.range` in `today/7d/30d/all` (invalid falls back to `all`) |
+| `llm.status` | `GET /api/llm/status` | `{success, data}` |
+| `extensions.stats` | `GET /api/extensions/stats` | `{success, data}` |
+
+Aggregation is shared with the HTTP handlers (single source of truth): `system.status` reuses `UnifiedServer._collect_system_status`, the others reuse the same compute/manager calls the GET handlers use. An aggregation failure answers `{id, status:"error", payload:{code,message}}`.
+
+Server-pushed (no `id`, broadcast scope = global, all WS clients):
+
+| WS event | Payload | Cadence |
+|----------|---------|---------|
+| `system.status.snapshot` | the same body as `system.status` | every 30s while at least one WS client is connected; one server-side collection serves ALL clients (replaces per-tab status polling). The statusbar consumes this for env/memory/uptime/ws-clients and self-heals with a `system.status` pull when no snapshot arrives within 75s. |
+| `extension.load_failed` | `{name, path, code, error, hint, source, attempts}` | one per recorded load failure (server backs off retries, so at most one per backoff window). HTTP half: `GET /api/extensions` `failed`. |
+| `extension.deps_installing` | `{name, packages, started_at, attempts, last_error}` | when a background pip install starts (or a backoff window expires and a retry begins). HTTP half: `GET /api/extensions` `deps_installing`. |
+| `extension.deps_progress` | `{name, packages, lines, last_line}` | throttled (≥1s apart per extension) while pip output arrives; excluded from the events.log audit trail. |
+| `extension.deps_installed` | `{name, packages}` | once the install succeeds; the extension hot-loads on the next watcher tick. |
+| `extension.deps_failed` | `{name, packages, error, attempts, next_retry_at}` | when an install attempt fails; the state entry stays visible with `status=failed` until the backoff retry or success. |

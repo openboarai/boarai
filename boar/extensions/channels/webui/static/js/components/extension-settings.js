@@ -268,9 +268,17 @@
         this.polling = true;
         this._pollTimer = setInterval(async () => {
           if (Date.now() > deadline || !this.modelValue) { this.stopPoll(); return; }
-          const data = await this.invokeAction(poll.action, {});
-          // The polled action decides when it is done by omitting `poll`.
-          if (!data || !data.poll) this.stopPoll();
+          // Re-entrancy guard: a hung poll action must not stack a second
+          // in-flight request on the next tick (same-origin connection budget).
+          if (this._pollInFlight) return;
+          this._pollInFlight = true;
+          try {
+            const data = await this.invokeAction(poll.action, {});
+            // The polled action decides when it is done by omitting `poll`.
+            if (!data || !data.poll) this.stopPoll();
+          } finally {
+            this._pollInFlight = false;
+          }
         }, interval);
       },
 

@@ -42,3 +42,28 @@ HTTP 与 WS 是同一领域的两个视图：
 - **新增/修改 API 必须双通道同步**：字段、语义、广播范围一致；有 parity 契约测试盯守。
 - 广播范围两级：全局（所有 WS 客户端）与按会话订阅；选哪级要写进事件登记注释。会话删除等全局事件同时走 HTTP 响应与 WS 广播。
 - 领域服务是单一实现：`core/session/service.py` 同时喂 REST 与 WS，handler 不得各写一份业务逻辑。
+
+### 只读轮询走 WS（连接预算减负）
+
+WebUI 的周期探针优先走 WS、WS 断开时回退 HTTP，从而不再占用同源 HTTP/1.1 连接（此前一个挂住的 HTTP 探针会不断叠加，占满 6 连接预算后让无关操作排队）。请求用标准 WS 请求/响应信封 `{id, type, payload}`；响应 payload 与对应 GET 的 body 完全一致，客户端一条代码路径服务两个通道。
+
+| WS 类型 | 对应 | Payload |
+|---------|------|---------|
+| `system.status` | `GET /api/status` | 完整 status body（`status/version/host/port/commands/extension_routes/ws_clients/system/server`） |
+| `system.ping` | —（仅 WS） | `{t}` — 零聚合往返探针，状态栏延迟读数专用；立即回应 |
+| `monitoring.stats` | `GET /api/monitoring/stats` | `{success, data}`；可选 `payload.range` 取 `today/7d/30d/all`（非法回退 `all`） |
+| `llm.status` | `GET /api/llm/status` | `{success, data}` |
+| `extensions.stats` | `GET /api/extensions/stats` | `{success, data}` |
+
+聚合与 HTTP handler 共享（单一真源）：`system.status` 复用 `UnifiedServer._collect_system_status`，其余复用 GET handler 相同的 compute/manager 调用。聚合失败回 `{id, status:"error", payload:{code,message}}`。
+
+服务端推送（无 `id`，广播范围 = 全局、所有 WS 客户端）：
+
+| WS 事件 | Payload | 频率 |
+|---------|---------|------|
+| `system.status.snapshot` | 与 `system.status` 相同的 body | 有 WS 客户端连接时每 30s 一次；服务端单点采集服务所有客户端（取代逐标签页轮询）。状态栏消费它更新 env/内存/运行时长/ws 客户端数；75s 内无快照则自愈拉取一次 `system.status`。 |
+| `extension.load_failed` | `{name, path, code, error, hint, source, attempts}` | 每记录一次加载失败发一次（服务端退避重试，故每个退避窗口至多一次）。HTTP 半：`GET /api/extensions` 的 `failed`。 |
+| `extension.deps_installing` | `{name, packages, started_at, attempts, last_error}` | 后台 pip 安装开始（或退避窗口到期开始重试）时。HTTP 半：`GET /api/extensions` 的 `deps_installing`。 |
+| `extension.deps_progress` | `{name, packages, lines, last_line}` | pip 输出到达时节流推送（每扩展 ≥1s 一次）；不进 events.log 审计。 |
+| `extension.deps_installed` | `{name, packages}` | 安装成功时；扩展在下一个监视器 tick 自动热载。 |
+| `extension.deps_failed` | `{name, packages, error, attempts, next_retry_at}` | 一次安装尝试失败时；状态条目以 `status=failed` 保留到退避重试或成功。 |

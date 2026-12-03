@@ -30,6 +30,7 @@ class EventBusLogger:
         "run.chunk",
         "thinking.delta",
         "tool.output",
+        "extension.deps_progress",
     })
 
     #: Ceiling for one day's audit file.

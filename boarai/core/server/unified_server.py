@@ -127,6 +127,7 @@ class UnifiedServer:
         # it is middleware-backed, so hot add/remove needs no router rebuild.
         self._started = False  # True after start() completes
         self._start_time = time.time()
+        self._status_snapshot_task: Optional[asyncio.Task] = None
         self._setup_routes()
         self._setup_middleware()
         self._setup_auth_middleware()
@@ -800,59 +801,8 @@ class UnifiedServer:
             )
 
     async def _handle_status(self, request: web.Request) -> web.Response:
-        """Handle HTTP status request."""
-        # Collect extension routes for debugging (RouteRegistry is the source)
-        ext_routes = []
-        try:
-            from boarai.core.extension import get_route_registry
-
-            for entry in get_route_registry().list_routes():
-                ext_routes.append(
-                    f"{entry['method']} {entry['path']} [middleware]"
-                )
-        except Exception as e:  # noqa: BLE001
-            logger.debug("status: route listing unavailable: %s", e)
-
-        # System info — process RSS. psutil is an optional extra that slim
-        # container images (e.g. the PyPI channel) do not install, so fall back
-        # to /proc/self/status on Linux; only report -1 when neither works.
-        mem_mb = _process_rss_mb()
-
-        uptime_sec = int(time.time() - self._start_time)
-        hours, rem = divmod(uptime_sec, 3600)
-        minutes, seconds = divmod(rem, 60)
-        uptime_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours > 0 else f"{minutes:02d}:{seconds:02d}"
-
-        # Chat command names (the registry is the only command table)
-        try:
-            from boarai.core.command import get_command_registry
-            command_names = [c.name for c in get_command_registry().list_commands()]
-        except Exception:  # noqa: BLE001
-            command_names = []
-
-        from boarai.core import __version__
-
-        return web.json_response({
-            "status": "running",
-            "version": __version__,
-            "host": self._host,
-            "port": self._port,
-            "commands": command_names,
-            "extension_routes": ext_routes,
-            "ws_clients": len(self._ws_clients),
-            "system": {
-                "os": platform.system(),
-                "os_release": platform.release(),
-                "python": sys.version.split()[0],
-                "machine": platform.machine(),
-            },
-            "server": {
-                "uptime_sec": uptime_sec,
-                "uptime": uptime_str,
-                "memory_mb": round(mem_mb, 1),
-                "ws_clients": len(self._ws_clients),
-            }
-        })
+        """Handle HTTP status request (shares aggregation with WS system.status)."""
+        return web.json_response(await self._collect_system_status())
 
     async def _handle_list_commands(self, request: web.Request) -> web.Response:
         """GET /api/commands — the in-session (chat) command catalog."""
@@ -908,6 +858,35 @@ class UnifiedServer:
                 await get_session_api_handler()._process_ws_message(ws, data)
                 return
 
+            # Read-only polling surfaces served over WS so the WebUI's periodic
+            # probes stop consuming same-origin HTTP/1.1 connections (a hung
+            # probe used to pile up until the 6-connection budget was exhausted
+            # and unrelated operations queued). Payload mirrors the HTTP body
+            # exactly so one client path serves both channels.
+            if msg_type in (
+                "system.ping",
+                "system.status",
+                "monitoring.stats",
+                "llm.status",
+                "extensions.stats",
+            ):
+                if msg_type == "system.ping":
+                    # Zero-aggregation round-trip probe: the WebUI statusbar
+                    # measures link latency with this instead of paying for the
+                    # full status body on every poll.
+                    await ws.send_json({"id": msg_id, "status": "ok", "payload": {"t": time.time()}})
+                    return
+                payload = await self._collect_ws_status_payload(msg_type, message)
+                if payload is None:
+                    await ws.send_json({
+                        "id": msg_id,
+                        "status": "error",
+                        "payload": {"code": "INTERNAL_ERROR", "message": "status collection failed"},
+                    })
+                    return
+                await ws.send_json({"id": msg_id, "status": "ok", "payload": payload})
+                return
+
             await ws.send_json({
                 "id": msg_id,
                 "status": "error",
@@ -918,6 +897,86 @@ class UnifiedServer:
         except Exception:  # noqa: BLE001 — never leak internals to the client
             logger.exception("WebSocket message processing failed")
             await ws.send_json({"status": "error", "message": "internal error"})
+
+    async def _collect_ws_status_payload(self, msg_type: str, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Aggregate one read-only polling payload for the WS channel.
+
+        Returns the exact HTTP body shape for the matching GET endpoint so a
+        single client code path serves both channels (field parity by
+        construction). Returns None on aggregation failure.
+        """
+        try:
+            if msg_type == "system.status":
+                return await self._collect_system_status()
+            if msg_type == "monitoring.stats":
+                from boarai.core.api.monitoring import _compute_stats
+
+                payload = message.get("payload") or {}
+                range_key = payload.get("range", "all")
+                if range_key not in ("today", "7d", "30d", "all"):
+                    range_key = "all"
+                stats = await _compute_stats(range_key)
+                return {"success": True, "data": stats}
+            if msg_type == "llm.status":
+                from boarai.core.api import get_llm_api_handler
+
+                return {"success": True, "data": get_llm_api_handler()._llm.get_status()}
+            if msg_type == "extensions.stats":
+                from boarai.core.api import get_extension_api_handler
+
+                return {"success": True, "data": get_extension_api_handler()._manager.get_stats()}
+        except Exception as e:  # noqa: BLE001
+            logger.debug("ws status payload %s failed: %s", msg_type, e)
+            return None
+        return None
+
+    async def _collect_system_status(self) -> Dict[str, Any]:
+        """Shared aggregation for GET /api/status and the WS system.status poll."""
+        ext_routes: list = []
+        try:
+            from boarai.core.extension import get_route_registry
+
+            for entry in get_route_registry().list_routes():
+                ext_routes.append(f"{entry['method']} {entry['path']} [middleware]")
+        except Exception as e:  # noqa: BLE001
+            logger.debug("status: route listing unavailable: %s", e)
+
+        mem_mb = _process_rss_mb()
+        uptime_sec = int(time.time() - self._start_time)
+        hours, rem = divmod(uptime_sec, 3600)
+        minutes, seconds = divmod(rem, 60)
+        uptime_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours > 0 else f"{minutes:02d}:{seconds:02d}"
+
+        try:
+            from boarai.core.command import get_command_registry
+
+            command_names = [c.name for c in get_command_registry().list_commands()]
+        except Exception:  # noqa: BLE001
+            command_names = []
+
+        from boarai.core import __version__
+
+        return {
+            "status": "running",
+            "version": __version__,
+            "host": self._host,
+            "port": self._port,
+            "commands": command_names,
+            "extension_routes": ext_routes,
+            "ws_clients": len(self._ws_clients),
+            "system": {
+                "os": platform.system(),
+                "os_release": platform.release(),
+                "python": sys.version.split()[0],
+                "machine": platform.machine(),
+            },
+            "server": {
+                "uptime_sec": uptime_sec,
+                "uptime": uptime_str,
+                "memory_mb": round(mem_mb, 1),
+                "ws_clients": len(self._ws_clients),
+            },
+        }
 
     async def broadcast(self, message: Dict[str, Any]) -> None:
         """Broadcast message to all connected WebSocket clients."""
@@ -957,6 +1016,12 @@ class UnifiedServer:
         await self._runner.setup()
         site = web.TCPSite(self._runner, self._host, self._port)
         await site.start()
+        # Single-point status collection: one task per SERVER (not per client)
+        # broadcasts the same snapshot to every WS client every 30s, replacing
+        # the per-tab /api/status polling that used to burn HTTP connections.
+        self._status_snapshot_task = asyncio.get_running_loop().create_task(
+            self._status_snapshot_loop()
+        )
         # Bus→WS bridge: extension.load_failed (detected manager-side) pushed
         # to every client so an open WebUI shows the failure card/toast live.
         # HTTP counterpart: GET /api/extensions carries the `failed` list.
@@ -1004,8 +1069,38 @@ class UnifiedServer:
         elif self._access_store.source == "env":
             logger.info("Access key comes from BOARAI_API_TOKEN")
 
+    async def _status_snapshot_loop(self) -> None:
+        """Broadcast one system-status snapshot to all WS clients every 30s.
+
+        Idle (no clients) costs one sleep per cycle — no collection happens
+        while nobody listens. Replaces per-client /api/status polling: N tabs
+        now share ONE server-side collection instead of N request/response
+        pairs per interval.
+        """
+        while True:
+            await asyncio.sleep(30)
+            if not self._ws_clients:
+                continue
+            try:
+                payload = await self._collect_system_status()
+                await self.broadcast({
+                    "type": "system.status.snapshot",
+                    "payload": payload,
+                })
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — a failed tick must not kill the loop
+                logger.debug("status snapshot tick failed: %s", e)
+
     async def stop(self) -> None:
         """Stop the unified server."""
+        if self._status_snapshot_task and not self._status_snapshot_task.done():
+            self._status_snapshot_task.cancel()
+            try:
+                await self._status_snapshot_task
+            except asyncio.CancelledError:
+                pass  # expected: we cancelled it
+            self._status_snapshot_task = None
         # Close all WebSocket connections (snapshot: close() may discard)
         for ws in list(self._ws_clients):
             await ws.close()

@@ -533,6 +533,76 @@ body {
   background: #3d444d;
 }
 
+/* Oversized-message fallback: click-to-reveal plain text instead of the
+   markdown pipeline (rendered by sessions.js renderMarkdown above
+   MD_MAX_CHARS). */
+.markdown-body .md-oversized {
+  border: 1px solid var(--md-border);
+  border-radius: 8px;
+  background: var(--md-surface);
+  padding: 8px 10px;
+}
+
+.markdown-body .md-oversized-note {
+  font-size: 0.75rem;
+  color: var(--md-muted);
+  margin-bottom: 6px;
+}
+
+.markdown-body .md-oversized-toggle {
+  font-size: 0.75rem;
+  color: var(--md-head);
+  border: 1px solid var(--md-border-strong);
+  border-radius: 6px;
+  padding: 3px 10px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.markdown-body .md-oversized-toggle:hover {
+  background: var(--md-border);
+}
+
+.markdown-body .md-oversized-body {
+  margin: 8px 0 0;
+  padding: 10px;
+  max-height: 480px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  background: #161b22;
+  color: #e6edf3;
+  border-radius: 6px;
+}
+
+/* DOM render-window expand bar (sessions.js visibleEntries): shown when older
+   messages exist in data but are trimmed from the render window. */
+.render-window-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px dashed var(--md-border-strong, #d0d5dd);
+  border-radius: 999px;
+  background: transparent;
+  color: #667085;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.render-window-bar:hover {
+  border-color: rgb(var(--primary-rgb) / 0.5);
+  color: rgb(var(--primary-rgb));
+}
+
+.dark .render-window-bar {
+  border-color: #3d444d;
+  color: #9ca3af;
+}
+
 /* Syntax tokens (GitHub Dark palette). */
 .markdown-body .tok-kw {
   color: #ff7b72;

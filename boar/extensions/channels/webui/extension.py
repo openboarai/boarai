@@ -12,6 +12,7 @@ Features:
 """
 
 import asyncio
+import gzip
 import html
 import logging
 import re
@@ -28,6 +29,67 @@ logger = logging.getLogger(__name__)
 # Get the directory containing this file
 _CURRENT_DIR = Path(__file__).parent
 _STATIC_DIR = _CURRENT_DIR / "static"
+
+# Static asset cache: {resolved_path_str: (mtime_ns, size, etag, raw, gz)}.
+# Assets carry no version query (project convention), so every request must
+# revalidate — the ETag turns that into a 304 with an empty body instead of a
+# full re-transfer, and the pre-gzipped copy cuts first-load bytes (~4-5x on
+# JS). Only compressible text assets up to _STATIC_CACHE_MAX_BYTES are held;
+# entries refresh automatically when mtime/size change. The catch-all also
+# serves OTHER extensions' assets, so the entry count is bounded (LRU evict)
+# and a separate total-bytes budget stops many small files from piling up.
+# Dict writes are idempotent under the GIL, so no lock is needed.
+_STATIC_CACHE: Dict[str, tuple] = {}
+_STATIC_CACHE_MAX_BYTES = 2 * 1024 * 1024          # per-file ceiling
+_STATIC_CACHE_MAX_ENTRIES = 256                     # LRU bound
+_STATIC_CACHE_TOTAL_BUDGET = 32 * 1024 * 1024       # sum(raw+gz) ceiling
+_STATIC_CACHE_TOTAL = 0
+_COMPRESSIBLE_TYPES = {
+    'text/html', 'text/css', 'application/javascript',
+    'application/json', 'image/svg+xml',
+}
+
+
+def _load_static_asset(path: Path, compressible: bool) -> tuple:
+    """Read (or hit the in-memory cache for) one static asset.
+
+    Returns (etag, raw_bytes, gz_bytes_or_None). Runs in a worker thread via
+    asyncio.to_thread. Cache validity is mtime+size based, so an edited file
+    is picked up on the next request without a restart.
+    """
+    global _STATIC_CACHE_TOTAL
+    stat = path.stat()
+    key = str(path)
+    cached = _STATIC_CACHE.get(key)
+    etag = f'"{stat.st_size}-{int(stat.st_mtime_ns)}"'
+    if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+        # Refresh LRU recency (dict preserves insertion order).
+        _STATIC_CACHE.pop(key, None)
+        _STATIC_CACHE[key] = cached
+        return cached[2], cached[3], cached[4]
+    raw = path.read_bytes()
+    gz = None
+    if compressible and len(raw) <= _STATIC_CACHE_MAX_BYTES:
+        gz = gzip.compress(raw, 6)
+        if len(gz) >= len(raw):
+            gz = None  # already-compressed or tiny file: gzip would not pay
+    if len(raw) <= _STATIC_CACHE_MAX_BYTES:
+        # Drop the stale entry's bytes before re-adding the refreshed one.
+        old = _STATIC_CACHE.pop(key, None)
+        if old is not None:
+            _STATIC_CACHE_TOTAL -= len(old[3]) + (len(old[4]) if old[4] else 0)
+        entry = (stat.st_mtime_ns, stat.st_size, etag, raw, gz)
+        _STATIC_CACHE[key] = entry
+        _STATIC_CACHE_TOTAL += len(raw) + (len(gz) if gz else 0)
+        # Evict oldest-first until both bounds are satisfied.
+        while (_STATIC_CACHE_TOTAL > _STATIC_CACHE_TOTAL_BUDGET
+               or len(_STATIC_CACHE) > _STATIC_CACHE_MAX_ENTRIES):
+            oldest_key = next(iter(_STATIC_CACHE))
+            if oldest_key == key and len(_STATIC_CACHE) == 1:
+                break  # never evict the entry just inserted as the sole item
+            old_entry = _STATIC_CACHE.pop(oldest_key)
+            _STATIC_CACHE_TOTAL -= len(old_entry[3]) + (len(old_entry[4]) if old_entry[4] else 0)
+    return etag, raw, gz
 
 # Browser-tab title override (webui config key "site_title"). Kept as a pure
 # module-level helper so the injection is unit-testable without an HTTP stack.
@@ -211,25 +273,38 @@ class WebUIChannelAdapter(ExtensionBase):
         content_type = self._get_content_type(full_path)
         # No version query on any asset URL, so nothing here may be cached
         # without revalidation (a stale JS/CSS copy would survive an update).
+        # The ETag makes that revalidation cheap: unchanged assets answer 304
+        # with an empty body instead of a full re-transfer.
         headers = {'Cache-Control': 'no-cache'}
 
         try:
-            # Read and serve file (V8: async to_thread I/O, no event-loop block)
-            if content_type.startswith('text/') or content_type in ['application/javascript', 'application/json']:
-                content = await asyncio.to_thread(full_path.read_text, encoding='utf-8')
+            compressible = content_type in _COMPRESSIBLE_TYPES
+            etag, raw, gz = await asyncio.to_thread(
+                _load_static_asset, full_path, compressible
+            )
+            headers['ETag'] = etag
+            inm = request.headers.get('If-None-Match', '')
+            if inm and (etag in [t.strip().lstrip('W/') for t in inm.split(',')]):
+                return web.Response(status=304, headers=headers)
+            accept_enc = request.headers.get('Accept-Encoding', '')
+            if gz is not None and 'gzip' in accept_enc:
+                headers['Content-Encoding'] = 'gzip'
+                headers['Vary'] = 'Accept-Encoding'
                 return web.Response(
-                    text=content,
+                    body=gz, content_type=content_type, headers=headers
+                )
+            if content_type.startswith('text/') or content_type in [
+                'application/javascript', 'application/json', 'image/svg+xml'
+            ]:
+                return web.Response(
+                    body=raw,
                     content_type=content_type,
                     charset='utf-8',
-                    headers=headers
+                    headers=headers,
                 )
-            else:
-                content = await asyncio.to_thread(full_path.read_bytes)
-                return web.Response(
-                    body=content,
-                    content_type=content_type,
-                    headers=headers
-                )
+            return web.Response(
+                body=raw, content_type=content_type, headers=headers
+            )
         except Exception as e:
             logger.error(f"Error serving static file {file_path}: {e}")
             return web.Response(status=500)

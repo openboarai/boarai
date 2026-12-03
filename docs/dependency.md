@@ -17,5 +17,5 @@ Installation and verification of the Python packages declared by extensions (man
 ## Boundaries
 
 - **Core dependencies are not installed here**: entry modules never reach the network at import time; core dependencies have exactly one explicit install path, `--ensure-deps` (in the runtime bootstrap module).
-- The extension loading chain checks/installs declared `pip_dependencies` **outside this module**, via its own path in `extension/loader.py` (`_ensure_pip_deps`: a 10 s inline grace, then background install with a fail-fast `deps.installing` load error; the watcher bypasses its backoff and hot-loads the extension once the install succeeds).
+- The extension loading chain checks/installs declared `pip_dependencies` **outside this module**, via its own path in `extension/loader.py` (`_ensure_pip_deps`: a 10 s inline grace, then a streaming background install with a fail-fast `deps.installing` load error — the install state is visible to clients through `extension.deps_*` events and `GET /api/extensions` `deps_installing`; the watcher bypasses its backoff and hot-loads the extension once the install succeeds, and failures retry on a backoff).
 - The task system's script executor handles its own runtime environment and does not share this cache.
