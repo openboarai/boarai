@@ -142,6 +142,11 @@ def resolve_run_route(
     )
 
 
+def _parse_bool_str(val: str) -> bool:
+    """Parse a config bool string (falsy: "", 0, false, off, no)."""
+    return val.strip().lower() not in ("", "0", "false", "off", "no")
+
+
 def load_run_config() -> dict:
     """Load run-related settings from global config (safe defaults)."""
     out = {
@@ -149,7 +154,6 @@ def load_run_config() -> dict:
         "max_turns": 100,
         "stagnation_threshold": 3,
         "force_final_on_max": True,
-        "readonly_auto_approve": False,
         "max_tool_calls_per_run": 0,  # 0 = unlimited
         # Per-run budgets; 0 = unlimited (keeps the pre-budget behaviour).
         "max_input_tokens": 0,
@@ -172,13 +176,7 @@ def load_run_config() -> dict:
         if thinking is not None and hasattr(thinking, "auto_route"):
             val = getattr(thinking, "auto_route")
             if isinstance(val, str):
-                out["auto_route"] = val.strip().lower() not in (
-                    "",
-                    "0",
-                    "false",
-                    "off",
-                    "no",
-                )
+                out["auto_route"] = _parse_bool_str(val)
             else:
                 out["auto_route"] = bool(val)
         run_cfg = getattr(cfg, "run", None)
@@ -188,13 +186,7 @@ def load_run_config() -> dict:
                     val = getattr(run_cfg, key)
                     if val is not None:
                         if key == "auto_route" and isinstance(val, str):
-                            out[key] = val.strip().lower() not in (
-                                "",
-                                "0",
-                                "false",
-                                "off",
-                                "no",
-                            )
+                            out[key] = _parse_bool_str(val)
                         else:
                             out[key] = val
         sec = getattr(cfg, "security", None)

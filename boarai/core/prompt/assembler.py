@@ -447,7 +447,6 @@ class PromptAssembler:
         last_user_input: str = "",
         last_assistant_response: str = "",
         memory_horizon: str = "",
-        proactive_memory: str = "",
     ) -> AssembledPrompt:
         """Assemble a full prompt using the simplified architecture."""
         ctx = dict(extra_context or {})
@@ -482,7 +481,6 @@ class PromptAssembler:
         fragments = self._fragment_registry.render_all(
             assembler=self,
             memory_horizon=memory_horizon,
-            proactive_memory=proactive_memory,
             project_root=project_root,
             session_id=session_id,
         )
@@ -497,7 +495,6 @@ class PromptAssembler:
                 self._fragment_registry.compute_snapshots(
                     assembler=self,
                     memory_horizon=memory_horizon,
-                    proactive_memory=proactive_memory,
                     project_root=project_root,
                     session_id=session_id,
                 )

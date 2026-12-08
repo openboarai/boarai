@@ -437,8 +437,6 @@ class RunConfig:
     """Overrides for the skill evolution worker (enabled, thresholds, and the
     review policy knobs: review_failure_policy / repair_on_invalid /
     pending_max_attempts). Merged over the worker's built-in defaults."""
-    readonly_auto_approve: bool = False
-    """When True, all-readonly tool batches skip user confirmation."""
     max_concurrent_children: int = 3
     """Per-parent cap on simultaneously running background sub-agents.
 

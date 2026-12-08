@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import time
 
-from datetime import datetime, timezone
 from typing import Any, Optional
 from boarai.core.session.thinking import build_continuation_messages
 from .context_prep import RunContext
@@ -69,6 +68,18 @@ class TurnStreamMixin:
             logger.debug("Thinking apply skipped: %s", e)
             return {}
 
+    async def _emit_thinking(
+        self, run: Any, tf: TurnFrame, text: str
+    ) -> None:
+        """Feed one reasoning delta to the buffer/manager and broadcast it."""
+        if tf.thinking_started_at is None:
+            tf.thinking_started_at = time.monotonic()
+        tf.reasoning_mgr.feed_reasoning_delta(text)
+        tf.thinking_buffer += text
+        await self._broadcaster.broadcast_thinking(
+            run, text, message_id=tf.cur_msg_id, seq=tf.cur_msg_seq
+        )
+
     async def _stream_turn(self, st: RunLoopState, req: TurnRequest, tf: TurnFrame) -> None:
         """Consume the LLM stream, with vision downgrade and two recovery attempts for a broken stream."""
         run = st.run; session = st.session
@@ -113,13 +124,7 @@ class TurnStreamMixin:
                 ):
                     chunk_reasoning = getattr(chunk, "reasoning", None) or ""
                     if chunk_reasoning:
-                        if tf.thinking_started_at is None:
-                            tf.thinking_started_at = time.monotonic()
-                        tf.reasoning_mgr.feed_reasoning_delta(chunk_reasoning)
-                        tf.thinking_buffer += chunk_reasoning
-                        await self._broadcaster.broadcast_thinking(
-                            run, chunk_reasoning, message_id=tf.cur_msg_id, seq=tf.cur_msg_seq
-                        )
+                        await self._emit_thinking(run, tf, chunk_reasoning)
 
                     if chunk.content:
                         result = tf.think_processor.feed(chunk.content)
@@ -127,13 +132,7 @@ class TurnStreamMixin:
                         extracted_think = result.thinking
 
                         if extracted_think:
-                            if tf.thinking_started_at is None:
-                                tf.thinking_started_at = time.monotonic()
-                            tf.reasoning_mgr.feed_reasoning_delta(extracted_think)
-                            tf.thinking_buffer += extracted_think
-                            await self._broadcaster.broadcast_thinking(
-                                run, extracted_think, message_id=tf.cur_msg_id, seq=tf.cur_msg_seq
-                            )
+                            await self._emit_thinking(run, tf, extracted_think)
 
                         if clean_text:
                             # First visible text ends the reasoning window
@@ -202,7 +201,6 @@ class TurnStreamMixin:
                 # and ledger the request immediately (dashboard shows it while
                 # the run is still going).
                 await self._count_turn_usage(st, req, tf)
-                tf.stream_completed = True
                 # Reasoning-only turn (tool calls / silence): close the
                 # window at stream end so the duration stays accurate.
                 if (
@@ -287,114 +285,6 @@ class TurnStreamMixin:
                 await self._count_turn_usage(st, req, tf)
                 raise
 
-    async def _count_turn_usage(
-        self, st: RunLoopState, req: TurnRequest, tf: TurnFrame
-    ) -> None:
-        """Count this turn once from the LAST usage block and ledger it live.
-
-        A turn whose stream carried NO usage block still books a zero-token
-        entry (``usage_reported=false``): one ledger row per API request is
-        the contract, and a silent provider must not hide the request.
-        """
-        run = st.run; session = st.session
-        if tf.usage_counted:
-            return
-        tf.usage_counted = True
-        usage = getattr(tf, "pending_turn_usage", None) or {}
-        estimated = False
-        if not usage:
-            # Relay stayed silent for this stream: fall back to the turn's
-            # assembly estimate so the row shows a plausible context size
-            # instead of a useless zero (marked estimated, never aggregated).
-            te = getattr(req.assembled, "token_estimates", None) or {}
-            prompt = (
-                int(te.get("total_cached", 0) or 0)
-                + int(te.get("total_dynamic", 0) or 0)
-                + int(te.get("tools_param", 0) or 0)
-            )
-            estimated = prompt > 0
-        else:
-            prompt = int(usage.get("prompt_tokens", 0) or 0)
-        cache_read = int(
-            usage.get("cached_tokens", 0)
-            or usage.get("cache_hit_tokens", 0)
-            or usage.get("cache_read_input_tokens", 0)
-            or 0
-        )
-        completion = int(usage.get("completion_tokens", 0) or 0)
-        cache_creation = int(
-            usage.get("cache_creation_input_tokens", 0) or 0
-        )
-        if usage:
-            agg = getattr(run, "_usage_agg", None) or {
-                "turns": 0, "input": 0, "completion": 0,
-                "cache_read": 0, "cache_creation": 0, "cost_usd": 0.0,
-            }
-            run._usage_agg = {
-                "turns": agg["turns"] + 1,
-                "input": agg["input"] + prompt,
-                "completion": agg["completion"] + completion,
-                "cache_read": agg.get("cache_read", 0) + cache_read,
-                "cache_creation": agg.get("cache_creation", 0) + cache_creation,
-                # Reasoning tokens (thinking) so the WebUI can split output
-                # into thinking vs reply content.
-                "reasoning": (
-                    agg.get("reasoning", 0)
-                    + int(
-                        (usage.get("completion_tokens_details") or {}).get(
-                            "reasoning_tokens", 0
-                        )
-                        or usage.get("reasoning_tokens", 0)
-                        or 0
-                    )
-                ),
-                # Only providers that report a cost populate this; the
-                # budget's cost limit stays inert otherwise.
-                "cost_usd": (
-                    float(agg.get("cost_usd", 0.0) or 0.0)
-                    + float(usage.get("cost_usd", 0.0) or 0.0)
-                ),
-            }
-        # Per-turn snapshot for the usage ledger: one entry per LLM API
-        # request, stamped with this turn's own model/tokens/timestamp.
-        turn_usages = getattr(run, "_turn_usages", None)
-        if turn_usages is None:
-            turn_usages = []
-            run._turn_usages = turn_usages
-        turn_usages.append({
-            "ts": time.time(),
-            "model": req.resolved_model or "",
-            "input_tokens": prompt,
-            "completion_tokens": completion,
-            "cache_read_tokens": cache_read,
-            "cache_creation_tokens": cache_creation,
-        })
-        # LIVE ledger write: visible on the dashboard while the run is still
-        # going; run finalize never re-writes per-turn entries.
-        from boarai.core.session.usage_ledger import get_usage_ledger
-
-        await get_usage_ledger().record({
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "run_id": f"{run.run_id}#t{len(turn_usages) - 1}",
-            "session_id": run.session_id,
-            "session_title": getattr(session, "title", "") or "",
-            "agent_name": getattr(session, "agent_name", "") or "default",
-            "model": req.resolved_model or st.model or "unknown",
-            "input_tokens": prompt,
-            "completion_tokens": completion,
-            "cache_read_tokens": cache_read,
-            "cache_creation_tokens": cache_creation,
-            "context_tokens": prompt,
-            "turns": 1,
-            "usage_reported": bool(usage),
-            "estimated": estimated,
-            "status": "turn",
-        })
-        # Live sidebar/toolbar counters: push the cumulative run usage as this
-        # turn completes (WS "usage" frame + run.usage event).
-        if getattr(run, "_usage_agg", None):
-            await self._broadcaster.broadcast_usage(run, run._usage_agg)
-
     async def _close_turn(self, st: RunLoopState, req: TurnRequest, tf: TurnFrame) -> LoopStep:
         """Close this turn's stream: flush the tail, flush thinking, update the fallback ledger, retry on silence, persist."""
         run = st.run; session = st.session
@@ -407,11 +297,7 @@ class TurnStreamMixin:
 
         flush = tf.think_processor.flush()
         if flush:
-            tf.reasoning_mgr.feed_reasoning_delta(flush)
-            tf.thinking_buffer += flush
-            await self._broadcaster.broadcast_thinking(
-                run, flush, message_id=tf.cur_msg_id, seq=tf.cur_msg_seq
-            )
+            await self._emit_thinking(run, tf, flush)
 
         final_thinking = tf.reasoning_mgr.combine_with_think(tf.thinking_buffer)
 

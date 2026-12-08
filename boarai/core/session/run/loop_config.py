@@ -44,7 +44,6 @@ from typing import (
     List,
     Optional,
     Protocol,
-    runtime_checkable,
 )
 
 
@@ -61,7 +60,6 @@ class LoopStep(str, Enum):
     """This phase makes no decision; execute() applies the check that follows."""
 
 
-@runtime_checkable
 class BroadcastSink(Protocol):
     """The broadcast surface execute() needs."""
 
@@ -123,14 +121,12 @@ class RunLoopState:
     last_user_input: str = ""
     last_assistant_response: str = ""
     memory_horizon: str = ""
-    proactive_memory: str = ""
     task_state: Any = None
     task_state_mgr: Any = None
     assembler: Any = None
     ext_mgr: Any = None
     tool_reg: Any = None
     max_turns: int = 100
-    max_tools: int = 0
     term_cfg: Any = None
     turn_state: Any = None
     metrics: Any = None
@@ -138,7 +134,7 @@ class RunLoopState:
     tools_enabled: bool = True
     wire_tools: bool = True
     pending_inject: str = ""
-    readonly_auto: bool = False
+    length_retries: int = 0
     # --- Loop counters ---
     turn: int = 0
     turn_budget: int = 0
@@ -177,14 +173,12 @@ class RunLoopState:
         self.last_user_input = ctx.last_user_input
         self.last_assistant_response = ctx.last_assistant_response
         self.memory_horizon = ctx.memory_horizon
-        self.proactive_memory = ctx.proactive_memory
         self.task_state = ctx.task_state
         self.task_state_mgr = ctx.task_state_mgr
         self.assembler = ctx.assembler
         self.ext_mgr = ctx.ext_mgr
         self.tool_reg = ctx.tool_reg
         self.max_turns = ctx.max_turns
-        self.max_tools = ctx.max_tools
         self.term_cfg = ctx.termination
         self.turn_state = ctx.turn_state
         self.metrics = ctx.metrics
@@ -222,7 +216,6 @@ class TurnFrame:
     assistant_msg_idx: int = -1
     cur_msg_id: str = ""
     cur_msg_seq: int = 0
-    stream_completed: bool = False
     vision_stripped: bool = False
 
 

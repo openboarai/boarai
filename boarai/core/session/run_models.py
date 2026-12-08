@@ -41,7 +41,6 @@ class Run:
         self.error: Optional[str] = None
         self.model: Optional[str] = None
         self.full_response: str = ""
-        self.full_thinking: str = ""  # Accumulated thinking content (across all turns)
         # Live text of the turn currently streaming (reset at every turn start).
         # Reconnecting clients resume from THIS, not from full_response: the
         # latter is cumulative over the whole run, so splatting it onto the

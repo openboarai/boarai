@@ -59,7 +59,6 @@ class RunContext:
     last_user_input: str = ""
     last_assistant_response: str = ""
     memory_horizon: str = ""
-    proactive_memory: str = ""
     task_state: Any = None
     task_state_mgr: Any = None
     max_turns: int = 100
@@ -72,12 +71,6 @@ class RunContext:
     termination: Optional[TerminationConfig] = None
     turn_state: TurnState = field(default_factory=TurnState)
     metrics: RunMetrics = field(default_factory=RunMetrics)
-    # mutable loop state (legacy fields kept for compatibility)
-    full_content: str = ""
-    chunk_count: int = 0
-    pending_tool_calls: Any = None
-    prev_turn_outputs: list = field(default_factory=list)
-    turn0_token_estimates: Any = None
 
 
 class ContextPrep:
@@ -161,7 +154,6 @@ class ContextPrep:
             pass
 
         memory_horizon = ""
-        proactive_memory = ""
         user_input = ""
         for m in reversed(session.messages):
             if m.role == "user":
@@ -276,7 +268,6 @@ class ContextPrep:
             last_user_input=last_user_input,
             last_assistant_response=last_assistant_response,
             memory_horizon=memory_horizon,
-            proactive_memory=proactive_memory,
             task_state=task_state,
             task_state_mgr=task_state_mgr,
             max_turns=max_turns,

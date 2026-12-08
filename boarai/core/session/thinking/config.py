@@ -119,18 +119,27 @@ class ThinkingConfig:
             except ValueError:
                 self.mode = ThinkingMode.AUTO
 
-    def apply_to_turn(self, model: str = "", max_tokens: Optional[int] = None) -> Dict[str, Any]:
-        """Return LLM kwargs for this thinking mode."""
+    def apply_to_turn(self, model: str = "") -> Dict[str, Any]:
+        """Return LLM kwargs for this thinking mode.
+
+        ``max_tokens`` is passed through only when the user explicitly
+        configured it — AUTO stays silent so the provider default output
+        budget (usually wider) applies.
+        """
+        kwargs: Dict[str, Any] = {}
+        if self.max_tokens:
+            kwargs["max_tokens"] = self.max_tokens
         if self.mode == ThinkingMode.AUTO:
-            return {}
+            return kwargs
         if self.mode == ThinkingMode.OFF:
-            return {"reasoning_effort": REASONING_EFFORT_OFF}
+            kwargs["reasoning_effort"] = REASONING_EFFORT_OFF
+            return kwargs
         effort = normalize_reasoning_effort(
             self.reasoning_effort or REASONING_EFFORT_MAP.get(self.mode)
         )
-        if not effort:
-            return {}
-        return {"reasoning_effort": effort}
+        if effort:
+            kwargs["reasoning_effort"] = effort
+        return kwargs
 
     def get_constraint_prompt(self, model: str = "") -> str:
         """Deprecated: thinking mode is not prompt text. Always empty."""

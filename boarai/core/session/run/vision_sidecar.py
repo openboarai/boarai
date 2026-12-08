@@ -178,14 +178,10 @@ async def build_sidecar_notes(
 ) -> str:
     """Describe all image attachments in one Markdown note block."""
     from boarai.core.session import attachments as _att
+    from boarai.core.session.run.model_resolver import get_vision_capability
 
-    cap = None
-    try:
-        from boarai.core.session.run.model_resolver import get_vision_capability
-
-        cap = get_vision_capability()
-    except Exception:  # noqa: BLE001
-        cap = None
+    # get_vision_capability already fails safe (returns None on any error).
+    cap = get_vision_capability()
 
     notes: List[str] = []
     for att in attachments or []:

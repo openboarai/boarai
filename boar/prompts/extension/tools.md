@@ -58,7 +58,6 @@ the loader registers it from the declaration.
 | shell | command execution | ShellGuard (deny/allowlist) |
 
 `suggested_category` (readonly/safe/dangerous) drives the approval flow:
-readonly batches may auto-pass (config `run.readonly_auto_approve`),
 dangerous defaults to confirmation.
 
 ## Pitfalls

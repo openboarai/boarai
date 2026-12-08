@@ -151,7 +151,6 @@ class RunExecutor(
             # only and never written into session history (that protects both the
             # prefix cache and the message list the user sees).
             st.pending_inject = ""
-            st.readonly_auto = bool(st.ctx.run_cfg.get("readonly_auto_approve", False))
 
             await self._announce_run_start(st)
 
@@ -215,9 +214,11 @@ class RunExecutor(
                         break
                     continue
 
-                # No tool calls: record the stop reason from finish_reason; all
-                # three branches end the loop.
-                await self._decide_text_stop(st, tf)
+                # No tool calls: record the stop reason; a max_tokens
+                # truncation may request one more turn (continuation),
+                # otherwise every branch ends the loop.
+                if await self._decide_text_stop(st, tf) is LoopStep.NEXT:
+                    continue
                 break
 
             await self._finalize_completed(st)

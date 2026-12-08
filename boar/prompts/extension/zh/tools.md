@@ -49,7 +49,7 @@ handler 为纯 `async def my_tool(ctx, **kwargs)`（**无**装饰器），loader
 | file_read / file_write / file_delete | 文件操作（配合 `path_param`） | PathGuard 防穿越 |
 | shell | 执行命令 | ShellGuard（deny/allowlist） |
 
-`suggested_category`（readonly/safe/dangerous）影响审批流：readonly 批量可自动放行（配置 `run.readonly_auto_approve`），dangerous 默认需确认。
+`suggested_category`（readonly/safe/dangerous）影响审批流：dangerous 默认需确认。
 
 ## Pitfalls
 

@@ -768,7 +768,7 @@ class SessionAPIHandler:
 
             from boarai.core.session.run_manager import get_run_manager
             rm = get_run_manager()
-            await rm._on_idle_compress(session_id)
+            await rm._compression.on_idle_compress(session_id)
 
             session = await self._session_manager.get_session(session_id)
             compressed = session.compression_count > pre_count if session else False

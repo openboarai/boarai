@@ -82,7 +82,7 @@ class TurnPreflightMixin:
     async def _announce_run_start(self, st: RunLoopState) -> None:
         """Run the run.on_start hook, decide the vision sidecar, then emit the run.created event and the WS broadcast."""
         agent_name = st.agent_name; ctx = st.ctx; max_turns = st.max_turns
-        metrics = st.metrics; model = st.model; readonly_auto = st.readonly_auto
+        metrics = st.metrics; model = st.model
         run = st.run; session = st.session; user_input = st.user_input
         # --- V2 hook: run.on_start (observe) ---
         await self._cfg.trigger_hook(
@@ -136,7 +136,6 @@ class TurnPreflightMixin:
             "tools_enabled": st.tools_enabled,
             "max_turns": max_turns,
             "max_tools": ctx.max_tools,
-            "readonly_auto_approve": readonly_auto,
             # Model provenance: "default" | "native" | "vision_sidecar" |
             # "text_only" (image-bearing runs only — see
             # core/session/run/model_resolver.py).
@@ -255,7 +254,34 @@ class TurnPreflightMixin:
             session_raw.append(
                 {k: v for k, v in wire_img.items() if not k.startswith("_")}
             )
-        return session_raw
+        # Merge adjacent same-role assistant messages (truncation continuation
+        # appends a new assistant bubble without an intervening user turn).
+        # Alternation-strict APIs (Anthropic) reject consecutive assistant
+        # entries with 400, and the pairing is permanent in session history —
+        # every later run would replay it. Concatenate on the wire only; the
+        # persisted messages stay untouched.
+        merged: List[Dict[str, Any]] = []
+        for entry in session_raw:
+            if (
+                merged
+                and entry.get("role") == "assistant"
+                and merged[-1].get("role") == "assistant"
+                and not entry.get("tool_calls")
+                and not merged[-1].get("tool_calls")
+            ):
+                prev = merged[-1]
+                prev["content"] = (
+                    (str(prev.get("content") or "") + "\n\n"
+                     + str(entry.get("content") or "")).strip()
+                )
+                if entry.get("reasoning_content"):
+                    prev["reasoning_content"] = (
+                        str(prev.get("reasoning_content") or "")
+                        + entry["reasoning_content"]
+                    )
+                continue
+            merged.append(entry)
+        return merged
 
     def _log_tool_change(self, st: RunLoopState, llm_tools: Any) -> None:
         """Journal a change in the model-visible tool set."""
@@ -326,7 +352,7 @@ class TurnPreflightMixin:
         req = TurnRequest()
         agent_name = st.agent_name; assembler = st.assembler; ctx = st.ctx
         ext_mgr = st.ext_mgr; last_assistant_response = st.last_assistant_response; last_user_input = st.last_user_input
-        memory_horizon = st.memory_horizon; model = st.model; proactive_memory = st.proactive_memory
+        memory_horizon = st.memory_horizon; model = st.model
         run = st.run; session = st.session; tool_reg = st.tool_reg
         user_msg_count = sum(1 for m in session.messages if m.role == "user")
         if (
@@ -413,8 +439,6 @@ class TurnPreflightMixin:
         extra_ctx: dict = {}
         if memory_horizon:
             extra_ctx["memory_horizon"] = memory_horizon
-        if proactive_memory:
-            extra_ctx["proactive_memory"] = proactive_memory
 
         # --- V2 hook: llm.pre_request (inject context, best-effort) ---
         try:
@@ -445,7 +469,6 @@ class TurnPreflightMixin:
             last_user_input=last_user_input,
             last_assistant_response=last_assistant_response,
             memory_horizon=memory_horizon,
-            proactive_memory=proactive_memory,
         )
 
         # kind=skill_authoring: deterministic schema-level tool whitelist.
@@ -559,21 +582,15 @@ class TurnPreflightMixin:
             },
         )
         tf.assistant_msg_idx = len(session.messages) - 1
-        # Per-turn message id so WS clients can route stream chunks /
-        # thinking / tool events to the correct assistant bubble.
+        # Per-turn message id / seq so WS clients can route stream chunks,
+        # thinking and tool events to the correct assistant bubble.
+        idx = tf.assistant_msg_idx
         tf.cur_msg_id = (
-            session.messages[tf.assistant_msg_idx].message_id
-            if 0 <= tf.assistant_msg_idx < len(session.messages)
-            else ""
+            session.messages[idx].message_id if 0 <= idx < len(session.messages) else ""
         )
-        # Per-turn seq so live events carry the same cursor as the
-        # persisted message, letting clients align stream vs. disk.
         tf.cur_msg_seq = (
-            session.messages[tf.assistant_msg_idx].seq
-            if 0 <= tf.assistant_msg_idx < len(session.messages)
-            else 0
+            session.messages[idx].seq if 0 <= idx < len(session.messages) else 0
         )
 
-        tf.stream_completed = False
         tf.vision_stripped = False
         return tf

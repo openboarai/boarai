@@ -22,7 +22,6 @@ class ToolConfirmGate:
         self._broadcaster = broadcaster
         # confirmation_id -> entry {run_id, event, approved, resolved, tool_info}
         self._pending_confirmations: Dict[str, Dict[str, Any]] = {}
-        self._tool_auto_execute = False
         # session_id -> set of tool names approved "always allow" this session
         self._session_grants: Dict[str, set] = {}
         # session_id -> set of ``<tool>:dir:<folder>`` keys approved at folder
@@ -30,10 +29,6 @@ class ToolConfirmGate:
         # non-grantable by tool name (the signature is too coarse to pin a
         # path), so this is the only scope that can remember them.
         self._folder_grants: Dict[str, set] = {}
-
-    def set_tool_auto_execute(self, auto: bool) -> None:
-        self._tool_auto_execute = auto
-        logger.info("Tool auto-execute set to: %s", auto)
 
     def clear_session_grants(self, session_id: str) -> None:
         """Drop all session-scope grants when a session ends (memory hygiene)."""
@@ -118,8 +113,6 @@ class ToolConfirmGate:
                 if event and not event.is_set():
                     event.set()  # release any waiter
                 del self._pending_confirmations[cid]
-        if run_id in self._pending_confirmations:
-            self._pending_confirmations.pop(run_id, None)
 
     async def wait_for_confirmation(
         self,
@@ -127,49 +120,11 @@ class ToolConfirmGate:
         tool_calls: List[Dict[str, Any]],
         *,
         agent_config: Any = None,
-        readonly_auto_approve: bool = False,
         session_overrides: Optional[Dict[str, Any]] = None,
         out_reasons: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Decide + (if needed) wait for user approval of a tool batch."""
         decisions = self._evaluate(run, tool_calls, agent_config, session_overrides)
-
-        # F4: the auto-execute toggle skips the interactive prompt ONLY — it
-        # never skips policy denials (forbidden lists, session deny mode,
-        # shell hard floors). Evaluate first; a denied batch is rejected even
-        # with auto-execute on.
-        if self._tool_auto_execute:
-            denied = [d for d in decisions if d.verdict == "denied"]
-            tool_info_auto = self._build_tool_info(
-            tool_calls, decisions, session_id=run.session_id
-        )
-            if denied:
-                self._audit(
-                    "denied_by_policy",
-                    run_id=run.run_id,
-                    session_id=run.session_id,
-                    tools=tool_info_auto,
-                    reasons=[d.reason for d in denied],
-                )
-                if out_reasons is not None:
-                    out_reasons["kind"] = "policy"
-                    out_reasons["reasons"] = [d.reason for d in denied]
-                    out_reasons["tools"] = {
-                        d.tool_name: d.reason for d in denied if d.tool_name
-                    }
-                logger.info(
-                    "Run %s: auto-execute blocked by policy (%s denied)",
-                    run.run_id,
-                    len(denied),
-                )
-                return False
-            self._audit(
-                "auto_execute",
-                run_id=run.run_id,
-                session_id=run.session_id,
-                tools=tool_info_auto,
-            )
-            return True
 
         # Compute per-call grant signatures (tool + shell command prefix).
         signatures = self._compute_signatures(tool_calls, decisions)
@@ -394,21 +349,6 @@ class ToolConfirmGate:
 
     # ---- Internal helpers ----
 
-    @staticmethod
-    def _shell_command_for(tc: Dict[str, Any], name: str) -> Optional[str]:
-        """Extract the shell command string for a tool call (None if not shell)."""
-        try:
-            from boarai.core.security import get_security_manager
-
-            sec = get_security_manager()
-            guard = sec.tool_guard if sec and sec.is_initialized else None
-            if guard is not None and name:
-                cmd, _ = guard.extract_shell_command(tc, name)
-                return cmd
-        except Exception:  # noqa: BLE001
-            pass
-        return None
-
     def list_pending(self) -> List[Dict[str, Any]]:
         """Snapshot of unresolved confirmations (for the approvals API)."""
         out = []
@@ -493,18 +433,6 @@ class ToolConfirmGate:
         except Exception:  # noqa: BLE001
             pass
         return None
-
-    def _effective_approval_mode(
-        self, session_overrides: Optional[Dict[str, Any]]
-    ) -> str:
-        """Session-override-aware effective mode (on/off/deny)."""
-        guard = self._security_guard()
-        if guard is None:
-            return "on"
-        try:
-            return guard.effective_approval_mode(session_overrides)
-        except Exception:  # noqa: BLE001
-            return "on"
 
     def _unattended_policy(self) -> str:
         """tool_guard.unattended_policy, normalized (fail-safe: "ask")."""

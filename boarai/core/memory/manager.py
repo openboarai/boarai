@@ -51,7 +51,6 @@ class MemoryConfig:
     max_entries_per_synapse: int = 10
     weave_token_budget: int = 2000
     cooldown_turns: int = 5
-    proactive_threshold: float = 0.9
 
 
 class MemoryManager:

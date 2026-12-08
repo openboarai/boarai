@@ -152,44 +152,57 @@ class RunBroadcaster:
             },
         )
 
+    async def _emit(
+        self,
+        run_id: str,
+        bus_type: "EventType",
+        event_data: Dict[str, Any],
+        *,
+        source: str = "run_manager",
+        ws_extra: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Common fan-out spine: flush buffered text, then bus + WS."""
+        await self.flush_chunks(run_id)
+        await publish_event(bus_type, event_data, source)
+        ws_payload = {**event_data, **(ws_extra or {})}
+        await self.broadcast_to_ws(run_id, ws_payload)
+
     async def broadcast_thinking(
         self, run: "Run", thinking: str, message_id: str = "", seq: int = 0
     ) -> None:
         if not thinking:
             return
-        await self.flush_chunks(run.run_id)
-        run.full_thinking += thinking
-        event_data = {
-            "run_id": run.run_id,
-            "type": "thinking",
-            "content": thinking,
-            "message_id": message_id or "",
-            "session_id": run.session_id,
-            "seq": seq,
-        }
-        await publish_event(EventType.THINKING_DELTA, event_data, "run_manager")
-        await self.broadcast_to_ws(
+        await self._emit(
             run.run_id,
-            {"type": "thinking", "content": thinking, "message_id": message_id or "", "seq": seq},
+            EventType.THINKING_DELTA,
+            {
+                "run_id": run.run_id,
+                "type": "thinking",
+                "content": thinking,
+                "message_id": message_id or "",
+                "session_id": run.session_id,
+                "seq": seq,
+            },
         )
 
     async def broadcast_usage(self, run: "Run", agg: Dict[str, Any]) -> None:
         """Push a live cumulative usage snapshot for the run."""
         if not agg:
             return
-        await self.flush_chunks(run.run_id)
-        event_data = {
-            "run_id": run.run_id,
-            "type": "usage",
-            "session_id": run.session_id,
-            "turns": int(agg.get("turns", 0) or 0),
-            "input": int(agg.get("input", 0) or 0),
-            "completion": int(agg.get("completion", 0) or 0),
-            "cache_read": int(agg.get("cache_read", 0) or 0),
-            "cache_creation": int(agg.get("cache_creation", 0) or 0),
-        }
-        await publish_event(EventType.RUN_USAGE, event_data, "run_manager")
-        await self.broadcast_to_ws(run.run_id, event_data)
+        await self._emit(
+            run.run_id,
+            EventType.RUN_USAGE,
+            {
+                "run_id": run.run_id,
+                "type": "usage",
+                "session_id": run.session_id,
+                "turns": int(agg.get("turns", 0) or 0),
+                "input": int(agg.get("input", 0) or 0),
+                "completion": int(agg.get("completion", 0) or 0),
+                "cache_read": int(agg.get("cache_read", 0) or 0),
+                "cache_creation": int(agg.get("cache_creation", 0) or 0),
+            },
+        )
 
     async def broadcast_retry(
         self,
@@ -200,16 +213,6 @@ class RunBroadcaster:
         delay_seconds: float = 0.0,
     ) -> None:
         """Notify clients that the provider is retrying a transient failure."""
-        await self.flush_chunks(run.run_id)
-        event_data = {
-            "run_id": run.run_id,
-            "type": "retry",
-            "session_id": run.session_id,
-            "attempt": int(attempt),
-            "max_attempts": int(max_attempts),
-            "error": (error or "")[:500],
-            "delay_seconds": float(delay_seconds or 0.0),
-        }
         logger.info(
             "Run %s retry %s/%s after error: %s (delay=%.1fs)",
             run.run_id,
@@ -218,8 +221,19 @@ class RunBroadcaster:
             (error or "")[:200],
             float(delay_seconds or 0.0),
         )
-        await publish_event(EventType.RUN_RETRY, event_data, "run_manager")
-        await self.broadcast_to_ws(run.run_id, event_data)
+        await self._emit(
+            run.run_id,
+            EventType.RUN_RETRY,
+            {
+                "run_id": run.run_id,
+                "type": "retry",
+                "session_id": run.session_id,
+                "attempt": int(attempt),
+                "max_attempts": int(max_attempts),
+                "error": (error or "")[:500],
+                "delay_seconds": float(delay_seconds or 0.0),
+            },
+        )
 
     async def broadcast_vision_downgrade(
         self,
@@ -229,38 +243,40 @@ class RunBroadcaster:
         reason: str = "",
     ) -> None:
         """Notify clients that image blocks were stripped for a text-only model."""
-        await self.flush_chunks(run.run_id)
-        event_data = {
-            "run_id": run.run_id,
-            "type": "vision_downgrade",
-            "session_id": run.session_id,
-            "model": model or "",
-            "reason": (reason or "")[:500],
-        }
         logger.warning(
             "Run %s: vision downgrade — %s (model=%s)",
             run.run_id,
             (reason or "")[:200],
             model or "",
         )
-        await publish_event(EventType.RUN_VISION_DOWNGRADE, event_data, "run_manager")
-        await self.broadcast_to_ws(run.run_id, event_data)
+        await self._emit(
+            run.run_id,
+            EventType.RUN_VISION_DOWNGRADE,
+            {
+                "run_id": run.run_id,
+                "type": "vision_downgrade",
+                "session_id": run.session_id,
+                "model": model or "",
+                "reason": (reason or "")[:500],
+            },
+        )
 
     async def broadcast_diff(self, run: "Run", payload: Dict[str, Any]) -> None:
         """Fan-out the aggregated per-run file changes + unified diff."""
-        files_changed = payload.get("files_changed", [])
-        stats = payload.get("stats", {})
-        await self.flush_chunks(run.run_id)
+        # unified_diff stays WS-only: the bus gets the metadata dict, the
+        # full diff body goes to connected clients only.
         base = {
             "run_id": run.run_id,
             "type": "diff",
             "session_id": run.session_id,
-            "files_changed": files_changed,
-            "stats": stats,
+            "files_changed": payload.get("files_changed", []),
+            "stats": payload.get("stats", {}),
         }
-        await publish_event(EventType.RUN_DIFF, dict(base), "run_manager")
-        await self.broadcast_to_ws(
-            run.run_id, {**base, "unified_diff": payload.get("unified_diff", "")}
+        await self._emit(
+            run.run_id,
+            EventType.RUN_DIFF,
+            base,
+            ws_extra={"unified_diff": payload.get("unified_diff", "")},
         )
 
     async def broadcast_tool_event(
@@ -312,7 +328,6 @@ class RunBroadcaster:
         delta: str,
     ) -> None:
         """Incremental output from a RUNNING tool (e.g. shell stdout lines)."""
-        await self.flush_chunks(run_id)
         payload = {
             "run_id": run_id,
             "type": "tool.output",
@@ -322,8 +337,7 @@ class RunBroadcaster:
             "stream": stream,
             "delta": delta,
         }
-        await publish_event(EventType.TOOL_OUTPUT, dict(payload), "tool_registry")
-        await self.broadcast_to_ws(run_id, payload)
+        await self._emit(run_id, EventType.TOOL_OUTPUT, payload, source="tool_registry")
 
     @staticmethod
     def _compact_tool_results(

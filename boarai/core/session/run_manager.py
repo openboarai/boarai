@@ -166,9 +166,6 @@ class RunManager:
     def unregister_ws_callback(self, run_id: str, callback: Callable) -> None:
         self._broadcaster.unregister_ws_callback(run_id, callback)
 
-    def set_tool_auto_execute(self, auto: bool) -> None:
-        self._confirm.set_tool_auto_execute(auto)
-
     def confirm_tool(
         self, run_id: str, confirmation_id: str, approved: bool,
         grant_scope: str = "once",

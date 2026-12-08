@@ -6,8 +6,8 @@ deletions. Files that were *added* during the run are moved to the trash
 (recoverable), not hard-deleted.
 
 Granularities (all confirmed product requirements):
-  - :func:`revert_file`    — one file, back to before a given run.
-  - :func:`revert_run`     — every file a run touched, back to before that run.
+  - :func:`revert_run`     — every file a run touched, back to before that run
+    (optional ``path`` narrows it to one file).
   - :func:`revert_session` — every file the session touched, back to before the
     session (earliest snapshot per path). Successfully reverted entries are
     pruned from the change log (failed ones stay retryable).

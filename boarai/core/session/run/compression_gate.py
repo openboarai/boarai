@@ -23,9 +23,9 @@ class CompressionGate:
         self._compressor = InsertThenCompress()
         self._idle_timer = get_idle_timer()
         self._compressing_sessions: Set[str] = set()
-        # Strong refs to compression tasks so they are not GC'd and survive
-        # timer cancellation (the timer task only SPAWNS them now).
-        self._compress_tasks: Dict[str, "asyncio.Task"] = {}
+        # Strong refs to compression tasks: a fire-and-forget task with no
+        # reference can be GC'd mid-await (CPython asyncio caveat).
+        self._compress_tasks: Set["asyncio.Task"] = set()
         self._sm: Optional[Any] = None
         self._llm_svc: Optional[Any] = None
         # RunManager injects its registry lookup here so this module never
@@ -90,7 +90,6 @@ class CompressionGate:
     async def _archive_chunk(self, session_id: str,
                              messages: List[Dict[str, Any]]) -> Optional[str]:
         """Archive raw messages into a chunk .md file (v1.5, Clacky-style)."""
-        import asyncio
         from datetime import datetime
 
         if not messages:
@@ -125,8 +124,6 @@ class CompressionGate:
         for m in non_sys[:50]:  # cap 50 messages per chunk
             role = m.get("role", "")
             content = str(m.get("content", ""))[:2000]
-            if role == "system":
-                continue
             if content:
                 lines.append(f"## {role}")
                 lines.append(content)
@@ -222,9 +219,9 @@ class CompressionGate:
             return
 
         self._compressing_sessions.add(session_id)
-        self._compress_tasks[session_id] = asyncio.create_task(
-            self._run_compress(session_id)
-        )
+        task = asyncio.create_task(self._run_compress(session_id))
+        self._compress_tasks.add(task)
+        task.add_done_callback(self._compress_tasks.discard)
 
     async def _run_compress(self, session_id: str) -> None:
         try:
@@ -232,7 +229,6 @@ class CompressionGate:
                 await self._do_compress(session_id)
             finally:
                 self._compressing_sessions.discard(session_id)
-                self._compress_tasks.pop(session_id, None)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

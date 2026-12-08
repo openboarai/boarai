@@ -141,14 +141,6 @@ def resolve_image_route(
     return route_for_model(requested_model)
 
 
-def vision_sidecar_required(
-    session: Any,
-    requested_model: Optional[str],
-) -> bool:
-    """Thin compat wrapper: True when :func:`resolve_image_route` says SIDECAR."""
-    return resolve_image_route(session, requested_model) == ImageRoute.SIDECAR
-
-
 def _normalize_spec(model: str) -> str:
     """Strip a leading ``provider/`` prefix for equality checks."""
     m = str(model or "")

@@ -12,14 +12,41 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from dataclasses import dataclass
+from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 
 # --- System injection templates ---
 
 TOOL_REJECTED = "[Tool execution rejected by user]"
+
+TOOL_APPROVAL_TIMEOUT = (
+    "[Tool approval timed out — do not retry "
+    "automatically; the user will approve or "
+    "reject in the UI.]"
+)
+
+TOOL_UNATTENDED_DENY = (
+    "[Tool blocked: no approval audience is "
+    "available (unattended_policy=deny). Do "
+    "not retry this tool call; finish without "
+    "it or end the turn.]"
+)
+
+LENGTH_TRUNCATION_RETRY = (
+    "[BoarAi_System] Your previous response was cut off by the output token "
+    "limit, so its tool call arguments were discarded. Re-issue the call with "
+    "COMPLETE arguments — but change approach: keep each tool call argument "
+    "short (under ~500 characters), split long queries into several smaller "
+    "calls, and avoid building elaborate one-shot commands."
+)
+
+LENGTH_TEXT_CONTINUATION = (
+    "[BoarAi_System] Your previous reply was cut off by the output token "
+    "limit mid-sentence. Continue from exactly where you stopped — do not "
+    "repeat what was already written, and keep the remainder concise."
+)
 
 TOOL_CANCELLED = (
     "[Tool execution cancelled — conversation was interrupted. "
@@ -137,7 +164,6 @@ class NormalizeResult:
     normalized: List[Dict[str, Any]]
     added_outputs: int = 0
     removed_orphans: int = 0
-    synthetic_ids: Set[str] = field(default_factory=set)
 
 
 def _make_stable_tool_call_id(tc: Dict[str, Any]) -> str:
@@ -164,7 +190,6 @@ def normalize_messages(
     # --- Pass 1: Build maps ---
     call_map: Dict[str, int] = {}       # tool_call_id → assistant msg idx
     output_present: Dict[str, bool] = {}  # tool_call_id → has tool output?
-    synthetic_ids: Set[str] = set()
 
     for idx, msg in enumerate(messages):
         role = msg.get("role", "")
@@ -177,7 +202,6 @@ def normalize_messages(
                 tc_id = tc.get("id") or ""
                 if not tc_id:
                     tc_id = _make_stable_tool_call_id(tc)
-                    synthetic_ids.add(tc_id)
                     tc["id"] = tc_id  # fix in place for stability
                 call_map[tc_id] = idx
 
@@ -254,5 +278,4 @@ def normalize_messages(
         normalized=normalized,
         added_outputs=added_outputs,
         removed_orphans=removed_orphans_cnt,
-        synthetic_ids=synthetic_ids,
     )

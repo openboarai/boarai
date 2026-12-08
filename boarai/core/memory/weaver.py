@@ -35,7 +35,6 @@ class WeaveResult:
     entries_used: int = 0
     sources: List[str] = field(default_factory=list)
     conflicts_resolved: int = 0
-    proactive_note: Optional[str] = None
 
 
 class MemoryWeaver:
@@ -43,10 +42,6 @@ class MemoryWeaver:
 
     def __init__(self, manager=None):
         self._manager = manager
-        # Bounded by context key: both grow one entry per session context and
-        # nothing evicted them, so a long-running server leaked memory for every
-        # context it had ever woven.
-        self._proactive_cache: BoundedMap[str, int] = BoundedMap()  # context → turns since last push
         self._last_conflicts = 0  # Counter for conflicts resolved in last weave
         self._cache: BoundedMap[str, Dict[str, Any]] = BoundedMap()  # context → weave cache entry
         self._frozen: set = set()  # contexts frozen at session start (v1.5)
@@ -71,7 +66,6 @@ class MemoryWeaver:
         """Drop every per-context entry when a session ends."""
         self._frozen.discard(context)
         self._cache.pop(context, None)
-        self._proactive_cache.pop(context, None)
 
     def _matches_filter(self, entry: MemoryEntry, synapse: MemorySynapse) -> bool:
         """Check if an entry matches a synapse's filter rules."""
@@ -441,61 +435,6 @@ class MemoryWeaver:
         except Exception as e:
             logger.debug(f"Failed to load staging preview: {e}")
             return None
-
-    async def check_proactive(
-        self,
-        context: str,
-        user_input: str,
-        threshold: float = 0.9,
-        cooldown_turns: int = 5,
-        turns_elapsed: int = 0,
-    ) -> Optional[str]:
-        """Check if a proactive memory push is warranted."""
-        if not self._manager:
-            return None
-
-        # Check cooldown
-        last_turn = self._proactive_cache.get(context, 0)
-        if turns_elapsed - last_turn < cooldown_turns:
-            return None
-
-        manager = self._manager
-        synapses = await manager.get_active_synapses(context, turns_elapsed)
-
-        best_match = None
-        best_score = 0.0
-
-        for synapse in synapses:
-            entries = await manager.pod_store.read_entries(synapse.source_pod_uri)
-            for entry in entries:
-                if entry.lifecycle_state != "active":
-                    continue
-                score = self._calculate_adjusted_score(entry, synapse, turns_elapsed)
-                if score > best_score and score > threshold:
-                    # Check relevance to user_input (simple keyword overlap)
-                    if user_input:
-                        keywords = set(user_input.lower().split()[:10])
-                        entry_keywords = set(
-                            (entry.topic + " " + entry.content).lower().split()[:20]
-                        )
-                        overlap = len(keywords & entry_keywords)
-                        if overlap == 0:
-                            continue  # No keyword overlap, skip
-                    best_score = score
-                    best_match = entry
-
-        if not best_match:
-            return None
-
-        # Update cooldown
-        self._proactive_cache[context] = turns_elapsed
-
-        _, pid = manager.pod_store.parse_pod_uri(best_match.pod_uri)
-        return (
-            f"💡 **主动记忆提醒**：当前讨论与历史记忆高度相关 "
-            f"(来自 {pid}，匹配度 {best_score:.2f}):\n"
-            f"- **{best_match.topic}**: {best_match.content[:200]}"
-        )
 
     async def _index_lookup(
         self,

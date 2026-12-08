@@ -215,19 +215,12 @@ class MemoryFragment(ContextFragment):
         **kwargs: Any,
     ) -> Optional[FragmentContent]:
         memory_horizon = kwargs.get("memory_horizon", "")
-        proactive_memory = kwargs.get("proactive_memory", "")
 
-        parts = []
-        if memory_horizon:
-            parts.append(f"<memory-horizon>\n{memory_horizon}\n</memory-horizon>")
-        if proactive_memory:
-            parts.append(f"<proactive-memory>\n{proactive_memory}\n</proactive-memory>")
-
-        if not parts:
+        if not memory_horizon:
             return None
 
         return FragmentContent(
-            text="\n\n".join(parts),
+            text=f"<memory-horizon>\n{memory_horizon}\n</memory-horizon>",
             name="memory",
             role="system",
             priority=self.default_priority,

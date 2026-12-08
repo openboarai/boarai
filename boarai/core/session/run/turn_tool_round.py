@@ -19,7 +19,13 @@ from .loop_config import (
     TurnFrame,
     TurnRequest,
 )
-from .messages import TOOL_REJECTED
+from .messages import (
+    LENGTH_TEXT_CONTINUATION,
+    LENGTH_TRUNCATION_RETRY,
+    TOOL_APPROVAL_TIMEOUT,
+    TOOL_REJECTED,
+    TOOL_UNATTENDED_DENY,
+)
 from .termination import (
     TerminateKind,
     decide_after_denied,
@@ -35,6 +41,81 @@ logger = logging.getLogger(__name__)
 # Cap the per-file diff embedded in tool-message metadata / WS payloads so a
 # huge write cannot bloat session history or a websocket frame.
 MAX_UI_FILE_DIFF_CHARS = 20_000
+
+# Max automatic retries after a max_tokens truncation before the run ends.
+LENGTH_RETRY_LIMIT = 3
+
+
+def _parse_tool_args(raw: Any) -> Dict[str, Any]:
+    """Best-effort parse of a tool call's arguments (dict on any failure)."""
+    import json as _json
+
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = _json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
+    return {}
+
+
+def _persist_tool_result(session: Any, content: str, meta: Dict[str, Any]) -> None:
+    """Append one tool-role message and backfill its tool_call_id."""
+    session.add_message(role="tool", content=content, metadata=meta)
+    session.messages[-1].tool_call_id = meta.get("tool_call_id", "")
+
+
+def _tool_error_result(
+    tc_id: str,
+    tc_name: str,
+    content: str,
+    *,
+    error_kind: str,
+    error_reason: str = "",
+    is_error: bool = True,
+    with_role: bool = True,
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Field-faithful tool error result (broadcast payload shape)."""
+    out: Dict[str, Any] = {
+        "content": content,
+        "tool_call_id": tc_id,
+        "name": tc_name,
+        "is_error": is_error,
+        "error_kind": error_kind,
+        "error_reason": error_reason,
+    }
+    if with_role:
+        out["role"] = "tool"
+    if extra:
+        out.update(extra)
+    return out
+
+
+def _tool_error_meta(
+    tc_id: str,
+    tc_name: str,
+    *,
+    is_error: bool = True,
+    error_kind: str = "",
+    error_reason: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Field-faithful tool error metadata (message metadata shape)."""
+    meta: Dict[str, Any] = {
+        "tool_call_id": tc_id,
+        "tool_name": tc_name,
+        "is_error": is_error,
+    }
+    if error_kind:
+        meta["error_kind"] = error_kind
+    if error_reason:
+        meta["error_reason"] = error_reason
+    if extra:
+        meta.update(extra)
+    return meta
 
 
 class TurnToolRoundMixin:
@@ -53,18 +134,9 @@ class TurnToolRoundMixin:
         func = tool_call.get("function", {}) or {}
         tool_name = func.get("name", "") or tool_call.get("name", "")
         tool_id = tool_call.get("id", "")
-        raw_args = func.get("arguments", tool_call.get("arguments", ""))
-        try:
-            if isinstance(raw_args, str) and raw_args:
-                import json as _json
-
-                tool_args = _json.loads(raw_args)
-            elif isinstance(raw_args, dict):
-                tool_args = raw_args
-            else:
-                tool_args = {}
-        except Exception:
-            tool_args = {}
+        tool_args = _parse_tool_args(
+            func.get("arguments", tool_call.get("arguments", ""))
+        )
 
         session_id = getattr(session, "session_id", None)
 
@@ -91,15 +163,10 @@ class TurnToolRoundMixin:
                             "Authoring run %s blocked tool %s (whitelist)",
                             run_id, tool_name,
                         )
-                        return {
-                            "tool_call_id": tool_id,
-                            "name": tool_name,
-                            "role": "tool",
-                            "content": f"[Error] {reason}",
-                            "is_error": True,
-                            "error_kind": "policy",
-                            "error_reason": reason,
-                        }
+                        return _tool_error_result(
+                            tool_id, tool_name, f"[Error] {reason}",
+                            error_kind="policy", error_reason=reason,
+                        )
             except Exception:  # noqa: BLE001
                 pass
 
@@ -121,17 +188,11 @@ class TurnToolRoundMixin:
             logger.info(
                 "Tool %s blocked by hook (run=%s): %s", tool_name, run_id, reason
             )
-            return {
-                "tool_call_id": tool_id,
-                "name": tool_name,
-                "role": "tool",
-                "content": f"[Error] {reason}",
-                "is_error": True,
-                "error_kind": "hook_blocked",
-                "error_reason": reason,
-                "blocked_by_hook": True,
-                "reason": reason,
-            }
+            return _tool_error_result(
+                tool_id, tool_name, f"[Error] {reason}",
+                error_kind="hook_blocked", error_reason=reason,
+                extra={"blocked_by_hook": True, "reason": reason},
+            )
 
         await self._cfg.publish_event(
             EventType.TOOL_EXECUTING,
@@ -250,23 +311,18 @@ class TurnToolRoundMixin:
                 "output token limit, so its arguments may be truncated. "
                 "Re-issue the call with complete arguments."
             )
-            meta = {
+            _persist_tool_result(session, content, {
                 "tool_call_id": tc_id,
                 "tool_name": tc_name,
                 "is_error": True,
                 "error_kind": "truncated",
                 "error_reason": "finish_reason=length",
-            }
-            session.add_message(role="tool", content=content, metadata=meta)
-            session.messages[-1].tool_call_id = tc_id
-            results.append({
-                "content": content,
-                "tool_call_id": tc_id,
-                "name": tc_name,
-                "is_error": True,
-                "error_kind": "truncated",
-                "error_reason": "finish_reason=length",
             })
+            results.append(_tool_error_result(
+                tc_id, tc_name, content,
+                error_kind="truncated", error_reason="finish_reason=length",
+                with_role=False,
+            ))
 
         if not results:
             return
@@ -282,7 +338,7 @@ class TurnToolRoundMixin:
     async def _run_tool_round(self, st: RunLoopState, req: TurnRequest, tf: TurnFrame) -> LoopStep:
         """Tool round: truncation refusal, approval gate, execution, normalised persistence, termination policy."""
         agent_config = st.agent_config; agent_name = st.agent_name; diff_tracker = st.diff_tracker
-        metrics = st.metrics; readonly_auto = st.readonly_auto; run = st.run
+        metrics = st.metrics; run = st.run
         session = st.session; term_cfg = st.term_cfg; tool_reg = st.tool_reg
         turn_state = st.turn_state
         logger.info(
@@ -299,24 +355,37 @@ class TurnToolRoundMixin:
 
         # A "length" stop means the provider cut the response at
         # max_tokens, so any tool call in it may carry truncated
-        # arguments. Fail the whole batch instead of executing it.
+        # arguments. Fail the whole batch instead of executing it,
+        # then retry a bounded number of times with a smaller-steps
+        # nudge (transient inject, never persisted to history).
         if tf.finish_reason == "length":
             await self._fail_truncated_tool_calls(
                 run, session, st.pending_tool_calls,
                 message_id=tf.cur_msg_id, seq=tf.cur_msg_seq,
             )
-            metrics.finish_reason = "length"
             logger.warning(
                 "Run %s turn %s: max_tokens truncated %s tool call(s); "
                 "none executed",
                 run.run_id, st.turn, len(st.pending_tool_calls),
             )
+            if st.length_retries < LENGTH_RETRY_LIMIT:
+                st.length_retries += 1
+                st.pending_inject = LENGTH_TRUNCATION_RETRY
+                logger.warning(
+                    "Run %s: retrying after truncation (%s/%s)",
+                    run.run_id, st.length_retries, LENGTH_RETRY_LIMIT,
+                )
+                # Same trade as force_final: a continuation turn must not be
+                # swallowed by the budget boundary, or the finalize path
+                # stamps the exhausted truncation as a clean "completed".
+                if st.turn + 1 >= st.turn_budget:
+                    st.turn_budget = st.turn + 2
+                st.turn += 1
+                return LoopStep.NEXT
+            metrics.finish_reason = "length"
             return LoopStep.BREAK
 
-        try:
-            max_tools = max(0, int(getattr(term_cfg, "max_tools", 0) or 0))
-        except (TypeError, ValueError):
-            max_tools = 0
+        max_tools = max(0, int(getattr(term_cfg, "max_tools", 0) or 0))
         remaining_tools = (
             max(0, max_tools - turn_state.tool_call_total)
             if max_tools else len(st.pending_tool_calls)
@@ -326,15 +395,12 @@ class TurnToolRoundMixin:
 
         def _budget_error_result(tc: Dict[str, Any]) -> Dict[str, Any]:
             function = tc.get("function") or {}
-            return {
-                "tool_call_id": tc.get("id", "") or "",
-                "name": function.get("name") or tc.get("name", ""),
-                "role": "tool",
-                "content": "[Error] Maximum tool-call budget reached; this call was not executed.",
-                "is_error": True,
-                "error_kind": "budget",
-                "error_reason": "max_tools",
-            }
+            return _tool_error_result(
+                tc.get("id", "") or "",
+                function.get("name") or tc.get("name", ""),
+                "[Error] Maximum tool-call budget reached; this call was not executed.",
+                error_kind="budget", error_reason="max_tools",
+            )
 
         # Approval decision is delegated entirely to ToolConfirmGate,
         # which consults ToolGuard.evaluate_batch (authoritative):
@@ -348,7 +414,6 @@ class TurnToolRoundMixin:
                 run,
                 executable_calls,
                 agent_config=agent_config,
-                readonly_auto_approve=readonly_auto,
                 session_overrides=(
                     getattr(session, "security_overrides", None) or None
                 ),
@@ -373,18 +438,13 @@ class TurnToolRoundMixin:
             for call_index, tc in enumerate(st.pending_tool_calls):
                 if call_index >= len(executable_calls):
                     budget_result = _budget_error_result(tc)
-                    session.add_message(
-                        role="tool",
-                        content=budget_result["content"],
-                        metadata={
-                            "tool_call_id": budget_result["tool_call_id"],
-                            "tool_name": budget_result["name"],
-                            "is_error": True,
-                            "error_kind": "budget",
-                            "error_reason": "max_tools",
-                        },
+                    _persist_tool_result(
+                        session, budget_result["content"],
+                        _tool_error_meta(
+                            budget_result["tool_call_id"], budget_result["name"],
+                            error_kind="budget", error_reason="max_tools",
+                        ),
                     )
-                    session.messages[-1].tool_call_id = budget_result["tool_call_id"]
                     rejected_results.append(budget_result)
                     continue
                 tc_id = tc.get("id", "") or ""
@@ -416,11 +476,7 @@ class TurnToolRoundMixin:
                     error_kind = "policy"
                     error_reason = reason
                 elif kind == "timeout":
-                    content = (
-                        "[Tool approval timed out — do not retry "
-                        "automatically; the user will approve or "
-                        "reject in the UI.]"
-                    )
+                    content = TOOL_APPROVAL_TIMEOUT
                     is_error = True
                     error_kind = "timeout"
                     error_reason = ""
@@ -428,12 +484,7 @@ class TurnToolRoundMixin:
                     # H5: nobody could approve. Tell the model the
                     # denial is structural — a plain "rejected"
                     # would invite retry loops in headless runs.
-                    content = (
-                        "[Tool blocked: no approval audience is "
-                        "available (unattended_policy=deny). Do "
-                        "not retry this tool call; finish without "
-                        "it or end the turn.]"
-                    )
+                    content = TOOL_UNATTENDED_DENY
                     is_error = True
                     error_kind = "unattended_deny"
                     error_reason = ""
@@ -443,29 +494,16 @@ class TurnToolRoundMixin:
                     is_error = False
                     error_kind = "rejected"
                     error_reason = ""
-                meta = {
-                    "tool_call_id": tc_id,
-                    "tool_name": tc_name,
-                    "is_error": is_error,
-                    "error_kind": error_kind,
-                    "error_reason": error_reason,
-                }
-                session.add_message(
-                    role="tool",
-                    content=content,
-                    metadata=meta,
-                )
-                session.messages[-1].tool_call_id = tc_id
-                rejected_results.append(
-                    {
-                        "content": content,
-                        "tool_call_id": tc_id,
-                        "name": tc_name,
-                        "is_error": is_error,
-                        "error_kind": error_kind,
-                        "error_reason": error_reason,
-                    }
-                )
+                _persist_tool_result(session, content, _tool_error_meta(
+                    tc_id, tc_name,
+                    is_error=is_error, error_kind=error_kind,
+                    error_reason=error_reason,
+                ))
+                rejected_results.append(_tool_error_result(
+                    tc_id, tc_name, content,
+                    error_kind=error_kind, error_reason=error_reason,
+                    is_error=is_error, with_role=False,
+                ))
             await self._cfg.save_session(run.session_id)
             # Broadcast the rejection so live UI cards leave "running"
             # immediately instead of waiting for the next reload.
@@ -525,40 +563,24 @@ class TurnToolRoundMixin:
             tc_id = tc.get("id", "")
             tc_func = tc.get("function", {}) or {}
             tc_name = tc_func.get("name", "") or tc.get("name", "")
-            tc_args_raw = tc_func.get(
-                "arguments", tc.get("arguments", "")
+            tc_args = _parse_tool_args(
+                tc_func.get("arguments", tc.get("arguments", ""))
             )
-            try:
-                if isinstance(tc_args_raw, str) and tc_args_raw:
-                    import json as _json
-
-                    tc_args = _json.loads(tc_args_raw)
-                elif isinstance(tc_args_raw, dict):
-                    tc_args = tc_args_raw
-                else:
-                    tc_args = {}
-            except Exception:
-                tc_args = {}
 
             if isinstance(result, Exception):
                 logger.error("Tool execution failed: %s", result)
                 metrics.tool_failures += 1
                 err_content = f"Error: {result}"
-                meta = {
-                    "tool_call_id": tc_id,
-                    "tool_name": tc_name,
-                    "is_error": True,
-                    "error_kind": "execution",
-                    "error_reason": str(result),
-                }
-                if isinstance(tc_args, dict) and tc_args.get("command"):
-                    meta["command"] = tc_args.get("command")
-                session.add_message(
-                    role="tool",
-                    content=err_content,
-                    metadata=meta,
+                meta = _tool_error_meta(
+                    tc_id, tc_name,
+                    error_kind="execution", error_reason=str(result),
+                    extra=(
+                        {"command": tc_args.get("command")}
+                        if isinstance(tc_args, dict) and tc_args.get("command")
+                        else None
+                    ),
                 )
-                session.messages[-1].tool_call_id = tc_id
+                _persist_tool_result(session, err_content, meta)
                 tool_results_data.append(
                     {
                         "content": err_content,
@@ -643,27 +665,21 @@ class TurnToolRoundMixin:
                             _d[:MAX_UI_FILE_DIFF_CHARS]
                             + "\n…(diff truncated)"
                         )
-                meta = {
-                    "tool_call_id": result_tc_id,
-                    "tool_name": tool_name,
-                    "is_error": is_error,
-                }
-                if error_kind:
-                    meta["error_kind"] = error_kind
-                if error_reason:
-                    meta["error_reason"] = error_reason
-                if command is not None:
-                    meta["command"] = command
-                if isinstance(result.get("result"), dict):
-                    meta["tool_result"] = result.get("result")
-                if ui_fc is not None:
-                    meta["file_change"] = ui_fc
-                session.add_message(
-                    role="tool",
-                    content=trimmed_content,
-                    metadata=meta,
+                meta = _tool_error_meta(
+                    result_tc_id, tool_name,
+                    is_error=is_error, error_kind=error_kind,
+                    error_reason=error_reason,
+                    extra={
+                        **({"command": command} if command is not None else {}),
+                        **(
+                            {"tool_result": result.get("result")}
+                            if isinstance(result.get("result"), dict)
+                            else {}
+                        ),
+                        **({"file_change": ui_fc} if ui_fc is not None else {}),
+                    },
                 )
-                session.messages[-1].tool_call_id = result_tc_id
+                _persist_tool_result(session, trimmed_content, meta)
                 tool_results_data.append(
                     {
                         "content": trimmed_content,
@@ -756,6 +772,24 @@ class TurnToolRoundMixin:
             logger.warning(
                 "Run %s hit max_tokens on turn %s", run.run_id, st.turn
             )
+            # A text-only turn cut off mid-sentence: retry a bounded number
+            # of times with a continuation nudge so long answers complete
+            # instead of silently ending. Beyond the limit, keep the old
+            # "length terminates" behaviour.
+            if st.length_retries < LENGTH_RETRY_LIMIT:
+                st.length_retries += 1
+                st.pending_inject = LENGTH_TEXT_CONTINUATION
+                logger.warning(
+                    "Run %s: continuing truncated text (%s/%s)",
+                    run.run_id, st.length_retries, LENGTH_RETRY_LIMIT,
+                )
+                # Same trade as force_final: a continuation turn must not be
+                # swallowed by the budget boundary, or the finalize path
+                # stamps the exhausted truncation as a clean "completed".
+                if st.turn + 1 >= st.turn_budget:
+                    st.turn_budget = st.turn + 2
+                st.turn += 1
+                return LoopStep.NEXT
             metrics.finish_reason = "length"
             return LoopStep.BREAK
 

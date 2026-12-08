@@ -69,9 +69,6 @@ class RunRegistry:
         if self._session_active_runs.get(session_id) == run_id:
             del self._session_active_runs[session_id]
 
-    def get_active_run_id(self, session_id: str) -> Optional[str]:
-        return self._session_active_runs.get(session_id)
-
     def get_run_dict(self, run_id: str) -> Optional[Dict[str, Any]]:
         run = self._runs.get(run_id)
         return run.to_dict() if run else None
@@ -206,28 +203,6 @@ class RunRegistry:
         except Exception as e:
             logger.debug("reset_run_rate_limits(%s) skipped: %s", run_id, e)
 
-    def mark_completed(self, run: Run) -> None:
-        run.status = RunStatus.COMPLETED
-        run.completed_at = time.time()
-        run.updated_at = time.time()
-        self.clear_run_rate_limits(run.run_id)
-        self.clear_active_if(run.session_id, run.run_id)
-
-    def mark_cancelled(self, run: Run) -> None:
-        run.status = RunStatus.CANCELLED
-        run.completed_at = time.time()
-        run.updated_at = time.time()
-        self.clear_run_rate_limits(run.run_id)
-        self.clear_active_if(run.session_id, run.run_id)
-
-    def mark_failed(self, run: Run, error: str) -> None:
-        run.status = RunStatus.FAILED
-        run.error = error
-        run.completed_at = time.time()
-        run.updated_at = time.time()
-        self.clear_run_rate_limits(run.run_id)
-        self.clear_active_if(run.session_id, run.run_id)
-
     async def start_cleanup(self) -> None:
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
@@ -262,12 +237,7 @@ class RunRegistry:
                     and (now - (run.completed_at or run.updated_at)) > self._ttl
                 ]
                 for run_id in expired:
-                    for sid, rid in list(self._session_active_runs.items()):
-                        if rid == run_id:
-                            del self._session_active_runs[sid]
-                    del self._runs[run_id]
-                    if self._on_run_removed:
-                        self._on_run_removed(run_id)
+                    self.remove_run(run_id)
 
                 if expired:
                     logger.debug("Cleaned up %s expired runs", len(expired))

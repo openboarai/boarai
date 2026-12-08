@@ -140,6 +140,7 @@ class TurnFinalizeMixin:
         ctx = st.ctx; diff_tracker = st.diff_tracker; metrics = st.metrics
         model = st.model; run = st.run; session = st.session
         task_state_mgr = st.task_state_mgr; turn_state = st.turn_state; user_input = st.user_input
+        task_state = st.task_state
         await self._flush_stream_buffer(run)
         # Empty-reply fallback: a run whose final assistant message has no
         # text and no tool_calls (observed when the model goes silent
@@ -202,21 +203,16 @@ class TurnFinalizeMixin:
         if not st.pending_tool_calls and session and session.messages:
             await self._cfg.save_session(run.session_id)
 
-        if session and session.messages:
-            asst_tc_count = 0
-            tool_count = 0
-            for m in session.messages:
-                if m.role == "assistant" and getattr(m, "tool_calls", None):
-                    asst_tc_count += len(m.tool_calls)
-                if m.role == "tool":
-                    tool_count += 1
+        if session and session.messages and logger.isEnabledFor(logging.DEBUG):
+            asst_tc_count = sum(
+                len(getattr(m, "tool_calls", None) or [])
+                for m in session.messages if m.role == "assistant"
+            )
+            tool_count = sum(1 for m in session.messages if m.role == "tool")
             if asst_tc_count != tool_count:
-                logger.error(
-                    "Run %s: POST-RUN IRON LOOP BROKEN! "
-                    "assistant tool_calls=%s, tool messages=%s",
-                    run.run_id,
-                    asst_tc_count,
-                    tool_count,
+                logger.debug(
+                    "Run %s: assistant tool_calls=%s, tool messages=%s",
+                    run.run_id, asst_tc_count, tool_count,
                 )
 
         await self._cfg.record_usage(
@@ -239,70 +235,34 @@ class TurnFinalizeMixin:
                 if mm:
                     summary = session.compressed_summary
                     pod_uri = f"pod://session/{run.session_id}"
-                    dec_line = extract_summary_section(
-                        summary, "══ KEY DECISIONS ══"
+                    agent = session.agent_name or "default"
+                    sections = (
+                        ("══ KEY DECISIONS ══", "none confirmed",
+                         f"Decisions from session {run.session_id[:8]}",
+                         "decision", "decision", 0.9),
+                        ("══ USER PREFERENCES ══", "none noted",
+                         "User preferences",
+                         "preference", "preference", 0.8),
+                        ("══ BACKGROUND ══", "conversation background",
+                         f"Background from session {run.session_id[:8]}",
+                         "fact", "background", 0.5),
                     )
-                    if dec_line and dec_line != "none confirmed":
+                    for header, skip_sentinel, topic, entry_type, tag, importance in sections:
+                        line = extract_summary_section(summary, header)
+                        if not line or line == skip_sentinel:
+                            continue
                         entry = MemoryEntry(
                             pod_uri=pod_uri,
-                            topic=f"Decisions from session {run.session_id[:8]}",
-                            content=dec_line,
-                            entry_type="decision",
-                            tags=[
-                                "compressed",
-                                "decision",
-                                session.agent_name or "default",
-                            ],
-                            importance=0.9,
+                            topic=topic,
+                            content=line,
+                            entry_type=entry_type,
+                            tags=["compressed", tag, agent],
+                            importance=importance,
                             metadata={
                                 "channel": getattr(session, "source", "system"),
                             },
                             source_session=run.session_id,
-                            source_agent=session.agent_name or "default",
-                        )
-                        await mm.remember(pod_uri, entry, publish=False)
-                    pref_line = extract_summary_section(
-                        summary, "══ USER PREFERENCES ══"
-                    )
-                    if pref_line and pref_line != "none noted":
-                        entry = MemoryEntry(
-                            pod_uri=pod_uri,
-                            topic="User preferences",
-                            content=pref_line,
-                            entry_type="preference",
-                            tags=[
-                                "compressed",
-                                "preference",
-                                session.agent_name or "default",
-                            ],
-                            importance=0.8,
-                            metadata={
-                                "channel": getattr(session, "source", "system"),
-                            },
-                            source_session=run.session_id,
-                            source_agent=session.agent_name or "default",
-                        )
-                        await mm.remember(pod_uri, entry, publish=False)
-                    bg_line = extract_summary_section(
-                        summary, "══ BACKGROUND ══"
-                    )
-                    if bg_line and bg_line != "conversation background":
-                        entry = MemoryEntry(
-                            pod_uri=pod_uri,
-                            topic=f"Background from session {run.session_id[:8]}",
-                            content=bg_line,
-                            entry_type="fact",
-                            tags=[
-                                "compressed",
-                                "background",
-                                session.agent_name or "default",
-                            ],
-                            importance=0.5,
-                            metadata={
-                                "channel": getattr(session, "source", "system"),
-                            },
-                            source_session=run.session_id,
-                            source_agent=session.agent_name or "default",
+                            source_agent=agent,
                         )
                         await mm.remember(pod_uri, entry, publish=False)
             except Exception as e:
@@ -317,10 +277,7 @@ class TurnFinalizeMixin:
             turn_state.stagnation_hits if ctx else metrics.stagnation_hits
         )
 
-        run.status = RunStatus.COMPLETED
-        run.completed_at = time.time()
-        run.updated_at = time.time()
-        self._registry.clear_run_rate_limits(run.run_id)
+        self._close_run_common(run, RunStatus.COMPLETED)
         self._registry.clear_active_if(run.session_id, run.run_id)
 
         if session and session.status != "active":
@@ -444,7 +401,6 @@ class TurnFinalizeMixin:
         await self._cfg.publish_event(EventType.RUN_COMPLETED, done_event, "run_manager")
         done_event["type"] = "done"
         await self._cfg.publish_event(EventType.RUN_DONE, done_event, "run_manager")
-        done_event["type"] = "done"
         await self._broadcaster.broadcast_to_ws(run.run_id, done_event)
 
         if run.completion_future and not run.completion_future.done():
@@ -454,6 +410,13 @@ class TurnFinalizeMixin:
             self._compression.arm_after_run(run.session_id)
 
         self._schedule_skill_evolution(session, run, ctx, metrics)
+
+    def _close_run_common(self, run: Any, status: "RunStatus") -> None:
+        """Common terminal spine: status, timestamps, rate limits, pointer."""
+        run.status = status
+        run.completed_at = time.time()
+        run.updated_at = time.time()
+        self._registry.clear_run_rate_limits(run.run_id)
 
     async def _finalize_cancelled(self, st: RunLoopState) -> None:
         """Cancelled path: persist the interruption text, clear the empty placeholder, release approvals, emit the cancelled event."""
@@ -546,10 +509,7 @@ class TurnFinalizeMixin:
                         session.messages[-1].tool_call_id = tc_id
                 await self._cfg.save_session(run.session_id)
 
-        run.status = RunStatus.CANCELLED
-        run.completed_at = time.time()
-        run.updated_at = time.time()
-        self._registry.clear_run_rate_limits(run.run_id)
+        self._close_run_common(run, RunStatus.CANCELLED)
         self._registry.clear_active_if(run.session_id, run.run_id)
 
         cancel_event = {
@@ -582,11 +542,8 @@ class TurnFinalizeMixin:
             run, session, model, st.full_content, st.turn0_token_estimates,
             status="failed",
         )
-        run.status = RunStatus.FAILED
+        self._close_run_common(run, RunStatus.FAILED)
         run.error = str(e)
-        run.completed_at = time.time()
-        run.updated_at = time.time()
-        self._registry.clear_run_rate_limits(run.run_id)
         if session:
             session.status = "error"
             try:
