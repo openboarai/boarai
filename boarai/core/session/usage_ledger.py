@@ -1,9 +1,9 @@
-"""Append-only global LLM usage ledger.
+"""Append-only global LLM usage ledger — the single source of usage truth.
 
-Token usage must survive session deletion: every terminal run path
-(completed / cancelled / failed) appends one JSONL entry here, independent
-of session storage. The monitoring API aggregates from this ledger so
-historical totals never disappear when a session is removed.
+Every LLM turn (live, while streaming) appends one JSONL row here; all
+statistics (monitoring API, per-session sidebar aggregates) read ONLY this
+ledger, so token history survives session deletion and there is no
+double-bookkeeping to reconcile.
 
 Storage (dated layout): ``<data_dir>/logs/<YYYY-MM-DD>/usage.jsonl`` — one
 JSON object per line, one file per day. A pre-dated flat file at
@@ -23,6 +23,15 @@ logger = logging.getLogger(__name__)
 
 _LEDGER_REL = "logs/usage.jsonl"
 _LEDGER_NAME = "usage.jsonl"
+
+TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed", "budget"})
+"""Run-terminal row statuses eligible for run-id dedup (see ``record``).
+
+Current writers: only the cancel fallback rows ``status="cancelled"``
+(turn_finalize); per-turn rows are "turn" and never dedup. completed/failed/
+budget stay listed defensively — they name real terminal paths and a future
+terminal row must dedup, not double-book.
+"""
 
 
 def _ledger_base_dir() -> Path:
@@ -83,13 +92,20 @@ class UsageLedger:
         return tuple(parts) if parts else None
 
     async def record(self, entry: Dict[str, Any]) -> None:
-        """Append one usage entry. Never raises — stats must not break runs."""
+        """Append one usage entry. Never raises — stats must not break runs.
+
+        Dedup guards TERMINAL rows only (``status`` in TERMINAL_STATUSES):
+        their run id must not book twice (completed then finalize running
+        again). Per-turn rows (``status="turn"``) are one row per LLM API
+        call by contract and never dedup here.
+        """
         run_id = str(entry.get("run_id") or "")
-        if run_id and entry.get("status"):
+        status = str(entry.get("status") or "")
+        if run_id and status in TERMINAL_STATUSES:
             if run_id in self._recorded_runs:
                 logger.warning(
                     "Usage ledger: duplicate terminal entry for run %s (%s); dropped",
-                    run_id, entry.get("status"),
+                    run_id, status,
                 )
                 return
             if len(self._recorded_runs) >= self._recorded_cap:
@@ -191,35 +207,6 @@ class UsageLedger:
             except OSError:
                 continue
         return out
-
-
-    async def migrate_legacy_entries(
-        self, entries: List[Dict[str, Any]]
-    ) -> None:
-        """Copy pre-ledger session usage entries into the ledger."""
-        existing = {e.get("run_id") for e in await self.read_all()}
-        for req in entries or []:
-            sid = req.get("session_id", "")
-            if not sid:
-                continue
-            legacy_id = f"legacy:{sid}:{req.get('index', 0)}"
-            if legacy_id in existing:
-                continue
-            await self.record({
-                "ts": req.get("ts", ""),
-                "run_id": legacy_id,
-                "session_id": sid,
-                "session_title": req.get("session_title", "") or "",
-                "agent_name": req.get("agent_name", "default"),
-                "model": req.get("model", "unknown"),
-                "input_tokens": req.get("input_tokens", 0),
-                "completion_tokens": req.get("completion_tokens", 0),
-                "cache_read_tokens": req.get("cache_read_tokens", 0),
-                "cache_creation_tokens": req.get("cache_creation_tokens", 0),
-                "turns": req.get("run_turns", 0) or 0,
-                "status": "legacy",
-            })
-            existing.add(legacy_id)
 
 
 _ledger: Optional[UsageLedger] = None

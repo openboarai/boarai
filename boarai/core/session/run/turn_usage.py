@@ -1,17 +1,16 @@
-"""Run usage accounting: token/cache usage into the session, the global ledger
-and message metadata."""
+"""Run usage accounting: message metadata stamping + budget enforcement.
+
+Token/cache persistence is the usage ledger's job (turn_stream books one row
+per LLM turn, live); this module only stamps per-round UI metadata onto the
+run's last assistant message and enforces the run budget.
+"""
 from __future__ import annotations
 
 import logging
 import time
 
-from typing import (
-    Any,
-    Dict,
-    Optional,
-)
+from typing import Any, Dict, Optional
 from boarai.core.session.run_models import Run
-from boarai.core.session.usage_ledger import get_usage_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +27,7 @@ class TurnUsageMixin:
         token_estimates: Any = None,
         status: str = "completed",
     ) -> None:
-        """Persist this run's LLM token/cache usage to the session + ledger."""
+        """Stamp this run's consumption onto its last assistant message."""
         if not session:
             return
         if getattr(run, "_usage_recorded", False):
@@ -37,129 +36,41 @@ class TurnUsageMixin:
                 run.run_id, status,
             )
             return
+        run._usage_recorded = True
         try:
             agg = getattr(run, "_usage_agg", None) or {}
-            actual = getattr(run, "_actual_usage", None)
-            if not actual and not agg.get("turns"):
-                # Silent run: the relay reported no usage at all. No cache
-                # entry / ledger fallback row is written (nothing reported),
-                # but the UI chip still gets a per-turn assembly estimate so
-                # the round does not look consumption-free.
-                turn_usages = getattr(run, "_turn_usages", None) or []
+            turn_usages = getattr(run, "_turn_usages", None) or []
+            run_input = int(agg.get("input", 0) or 0)
+            run_output = int(agg.get("completion", 0) or 0)
+            # Silent run (relay reported no usage at all): fall back to the
+            # per-turn assembly estimates for the UI stamp only — the ledger
+            # rows already carry their own estimated flag.
+            stamp_estimated = False
+            if not run_input and turn_usages:
                 est_input = sum(
                     int(t.get("input_tokens", 0) or 0) for t in turn_usages
                 )
                 if est_input > 0:
-                    self._stamp_run_usage_meta(
-                        session,
-                        run,
-                        {
-                            "input": est_input,
-                            "output": 0,
-                            "cache_read": 0,
-                            "cache_creation": 0,
-                            "reasoning": 0,
-                            "estimated": True,
-                        },
-                    )
-                    await self._cfg.save_session(run.session_id)
-                logger.debug(
-                    "Run %s: no LLM usage captured (%s), skipping usage record",
-                    run.run_id, status,
-                )
-                return
-            actual = actual or {}
-            # Completion fallback: provider reported input but the stream was
-            # cut before completion tokens arrived (cancel mid-stream).
-            completion = actual.get("completion_tokens", 0) or max(
-                1, len(full_content or "") // 4
-            )
-            last_cache_read = (
-                actual.get("cached_tokens", 0)
-                or actual.get("cache_hit_tokens", 0)
-                or actual.get("cache_read_input_tokens", 0)
-            )
-            # Run-level consumption totals (all turns), shared by the cache
-            # entry, the ledger and the per-message stamp below.
-            run_input = int(agg.get("input", 0) or actual.get("prompt_tokens", 0) or 0)
-            run_output = int(agg.get("completion", 0) or completion or 0)
-            session.add_cache_request(
-                {
-                    # Last-turn values (context footprint):
-                    "prompt_tokens": actual.get("prompt_tokens", 0),
-                    "completion_tokens": completion,
-                    "cache_read_input_tokens": last_cache_read,
-                    "cache_creation_input_tokens": actual.get(
-                        "cache_creation_input_tokens", 0
-                    ),
-                    "cache_miss_tokens": actual.get("cache_miss_tokens", 0),
-                    # Run-level totals (all turns — the consumption figures):
-                    "run_turns": agg.get("turns", 0),
-                    "run_total_input_tokens": run_input,
-                    "run_total_completion_tokens": run_output,
-                    "run_total_cache_read_tokens": agg.get("cache_read", 0),
-                    "run_total_cache_creation_tokens": agg.get(
-                        "cache_creation", 0
-                    ),
-                },
-                model or "unknown",
-                token_estimates=token_estimates,
-                run_id=run.run_id,
-            )
-            # Per-turn entries are ledgered LIVE while streaming (turn_stream
-            # usage chunk); finalize only keeps the no-snapshot fallback so a
-            # run whose usage chunk never arrived still books its consumption.
-            if not getattr(run, "_turn_usages", None) and session.cache_requests:
-                # No per-turn snapshots (usage chunk never arrived): keep the
-                # run-level fallback so the consumption is not lost.
-                last = session.cache_requests[-1]
-                await get_usage_ledger().record(
-                    {
-                        "ts": last.get("ts", ""),
-                        "run_id": f"{run.run_id}#t0",
-                        "session_id": run.session_id,
-                        "session_title": getattr(session, "title", "") or "",
-                        "agent_name": getattr(session, "agent_name", "") or "default",
-                        "model": last.get("model", model or "unknown"),
-                        "input_tokens": last.get("input_tokens", 0),
-                        "completion_tokens": last.get("completion_tokens", 0),
-                        "cache_read_tokens": last.get("cache_read_tokens", 0),
-                        "cache_creation_tokens": last.get(
-                            "cache_creation_tokens", 0
-                        ),
-                        "context_tokens": last.get("context_tokens", 0),
-                        "turns": int(agg.get("turns", 0) or 0),
-                        "status": status,
-                    }
-                )
-            run._usage_recorded = True
-            # Silent run (relay reported no usage at all): fall back to the
-            # per-turn assembly estimates for the UI stamp only — the session
-            # cache entry above stays reported-only so monitoring merges and
-            # hit-rate denominators never see estimates.
-            stamp_input = run_input
-            stamp_estimated = False
-            if not stamp_input and getattr(run, "_turn_usages", None):
-                est_input = sum(
-                    int(t.get("input_tokens", 0) or 0) for t in run._turn_usages
-                )
-                if est_input > 0:
-                    stamp_input = est_input
+                    run_input = est_input
                     stamp_estimated = True
             # Per-round UI stats: stamp this run's consumption + wall-clock
             # span onto its last assistant message so the WebUI can render
             # "tokens · duration" chips per round without extra API calls.
+            # The turn-0 layer estimates ride along: they are the data source
+            # for the context popover's layer breakdown (session row →
+            # activeSession.token_estimates → layerBreakdown).
             self._stamp_run_usage_meta(
                 session,
                 run,
                 {
-                    "input": stamp_input,
+                    "input": run_input,
                     "output": run_output,
                     "cache_read": int(agg.get("cache_read", 0) or 0),
                     "cache_creation": int(agg.get("cache_creation", 0) or 0),
                     "reasoning": int(agg.get("reasoning", 0) or 0),
                     "estimated": stamp_estimated,
                 },
+                token_estimates=token_estimates,
             )
             await self._cfg.save_session(run.session_id)
         except Exception as e:  # noqa: BLE001
@@ -169,7 +80,8 @@ class TurnUsageMixin:
 
     @staticmethod
     def _stamp_run_usage_meta(
-        session: Any, run: Run, usage: Dict[str, int]
+        session: Any, run: Run, usage: Dict[str, int],
+        token_estimates: Any = None,
     ) -> None:
         """Persist run_id / token breakdown / start-finish epoch on the run's last assistant message metadata."""
         if not session or not getattr(session, "messages", None):
@@ -180,6 +92,8 @@ class TurnUsageMixin:
             meta = dict(msg.metadata or {})
             meta["run_id"] = run.run_id
             meta["run_usage"] = dict(usage)
+            if token_estimates:
+                meta["token_estimates"] = dict(token_estimates)
             meta["run_started_at"] = float(getattr(run, "created_at", 0) or 0)
             meta["run_finished_at"] = time.time()
             msg.metadata = meta

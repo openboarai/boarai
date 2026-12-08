@@ -256,6 +256,11 @@ class LLMManager:
         return True
     
     @property
+    def default_provider(self) -> Optional[str]:
+        """Default provider name, or None when no provider is registered."""
+        return self._default_provider
+
+    @property
     def default_model(self) -> Optional[str]:
         """Configured default model, or None when nothing is set."""
         return self._default_model

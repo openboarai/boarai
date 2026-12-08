@@ -257,10 +257,6 @@ async def verify_migration(session_dir: Path) -> Dict[str, Any]:
         av, bv = getattr(old, attr), getattr(new, attr)
         if av != bv:
             problems.append(f"{attr}: {av!r} → {bv!r}")
-    if len(old.cache_requests) != len(new.cache_requests):
-        problems.append(
-            f"cache_requests {len(old.cache_requests)} → {len(new.cache_requests)}"
-        )
     if old.created_at != new.created_at:
         problems.append(f"created_at: {old.created_at} → {new.created_at}")
 

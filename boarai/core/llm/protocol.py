@@ -212,6 +212,16 @@ class LLMProvider(ABC):
         """Get list of supported models."""
         pass
 
+    @property
+    def default_model(self) -> Optional[str]:
+        """Model this provider falls back to when a request names none.
+
+        Mirrors the wire behavior (``request.model or self._default_model``)
+        so callers can attribute usage/events to the model that will
+        actually be requested. Subclasses set ``_default_model``.
+        """
+        return getattr(self, "_default_model", None)
+
     @abstractmethod
     async def generate(self, request: LLMRequest) -> LLMResponse:
         """Generate response from LLM."""

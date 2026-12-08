@@ -82,17 +82,6 @@ async def initialize_system(project_root: Path):
         except Exception as e:  # noqa: BLE001
             logger.warning("Session migration skipped: %s", e)
 
-        # Migrate pre-ledger usage entries so historical token totals
-        # survive deletion of old sessions (idempotent, ledger = marker).
-        try:
-            from boarai.core.session.usage_ledger import get_usage_ledger
-            _sm = get_session_manager()
-            await get_usage_ledger().migrate_legacy_entries(
-                await _sm.legacy_usage_entries()
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Usage ledger legacy migration skipped: %s", e)
-
         # Initialize trash/recycle bin FIRST (MemoryManager depends on it via DistillWorker)
         from boarai.core.trash import get_trash_manager
         tm = get_trash_manager(project_root, data_dir)

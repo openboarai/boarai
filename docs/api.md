@@ -21,7 +21,7 @@ System-level API handlers: one file per domain, reusable by any channel extensio
 | `files.py` | Session attachment upload/download |
 | `fs.py` | Directory browse/read/write for the WebUI file manager |
 | `logs.py` | Read-only log inspection |
-| `monitoring.py` | Token & cache statistics |
+| `monitoring.py` | Token & cache statistics (global ledger aggregation + per-session usage) |
 | `trash.py` | Recycle bin list/restore/empty |
 | `update.py` | Online update check/apply/status/release notes |
 
@@ -56,6 +56,12 @@ The WebUI's periodic probes are served over WS first and fall back to HTTP when 
 | `extensions.stats` | `GET /api/extensions/stats` | `{success, data}` |
 
 Aggregation is shared with the HTTP handlers (single source of truth): `system.status` reuses `UnifiedServer._collect_system_status`, the others reuse the same compute/manager calls the GET handlers use. An aggregation failure answers `{id, status:"error", payload:{code,message}}`.
+
+HTTP-only pull views (no server-push state to broadcast; noted in code):
+
+| Endpoint | Payload |
+|----------|---------|
+| `GET /api/monitoring/session/{id}/usage` | `{success, data}` — per-session usage totals from the global ledger: `{input, output, cache_read, cache_creation, api_calls, context_usage, hit_rate, estimated_rows, model}`. `hit_rate`'s denominator excludes estimated rows; `context_usage` is the latest row's prompt size. The live half of these counters rides the session-subscribed `run.usage` WS frames. |
 
 Server-pushed (no `id`, broadcast scope = global, all WS clients):
 

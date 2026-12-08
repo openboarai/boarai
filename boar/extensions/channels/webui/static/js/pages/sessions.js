@@ -6180,6 +6180,9 @@ ${SESSION_TOOLBAR_SNIPPET}
         // WebUI sums these across a round for the "tokens · duration" chip.
         _runUsage: meta.run_usage || null,
         _runUsageEstimated: !!(meta.run_usage && meta.run_usage.estimated),
+        // Turn-0 layer estimates (same stamp): data source for the context
+        // popover's layer breakdown; read back into sessionStats on load.
+        _tokenEstimates: meta.token_estimates || null,
         _runStartedAt: Number(meta.run_started_at) || null,
         _runFinishedAt: Number(meta.run_finished_at) || null,
         // Server message id so mid-stream chunks route to the right bubble
@@ -6411,6 +6414,12 @@ ${SESSION_TOOLBAR_SNIPPET}
         thinking_mode: data.thinking_mode || 'none',
         workspace_path: data.workspace_path || '',
         security_overrides: data.security_overrides || {},
+        // Sidebar popover sources (compressed-summary view + layer breakdown).
+        compressed_summary: data.compressed_summary_preview
+          || data.compressed_summary || null,
+        compression_count: data.compression_count || 0,
+        created_at: data.created_at || '',
+        updated_at: data.updated_at || '',
       };
     },
     
@@ -6523,6 +6532,15 @@ ${SESSION_TOOLBAR_SNIPPET}
         this._stampInterruptedRoundUsage(runId);
         this._scheduleInterruptReload(sessionId, runId);
       }
+    },
+
+    /** Latest token_estimates stamp across assistant messages (null when none). */
+    _latestTokenEstimates() {
+      for (let i = this.messages.length - 1; i >= 0; i--) {
+        const te = this.messages[i]?._tokenEstimates;
+        if (te) return te;
+      }
+      return null;
     },
 
     /** Fold the live run.usage snapshot onto the round's last message so an
@@ -7238,6 +7256,12 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Manual compression trigger
     async compressSession() {
       if (!this.activeSession || this.compressing) return;
+      // A refresh mid-run would fold already-ledgered turns into _statsBase
+      // while the live run.usage frames keep stacking on top → double count.
+      if (this._activeRunId) {
+        BoarAiStore.actions.info(window.i18n.t('sessions.compressing') || 'Run in progress');
+        return;
+      }
       this.compressing = true;
       try {
         BoarAiStore.actions.info(window.i18n.t('sessions.compressing'));
@@ -7264,32 +7288,18 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (this._pendingDeleteIds && this._pendingDeleteIds.has(sessionId)) return;
       if (this.activeSession && this.activeSession.id !== sessionId) return;
       try {
-        const sessionData = await window.BoarAiStore.api.getSession(sessionId, false);
-        if (!sessionData) return;
+        // Single source: the per-session ledger aggregate (HTTP-only view —
+        // live updates ride the run.usage WS frames on top of this base).
+        const res = await fetch(`/api/monitoring/session/${sessionId}/usage`);
+        const body = await res.json();
+        if (!body?.success || !body.data) return;
         if (this.activeSession && this.activeSession.id !== sessionId) return;
-        if (this._pendingDeleteIds && this._pendingDeleteIds.has(sessionId)) return;
-        const cacheReqs = sessionData.cache_requests || [];
-        let tokenInput = 0, tokenOutput = 0, cacheHit = 0, cacheCreation = 0;
-        let model = '';
-        const totals = sessionData.usage_totals;
-        if (totals) {
-          // WS session.get summary path: server-side aggregates
-          tokenInput = totals.input || 0;
-          tokenOutput = totals.output || 0;
-          cacheHit = totals.cache_read || 0;
-          cacheCreation = totals.cache_creation || 0;
-          model = totals.model || '';
-        } else {
-          for (const r of cacheReqs) {
-            tokenInput += r.input_tokens || 0;
-            tokenOutput += (r.completion_tokens || 0);
-            cacheHit += r.cache_read_tokens || 0;
-            cacheCreation += r.cache_creation_tokens || 0;
-            if (!model && r.model) model = r.model;
-          }
-        }
+        const u = body.data;
+        const tokenInput = u.input || 0;
+        const tokenOutput = u.output || 0;
+        const cacheHit = u.cache_read || 0;
         const cacheMiss = Math.max(0, tokenInput - cacheHit);
-        
+
         // Calculate tool calls count from messages
         let toolCallsCount = 0;
         let toolErrorsCount = 0;
@@ -7305,27 +7315,30 @@ ${SESSION_TOOLBAR_SNIPPET}
             }
           }
         }
-        
-        this.sessionStats = {
-          messages: sessionData.message_count || this.messages.length,
-          // LLM API call count: server aggregates run_turns across runs into
-          // usage_totals.api_calls; fall back to the request-record count
-          // when the summary path has no totals.
-          apiCalls: (totals && typeof totals.api_calls === 'number')
-            ? totals.api_calls
-            : cacheReqs.length,
+
+        this.sessionStats = {          messages: this.activeSession?.messageCount || this.messages.length,
+          // LLM API call count: ledger rows carry turns (1 per row normally);
+          // run-level fallback rows may aggregate several turns.
+          apiCalls: u.api_calls || 0,
           toolCallsCount,
           toolErrorsCount,
-          tokenInput, tokenOutput, model,
+          tokenInput, tokenOutput,
+          model: u.model || '',
           cacheHit, cacheMiss,
-          hitRate: tokenInput > 0 ? (cacheHit / tokenInput * 100) : 0,
-          compressionCount: sessionData.compression_count || 0,
-          compressedSummary: sessionData.compressed_summary || null,
-          contextUsage: sessionData.context_usage || 0,
-          tokenEstimates: sessionData.token_estimates || null,
-          createdAt: sessionData.created_at || '',
-          updatedAt: sessionData.updated_at || '',
-          sessionId: sessionData.session_id || sessionId,
+          // Server-side rate: reported-input denominator (estimates excluded),
+          // same convention as the stats page — never recompute locally.
+          hitRate: (typeof u.hit_rate === 'number') ? u.hit_rate : 0,
+          compressionCount: this.activeSession?.compression_count || 0,
+          compressedSummary: this.activeSession?.compressed_summary || null,
+          contextUsage: u.context_usage || 0,
+          // Layer estimates ride the last stamped assistant message
+          // (persisted in metadata.token_estimates); null until a run stamps.
+          tokenEstimates: this._latestTokenEstimates()
+            || this.activeSession?.token_estimates
+            || null,
+          createdAt: this.activeSession?.created_at || '',
+          updatedAt: this.activeSession?.updated_at || '',
+          sessionId,
         };
         // Base for live counters: run.usage frames add the CURRENT run's
         // cumulative usage on top of these persisted totals (see _onRunUsage).

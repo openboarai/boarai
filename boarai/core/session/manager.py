@@ -22,7 +22,6 @@ from .journal import (
     ENTRY_SESSION,
     ENTRY_SESSION_INFO,
     ENTRY_TOOL_CHANGE,
-    ENTRY_USAGE,
     SESSION_FORMAT_VERSION,
     FoldResult,
     fold_entries,
@@ -187,16 +186,9 @@ class Session:
     message_count: int = 0
     compressed_summary: Optional[str] = None
     """Compressed conversation summary (set by InsertThenCompress).
-    
+
     When set, Zone 3a will use this summary instead of raw history.
     This keeps Zone 3 small and bounded, maintaining cache hit rate.
-    """
-    cache_requests: List[Dict[str, Any]] = field(default_factory=list)
-    """History of LLM request cache metrics.
-    
-    Each entry: {"ts": str, "model": str, "input_tokens": int,
-                  "cache_read_tokens": int, "cache_creation_tokens": int}
-    Automatically persisted via to_dict/from_dict.
     """
     compression_count: int = 0
     """Number of times InsertThenCompress has been applied to this session."""
@@ -274,7 +266,6 @@ class Session:
     See :meth:`mark_journal_dirty`.
     """
     _journal_scalars_written: Dict[str, Any] = field(default_factory=dict, repr=False)
-    _journal_usage_written: int = field(default=0, repr=False)
     _journal_tools_written: int = field(default=0, repr=False)
     _journal_compactions_written: int = field(default=0, repr=False)
     next_seq: int = field(default=1, init=False, repr=False)
@@ -498,45 +489,8 @@ class Session:
                 return msg
         return None
 
-    def add_cache_request(
-        self, usage: Dict[str, int], model: str,
-        token_estimates: Optional[Dict[str, int]] = None,
-        run_id: Optional[str] = None,
-    ) -> None:
-        """Record a cache metric entry after a run's LLM calls."""
-        # Run-level totals fall back to last-turn values for single-turn runs
-        # and legacy callers that only pass per-turn keys.
-        run_input = usage.get("run_total_input_tokens") or usage.get("prompt_tokens", 0)
-        run_completion = usage.get("run_total_completion_tokens") or usage.get(
-            "completion_tokens", 0
-        )
-        run_cache_read = usage.get("run_total_cache_read_tokens")
-        if run_cache_read is None:
-            run_cache_read = usage.get("cache_read_input_tokens", 0)
-        run_cache_creation = usage.get("run_total_cache_creation_tokens")
-        if run_cache_creation is None:
-            run_cache_creation = usage.get("cache_creation_input_tokens", 0)
-        entry = {
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "model": model or "unknown",
-            "input_tokens": run_input,
-            "completion_tokens": run_completion,
-            "cache_read_tokens": run_cache_read,
-            "cache_creation_tokens": run_cache_creation,
-            "cache_miss_tokens": usage.get("cache_miss_tokens", 0),
-            # Last-turn prompt size = current context footprint.
-            "context_tokens": usage.get("prompt_tokens", 0),
-            "token_estimates": token_estimates or {},
-        }
-        # Optional run-level metadata (turn count; totals already folded above)
-        if usage.get("run_turns"):
-            entry["run_turns"] = usage["run_turns"]
-        if run_id:
-            entry["run_id"] = run_id
-        self.cache_requests.append(entry)
-
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary with cache metrics."""
+        """Convert to dictionary."""
         result = {
             "session_id": self.session_id,
             "title": self.title,
@@ -552,17 +506,6 @@ class Session:
         }
         if self.compressed_summary:
             result["compressed_summary"] = self.compressed_summary
-        if self.cache_requests:
-            result["cache_requests"] = self.cache_requests
-            # Expose context_usage: last turn's prompt size (context footprint).
-            # Legacy entries lack context_tokens → fall back to input_tokens
-            # (which was the last-turn prompt before the field split).
-            last_req = self.cache_requests[-1]
-            result["context_usage"] = (
-                last_req.get("context_tokens") or last_req.get("input_tokens", 0)
-            )
-            if last_req.get("token_estimates"):
-                result["token_estimates"] = last_req["token_estimates"]
         if self.compression_count:
             result["compression_count"] = self.compression_count
         if self.security_overrides:
@@ -614,39 +557,17 @@ class Session:
         # restores from here — WS session.get merges this summary).
         if self.security_overrides:
             result["security_overrides"] = self.security_overrides
-        # Usage aggregates for the WebUI toolbar (WS session.get returns this
-        # summary, so token/context stats must live here — the full
-        # cache_requests array stays in to_dict only, to keep list payloads
-        # small).
-        if self.cache_requests:
-            last = self.cache_requests[-1]
-            result["context_usage"] = (
-                last.get("context_tokens") or last.get("input_tokens", 0)
-            )
-            if last.get("token_estimates"):
-                result["token_estimates"] = last["token_estimates"]
-            result["usage_totals"] = {
-                "input": sum(r.get("input_tokens", 0) for r in self.cache_requests),
-                "output": sum(
-                    r.get("completion_tokens", 0) for r in self.cache_requests
-                ),
-                "cache_read": sum(
-                    r.get("cache_read_tokens", 0) for r in self.cache_requests
-                ),
-                "cache_creation": sum(
-                    r.get("cache_creation_tokens", 0)
-                    for r in self.cache_requests
-                ),
-                "model": last.get("model", "") or "",
-                # LLM API call count: each cache_request records one run and its
-                # run_turns holds the calls made inside that run; records without
-                # the field predate it and fall back to one call per run.
-                "api_calls": sum(
-                    int(r.get("run_turns") or 1) for r in self.cache_requests
-                ),
-            }
         if self.compression_count:
             result["compression_count"] = self.compression_count
+        # Truncated preview only: the full summary rides to_dict / the
+        # compress response; a session LIST carrying N full summaries would
+        # bloat every list refresh (summaries are kilobytes each).
+        if self.compressed_summary:
+            result["compressed_summary_preview"] = (
+                self.compressed_summary[:200] + "..."
+                if len(self.compressed_summary) > 200
+                else self.compressed_summary
+            )
         return result
     
     @property
@@ -741,7 +662,6 @@ class Session:
 
         # Load cache metrics (backward-compatible: missing = empty)
         session.compressed_summary = data.get("compressed_summary")
-        session.cache_requests = data.get("cache_requests", [])
         session.compression_count = data.get("compression_count", 0)
         session.thinking_mode = data.get("thinking_mode", "none")
         session.model = data.get("model", "")
@@ -794,8 +714,8 @@ class Session:
 
     ``session_id`` and ``created_at`` are immutable and appear only in the file
     header. ``metadata`` and ``security_overrides`` are dicts and also go
-    through incremental updates. ``cache_requests`` is not here: it is
-    append-only, one ``usage`` entry per record.
+    through incremental updates. Usage is not here: it lives in the global
+    usage ledger (one JSONL row per LLM turn), not in the session journal.
     """
 
     _JOURNAL_VOLATILE = frozenset({"message_count"})
@@ -853,7 +773,6 @@ class Session:
     def _mark_journal_written(self) -> None:
         """Record that everything currently in memory is on disk."""
         self._journal_scalars_written = self.journal_scalars()
-        self._journal_usage_written = len(self.cache_requests)
         self._journal_tools_written = len(self.tool_changes)
         self._journal_compactions_written = len(self.journal_compactions)
 
@@ -879,10 +798,6 @@ class Session:
             msg.parent_entry_id = parent
             msg._journal_fp = self._message_fingerprint(msg)
             parent = eid
-
-        for req in self.cache_requests:
-            entries.append(make_entry(ENTRY_USAGE, parent, usage=req))
-            parent = entries[-1]["id"]
 
         for comp in self.journal_compactions:
             entries.append(make_entry(
@@ -946,13 +861,7 @@ class Session:
             msg._journal_fp = self._message_fingerprint(msg)
             parent = eid
 
-        # 3. New usage records.
-        for req in self.cache_requests[self._journal_usage_written:]:
-            entries.append(make_entry(ENTRY_USAGE, parent, usage=req))
-            parent = entries[-1]["id"]
-        self._journal_usage_written = len(self.cache_requests)
-
-        # 4. New compaction records.
+        # 3. New compaction records.
         for comp in self.journal_compactions[self._journal_compactions_written:]:
             entries.append(make_entry(
                 ENTRY_COMPACTION, parent,
@@ -1070,7 +979,6 @@ class Session:
         session.model = scalars.get("model", "") or ""
         session.workspace_path = scalars.get("workspace_path", "") or ""
         session.status = scalars.get("status", "active") or "active"
-        session.cache_requests = list(folded.cache_requests)
         session.tool_changes = _strip_entry_ids(folded.tool_changes)
         session.journal_compactions = _strip_entry_ids(folded.compactions)
         session.active_leaf = folded.leaf_id
@@ -1328,46 +1236,6 @@ class SessionManager:
             pass
 
         return True
-
-    async def legacy_usage_entries(self) -> List[Dict[str, Any]]:
-        """Disk-level snapshot of pre-ledger usage for ledger migration."""
-        out: List[Dict[str, Any]] = []
-        try:
-            ids = await self._storage.list_sessions()
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Legacy usage scan failed: %s", e)
-            return out
-        for sid in ids:
-            try:
-                session = self._sessions.get(sid)
-                if not session:
-                    session = await self._storage.load_session(sid)
-                if not session:
-                    continue
-                for idx, req in enumerate(
-                    getattr(session, "cache_requests", None) or []
-                ):
-                    if req.get("run_id"):
-                        continue
-                    out.append({
-                        "index": idx,
-                        "session_id": sid,
-                        "session_title": getattr(session, "title", "") or "",
-                        "agent_name": (
-                            getattr(session, "metadata", None) or {}
-                        ).get("agent_name", "default"),
-                        "ts": req.get("ts", ""),
-                        "model": req.get("model", "unknown"),
-                        "input_tokens": req.get("input_tokens", 0),
-                        "completion_tokens": req.get("completion_tokens", 0),
-                        "cache_read_tokens": req.get("cache_read_tokens", 0),
-                        "cache_creation_tokens": req.get(
-                            "cache_creation_tokens", 0
-                        ),
-                    })
-            except Exception as e:  # noqa: BLE001
-                logger.warning("Legacy usage read failed for %s: %s", sid, e)
-        return out
 
     async def list_sessions(
         self,

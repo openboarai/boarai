@@ -254,15 +254,14 @@ class CompressionGate:
             return False
 
         usage = 0
-        if session.cache_requests:
-            last_req = session.cache_requests[-1]
-            # Context footprint = last turn's prompt size (context_tokens);
-            # legacy entries only have input_tokens (same meaning back then).
-            usage = (
-                last_req.get("context_tokens")
-                or last_req.get("input_tokens", 0)
-                or last_req.get("prompt_tokens", 0)
+        try:
+            from boarai.core.api.monitoring import compute_session_usage
+
+            usage = (await compute_session_usage(session_id)).get(
+                "context_usage", 0
             )
+        except Exception as e:  # noqa: BLE001 — ledger unavailable: skip gate
+            logger.debug("Threshold check: ledger usage read failed: %s", e)
 
         if usage <= 0:
             logger.debug(

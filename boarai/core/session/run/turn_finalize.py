@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import time
+from datetime import datetime, timezone
 
 from typing import Any, Optional
 from boarai.core.event import EventType
@@ -470,6 +471,53 @@ class TurnFinalizeMixin:
             run, session, model, st.full_content, st.turn0_token_estimates,
             status="cancelled",
         )
+        # Cancel mid-FIRST-turn: the per-turn ledger write never ran
+        # (CancelledError is a BaseException and unwinds straight through
+        # _stream_turn, before _count_turn_usage), so usage the wire already
+        # reported (stashed on run._actual_usage by the usage chunk) would be
+        # lost. Book one cancelled row from it — the terminal-status dedup
+        # keeps a double finalize from doubling it. Note _usage_agg is NOT a
+        # usable source here: it is only built at stream end (_count_turn_usage),
+        # exactly the point cancel bypassed.
+        if not getattr(run, "_turn_usages", None):
+            usage = getattr(run, "_actual_usage", None) or {}
+            prompt = int(usage.get("prompt_tokens", 0) or 0)
+            if prompt > 0:
+                try:
+                    from boarai.core.session.usage_ledger import get_usage_ledger
+
+                    cache_read = int(
+                        usage.get("cached_tokens", 0)
+                        or usage.get("cache_hit_tokens", 0)
+                        or usage.get("cache_read_input_tokens", 0)
+                        or 0
+                    )
+                    await get_usage_ledger().record({
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                        "run_id": f"{run.run_id}#t0",
+                        "session_id": run.session_id,
+                        "session_title": getattr(session, "title", "") or "",
+                        "agent_name": (
+                            getattr(session, "agent_name", "") or "default"
+                        ),
+                        "model": model or "unknown",
+                        "input_tokens": prompt,
+                        "completion_tokens": int(
+                            usage.get("completion_tokens", 0) or 0
+                        ),
+                        "cache_read_tokens": cache_read,
+                        "cache_creation_tokens": int(
+                            usage.get("cache_creation_input_tokens", 0) or 0
+                        ),
+                        "context_tokens": prompt,
+                        "turns": 1,
+                        "status": "cancelled",
+                    })
+                except Exception as e:  # noqa: BLE001 — stats must not break cancel
+                    logger.debug(
+                        "Run %s: cancelled-usage ledger row skipped: %s",
+                        run.run_id, e,
+                    )
         # Release any pending approval so a waiter never dangles after cancel.
         try:
             self._confirm.cleanup_run(run.run_id)

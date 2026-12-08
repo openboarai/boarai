@@ -614,6 +614,14 @@ const BoarAiStore = {
           model: session.model || null,
           thinking_mode: session.thinking_mode || 'none',
           workspace_path: session.workspace_path || '',
+          // Sidebar popover sources: compression counter + summary preview
+          // (list payload carries a 200-char preview only). Session row
+          // timestamps feed the info panel.
+          compressed_summary: session.compressed_summary_preview
+            || session.compressed_summary || null,
+          compression_count: session.compression_count || 0,
+          created_at: session.created_at || '',
+          updated_at: session.updated_at || '',
         };
       };
 

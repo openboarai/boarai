@@ -138,7 +138,6 @@ class SessionStorage:
         names = (
             "_journal_needs_rewrite",
             "_journal_scalars_written",
-            "_journal_usage_written",
             "_journal_tools_written",
             "_journal_compactions_written",
             "journal_root",

@@ -495,7 +495,7 @@ class TurnPreflightMixin:
                 # Explicit semantic label: these estimates are a TURN-0
                 # snapshot of the static prefix — they do NOT track
                 # history growth during the run. The authoritative
-                # context size is cache_requests[].input_tokens.
+                # context size is the ledger's latest context_tokens row.
                 te["snapshot"] = "turn0"
             logger.info(
                 "Run %s: assembly channel=%s Z1=%s Z2=%s Z3=%s Tools=%s "

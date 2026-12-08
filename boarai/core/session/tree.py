@@ -350,7 +350,6 @@ async def fork_session(
     forked.next_seq = len(forked.messages) + 1
     # Usage and compaction records belong to the source session's run history;
     # they are not carried into the fork.
-    forked.cache_requests = []
     forked.journal_compactions = []
     forked.tool_changes = []
     forked.active_leaf = None

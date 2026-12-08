@@ -125,7 +125,20 @@ class ContextPrep:
             try:
                 from boarai.core.llm import get_llm_manager
 
-                model = get_llm_manager().default_model or ""
+                mgr = get_llm_manager()
+                # 「自动」模式（run/session 均未指定模型）：全局 default_model
+                # 之外还要回退到默认 provider 自身的 default_model —— wire 层
+                # （provider._build_request_body）在 request.model 为空时用的
+                # 正是它。不解析到这里，账本/事件里模型就会记成 "unknown"，
+                # 而真实请求却发了 provider 默认模型。
+                model = (
+                    mgr.default_model
+                    or (mgr.get_provider(mgr.default_provider).default_model
+                        if mgr.default_provider
+                        and mgr.get_provider(mgr.default_provider) is not None
+                        else None)
+                    or ""
+                )
             except Exception:  # noqa: BLE001 — no LLM configured yet
                 model = ""
         if model and model != run.model:

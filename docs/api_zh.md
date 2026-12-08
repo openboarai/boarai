@@ -21,7 +21,7 @@
 | `files.py` | 会话附件上传/下载 |
 | `fs.py` | WebUI 文件管理器的目录浏览/读/写 |
 | `logs.py` | 日志只读检视 |
-| `monitoring.py` | token 与缓存统计 |
+| `monitoring.py` | token 与缓存统计（全局账本聚合 + 按会话用量） |
 | `trash.py` | 回收站列表/恢复/清空 |
 | `update.py` | 在线更新 check/apply/status/release notes |
 
@@ -56,6 +56,12 @@ WebUI 的周期探针优先走 WS、WS 断开时回退 HTTP，从而不再占用
 | `extensions.stats` | `GET /api/extensions/stats` | `{success, data}` |
 
 聚合与 HTTP handler 共享（单一真源）：`system.status` 复用 `UnifiedServer._collect_system_status`，其余复用 GET handler 相同的 compute/manager 调用。聚合失败回 `{id, status:"error", payload:{code,message}}`。
+
+HTTP-only 拉取视图（无服务端主动状态可广播；理由见代码注释）：
+
+| 端点 | Payload |
+|------|---------|
+| `GET /api/monitoring/session/{id}/usage` | `{success, data}` — 全局账本按会话聚合的用量：`{input, output, cache_read, cache_creation, api_calls, context_usage, hit_rate, estimated_rows, model}`。`hit_rate` 分母剔除估算行；`context_usage` 为最新一行的 prompt 规模。这些计数的实时半边走会话订阅的 `run.usage` WS 帧。 |
 
 服务端推送（无 `id`，广播范围 = 全局、所有 WS 客户端）：
 

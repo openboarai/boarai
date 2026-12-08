@@ -274,10 +274,17 @@ class UnifiedServer:
         from boarai.core.api.monitoring import (
             handle_monitoring_stats,
             handle_monitoring_clear,
+            handle_session_usage,
         )
         self._app.router.add_get("/api/monitoring/stats", handle_monitoring_stats)
         self._app.router.add_post(
             "/api/monitoring/stats/clear", handle_monitoring_clear
+        )
+        # Per-session usage totals (sidebar cache stats). HTTP-only: a pure
+        # pull view with no server-side state to broadcast — the live half
+        # already rides the session-subscribed run.usage WS frames.
+        self._app.router.add_get(
+            "/api/monitoring/session/{session_id}/usage", handle_session_usage
         )
 
         # Security API routes

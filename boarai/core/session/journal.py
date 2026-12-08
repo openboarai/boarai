@@ -62,7 +62,8 @@ ENTRY_SESSION_INFO = "session_info"
 """Incremental scalar update (title / pinned / model / status ...)."""
 
 ENTRY_USAGE = "usage"
-"""Token and cache usage of one run, folded into ``cache_requests``."""
+"""Legacy usage entry (v4 journals); recognized on fold but no longer written —
+token usage lives in the global usage ledger."""
 
 ENTRY_COMPACTION = "compaction"
 """Context compaction event.
@@ -162,7 +163,9 @@ class FoldResult:
     root_id: Optional[str] = None
     """Id of the header entry; new branches after a cleared session start here."""
 
-    cache_requests: List[Dict[str, Any]] = field(default_factory=list)
+    legacy_cache_requests: List[Dict[str, Any]] = field(default_factory=list)
+    """Old ``usage`` entries found on fold; kept read-only for backward
+    compatibility, never written by new code (usage lives in the ledger)."""
     compactions: List[Dict[str, Any]] = field(default_factory=list)
     tool_changes: List[Dict[str, Any]] = field(default_factory=list)
     skipped_lines: int = 0
@@ -219,7 +222,7 @@ def fold_entries(entries: List[Dict[str, Any]]) -> FoldResult:
         elif etype == ENTRY_USAGE:
             usage = entry.get("usage")
             if isinstance(usage, dict):
-                out.cache_requests.append(usage)
+                out.legacy_cache_requests.append(usage)
 
         elif etype == ENTRY_COMPACTION:
             out.compactions.append({
