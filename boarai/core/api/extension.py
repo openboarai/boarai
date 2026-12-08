@@ -163,15 +163,19 @@ class ExtensionAPIHandler:
 
         panel = dict(ui.get("panel") or {})
         panel["kind"] = "custom"
-        url = self._safe_custom_url(ext.name, panel.get("custom_url"))
+        raw_url = panel.get("custom_url")
+        url = self._safe_custom_url(ext.name, raw_url)
         if url:
             panel["custom_url"] = url
         else:
-            logger.warning(
-                "Extension %s: custom settings URL %r rejected (must be "
-                "/static/%s/... or /api/ext/%s/...)", ext.name,
-                panel.get("custom_url"), ext.name, ext.name,
-            )
+            # No URL declared is the normal case (most extensions have no
+            # custom panel); only warn on a declared-but-invalid value.
+            if raw_url:
+                logger.warning(
+                    "Extension %s: custom settings URL %r rejected (must be "
+                    "/static/%s/... or /api/ext/%s/...)", ext.name,
+                    raw_url, ext.name, ext.name,
+                )
             panel["custom_url"] = ""
 
         return {
