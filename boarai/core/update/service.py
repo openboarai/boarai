@@ -67,24 +67,47 @@ _LAZY_CHECK_TTL_HOURS = 2.0
 class UpdateError(Exception):
     """A refused update request; ``http_status`` maps straight to the API."""
 
-    def __init__(self, code: str, message: str, http_status: int = 400):
+    def __init__(self, code: str, message: str, http_status: int = 400,
+                 details: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = http_status
+        self.details = details or {}
 
 
-def _live_run_count() -> int:
-    """Runs currently QUEUED/RUNNING (best effort; 0 on any introspection failure)."""
+def _active_run_ids() -> list[str]:
+    """IDs of QUEUED/RUNNING runs (best effort; empty on introspection failure)."""
     try:
         from boarai.core.session import get_run_manager
         from boarai.core.session.run_models import RunStatus
 
-        registry = get_run_manager()._registry
         live = (RunStatus.QUEUED, RunStatus.RUNNING)
-        return sum(1 for run in registry._runs.values() if run.status in live)
+        return [run.run_id for run in get_run_manager().all_runs() if run.status in live]
     except Exception:  # noqa: BLE001
-        return 0
+        return []
+
+
+async def _cancel_active_runs() -> None:
+    """Stop all active runs after explicit user confirmation."""
+    from boarai.core.session import get_run_manager
+
+    manager = get_run_manager()
+    run_ids = _active_run_ids()
+    if not run_ids:
+        return
+    results = await asyncio.gather(
+        *(manager.cancel_run(run_id) for run_id in run_ids),
+        return_exceptions=True,
+    )
+    failed = sum(1 for result in results if isinstance(result, Exception) or not result)
+    if failed:
+        raise UpdateError(
+            "runs_cancel_failed",
+            f"{failed} active run(s) could not be stopped; the update was not started",
+            409,
+            details={"failed_runs": failed},
+        )
 
 
 def worker_in_progress() -> bool:
@@ -179,8 +202,11 @@ async def get_release_notes(version: Optional[str] = None) -> Dict[str, Any]:
     return result
 
 
-async def trigger_apply(target: Optional[str] = None) -> Dict[str, Any]:
-    """Spawn the detached worker. Returns the attempt descriptor; raises UpdateError."""
+async def trigger_apply(
+    target: Optional[str] = None,
+    cancel_active_runs: bool = False,
+) -> Dict[str, Any]:
+    """Spawn the detached worker after the caller confirms any run interruption."""
     cfg = get_update_config()
     if not getattr(cfg, "enabled", True):
         raise UpdateError("updates_disabled", "Updates are disabled in config (update.enabled)", 403)
@@ -211,12 +237,16 @@ async def trigger_apply(target: Optional[str] = None) -> Dict[str, Any]:
     if not is_newer(target, current):
         raise UpdateError("not_newer", f"Target {target} is not newer than current {current}", 400)
 
-    live = _live_run_count()
+    active_run_ids = _active_run_ids()
+    if active_run_ids and cancel_active_runs:
+        await _cancel_active_runs()
+    live = len(_active_run_ids())
     if live:
         raise UpdateError(
             "runs_active",
-            f"{live} run(s) are active — stop them before updating (the package is replaced under the server)",
+            f"{live} run(s) are active — confirm stopping them before updating",
             409,
+            details={"active_runs": live},
         )
 
     attempt_id = uuid.uuid4().hex[:12]

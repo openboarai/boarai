@@ -5,7 +5,9 @@ Endpoints (all auth-gated like the rest of /api):
                               worker state
     POST /api/update/check  — force a registry check now {"force": bool?}
     POST /api/update/apply  — spawn the detached update worker
-                              {"target": "1.2.3"?}
+                              {"target": "1.2.3"?, "cancel_active_runs": bool?}
+                              Active runs require a 409 + explicit confirmed retry;
+                              cancellation uses the existing run cancellation path.
     GET  /api/update/notes  — release notes of a version (?version=1.2.3,
                               default: the latest known one)
 
@@ -53,17 +55,25 @@ async def handle_check(request: web.Request) -> web.Response:
 
 async def handle_apply(request: web.Request) -> web.Response:
     target = None
+    cancel_active_runs = False
     try:
         body = await request.json()
         if isinstance(body, dict):
             target = body.get("target") or None
+            cancel_active_runs = body.get("cancel_active_runs") is True
     except Exception:  # noqa: BLE001 - empty body → latest
         pass
     try:
-        attempt = await update_service.trigger_apply(target=target)
+        attempt = await update_service.trigger_apply(
+            target=target,
+            cancel_active_runs=cancel_active_runs,
+        )
         return web.json_response(attempt)
     except UpdateError as e:
-        return web.json_response({"error": e.message, "code": e.code}, status=e.http_status)
+        return web.json_response(
+            {"error": e.message, "code": e.code, **e.details},
+            status=e.http_status,
+        )
     except Exception as e:  # noqa: BLE001
         logger.warning("update apply failed: %s", e)
         return web.json_response({"error": str(e)}, status=500)

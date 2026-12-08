@@ -32,7 +32,7 @@ The publish flow snapshots each PyPI version's description as README + a `# Rele
 - Container environments: the pip channel updates IN PLACE (see below); git/source containers → 400 (rebuild the image instead).
 - Per-channel precheck: git checks binary/remote/dirty-tree, source checks tree completeness — failures return 400 with a refusal naming the fix.
 - A live worker (lock held) → 409: follow it instead of starting another.
-- Active runs → 409: never replace the package under a working agent.
+- Active runs → `409 runs_active` with an `active_runs` count: never replace the package under a working agent. The WebUI shows a confirmation dialog; only explicit confirmation retries with `cancel_active_runs: true`. The server then awaits the existing cancellation path for every active run, rechecks idleness, and only then starts the update.
 - A finished attempt never blocks a retry — the worker lock is the only serialization (the retry cooldown was removed).
 
 ## In-container pip updates (core/update/container.py)

@@ -1684,15 +1684,27 @@ const SettingsPage = {
       }
     },
 
-    async applyUpdate() {
+    async applyUpdate(cancelActiveRuns = false) {
       this.updateBusy = 'apply';
       try {
         const res = await fetch('/api/update/apply', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify({ cancel_active_runs: cancelActiveRuns }),
         });
         const result = await res.json();
+        if (res.status === 409 && result.code === 'runs_active' && !cancelActiveRuns) {
+          this.updateBusy = '';
+          const confirmed = await window.BoarAiStore.actions.confirm({
+            title: this.t('settings.updateRunsActiveTitle'),
+            message: this.t('settings.updateRunsActiveMessage', { count: result.active_runs || 1 }),
+            confirmText: this.t('settings.updateStopAndApply'),
+            cancelText: this.t('common.cancel'),
+            type: 'warning',
+          });
+          if (confirmed) await this.applyUpdate(true);
+          return;
+        }
         if (!res.ok) throw new Error(result.error || ('HTTP ' + res.status));
         await this.loadUpdateStatus();
         if (window.BoarAiStore) {
