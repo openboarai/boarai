@@ -20,7 +20,8 @@ run — which is why no separate review pass or repair run exists.
 
 Rollback contract: a hard failure after the write leaves nothing behind.
 ``create`` removes the directory it just made; ``update`` restores the
-previous ``SKILL.md`` and every resource file it touched.
+previous ``SKILL.md`` and every resource file it touched. Both actions share
+one implementation (``_write_sync``) so a check added once applies to both.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .loader import RESOURCE_DIRS, SKILL_FILENAME
 from .store import ARCHIVED_DIR_NAME, get_skill_store
 from .types import MAX_INDEX_DESCRIPTION_LENGTH, Skill
-from .validate import validate_skill_bundle
+from .validate import MIN_BODY, validate_skill_bundle
 from .writer import render_skill_md
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,13 @@ MAX_SKILL_BYTES = 64_000
 # Per resource file. Scripts and reference notes are larger than SKILL.md but
 # still bounded; hermes caps supporting files at 1 MiB.
 MAX_RESOURCE_BYTES = 256_000
+
+# Advisory short-body thresholds. A skill is EXPECTED to carry a thin body
+# once its detail lives in references/ (that is the documented shape), so the
+# "short" finding only fires when the skill ships no resource files at all.
+# MIN_BODY is the absolute floor: below it the body reads as an empty shell no
+# matter where the detail lives.
+SHORT_BODY_CHARS = 400
 
 # Resource roots a skill may carry (same tuple as loader.RESOURCE_DIRS).
 _RESOURCE_ROOTS: Tuple[str, ...] = tuple(RESOURCE_DIRS)
@@ -223,14 +231,26 @@ def _split_validation(errors: List[str]) -> List[str]:
 
 
 def _similar_skills(store: Any, name: str, description: str) -> List[str]:
-    """Near-duplicate advisory via stdlib lexical overlap (no embeddings)."""
+    """Near-duplicate advisory via stdlib lexical overlap (no embeddings).
+
+    Create-only: on update the model is by definition editing an existing
+    skill, so "similar skills exist" carries no information. The probe string
+    stays as SequenceMatcher's cached ``b`` (per skill only ``set_seq1`` runs,
+    and the quadratic ``ratio`` only for ``quick_ratio`` survivors).
+    ``autojunk=False`` keeps the result identical to the old orientation:
+    autojunk applies to ``b`` only, so caching the probe there would silently
+    zero out matches once the probe grows past 200 chars with popular tokens.
+    """
     probe = f"{name} {description}".lower()
+    matcher = difflib.SequenceMatcher(None, "", probe, autojunk=False)
     scored: List[Tuple[float, str]] = []
     for skill in store.list_all():
         if skill.name == name:
             continue
-        target = f"{skill.name} {skill.description}".lower()
-        ratio = difflib.SequenceMatcher(None, probe, target).ratio()
+        matcher.set_seq1(f"{skill.name} {skill.description}".lower())
+        if matcher.quick_ratio() < _SIMILARITY_THRESHOLD:
+            continue
+        ratio = matcher.ratio()
         if ratio >= _SIMILARITY_THRESHOLD:
             scored.append((ratio, skill.name))
     scored.sort(reverse=True)
@@ -243,9 +263,14 @@ def _similar_skills(store: Any, name: str, description: str) -> List[str]:
     ]
 
 
-def _write_resources(plans: List[Dict[str, Any]]) -> Dict[Path, Optional[str]]:
-    """Write every resource; return the previous content for rollback."""
-    previous: Dict[Path, Optional[str]] = {}
+def _write_resources(
+    plans: List[Dict[str, Any]], previous: Dict[Path, Optional[str]]
+) -> None:
+    """Write every resource; record each pre-write state in *previous* first.
+
+    Recording before the write (not after the loop) means a mid-loop failure
+    still leaves rollback with every state it needs to undo what landed.
+    """
     for plan in plans:
         target: Path = plan["target"]
         old = None
@@ -257,7 +282,6 @@ def _write_resources(plans: List[Dict[str, Any]]) -> Dict[Path, Optional[str]]:
         previous[target] = old
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(plan["content"], encoding="utf-8")
-    return previous
 
 
 def _restore_resources(previous: Dict[Path, Optional[str]]) -> None:
@@ -277,9 +301,19 @@ def _advisories(
     description: str,
     body: str,
     *,
+    body_supplied: bool,
+    has_resources: bool,
     shadowed_system: bool = False,
+    similar: bool = True,
 ) -> List[str]:
-    """Taste-level findings. The write already succeeded; these are information."""
+    """Taste-level findings. The write already succeeded; these are information.
+
+    ``body_supplied``/``has_resources`` keep the short-body findings honest:
+    an update that omitted ``body`` did not make the skill shorter, and a thin
+    body backed by references/ or scripts/ is the documented shape — neither
+    warns, except below the MIN_BODY floor where the body is an empty shell
+    regardless of resources.
+    """
     warnings: List[str] = []
     if shadowed_system:
         warnings.append(
@@ -297,12 +331,20 @@ def _advisories(
             f"{MAX_INDEX_DESCRIPTION_LENGTH - 3} chars + '...', so put the trigger "
             f"first"
         )
-    if len(body.strip()) < 400:
+    n = len(body.strip())
+    if body_supplied and n < MIN_BODY:
         warnings.append(
-            "body is very short; a skill that only restates the task is not worth "
-            "an index slot"
+            f"body is only {n} chars (floor {MIN_BODY}) — that reads as an empty "
+            f"shell no matter where the detail lives; write the actual steps"
         )
-    warnings.extend(_similar_skills(store, name, description))
+    elif body_supplied and n < SHORT_BODY_CHARS and not has_resources:
+        warnings.append(
+            "body is short and the skill ships no resource files; a skill that "
+            "only restates the task is not worth an index slot — keep the core "
+            "steps in the body and move the detail into references/"
+        )
+    if similar:
+        warnings.extend(_similar_skills(store, name, description))
     return warnings
 
 
@@ -323,9 +365,20 @@ def _payload(store: Any, name: str, description: str, path: Path,
     }
 
 
-# --- synchronous implementations (run under asyncio.to_thread) ---------------
+# --- single write path (runs under asyncio.to_thread) -------------------------
 
-def _create_sync(name: str, description: str, body: str, files: Any) -> Dict[str, Any]:
+def _write_sync(
+    name: str,
+    description: str,
+    body: str,
+    files: Any,
+    *,
+    updating: bool,
+    run_id: str = "",
+    unattended: bool = False,
+) -> Dict[str, Any]:
+    """Create or update a skill. One flow, one rollback contract."""
+    action = "update" if updating else "create"
     store = get_skill_store()
     store.ensure_loaded()
 
@@ -335,64 +388,100 @@ def _create_sync(name: str, description: str, body: str, files: Any) -> Dict[str
             "invalid skill name: use lowercase letters, digits and single hyphens, "
             "1-64 chars, starting with a letter or digit"
         )
-    if name == ARCHIVED_DIR_NAME:
+    if not updating and name == ARCHIVED_DIR_NAME:
         errors.append(f"'{ARCHIVED_DIR_NAME}' is reserved for soft-deleted skills")
+    if errors:
+        return _refused(action, errors)
 
+    existing = store.get(name)
+    if updating:
+        if existing is None:
+            return _refused(action, [
+                f"skill '{name}' does not exist; use action='create' to add it"
+            ])
+        if not existing.is_writable:
+            return _refused(action, [
+                f"system skill '{name}' is read-only; copy it into the agent layer "
+                f"with action='create' under the same name to override it"
+            ])
+        if unattended and not has_read(run_id, name):
+            # Only the unattended authoring fork is gated: a foreground session
+            # has a user in the loop. hermes applies exactly this split.
+            return _refused(action, [
+                f"call skill_view('{name}') in this run first, then retry the update "
+                f"once using the content it returned"
+            ])
+
+    # Partial update: an omitted field keeps the current value, so patching one
+    # section never requires re-typing the whole skill (re-typing is where
+    # content silently drifts). Both fields empty AND no usable previous value
+    # is the only refusal here.
     clean_desc = sanitize_description(description)
+    clean_body = (body or "").strip()
+    if updating:
+        clean_desc = clean_desc or existing.description
+        clean_body = clean_body or existing.body
     if not clean_desc:
         errors.append("description is required (a skill without one is dropped at load)")
-    elif len(clean_desc) > MAX_INDEX_DESCRIPTION_LENGTH:
-        # Routing signal, not taste: the index truncates to 57 chars + '...', so a
-        # longer description means the skill can never be selected. hermes hard-
-        # rejects this on create and relaxes it on update so existing skills stay
-        # maintainable.
+    elif not updating and len(clean_desc) > MAX_INDEX_DESCRIPTION_LENGTH:
+        # Routing signal, not taste: the index truncates to 57 chars + '...',
+        # so a longer description means the skill can never be selected.
+        # hermes hard-rejects this on create and relaxes it on update so
+        # existing skills stay maintainable.
         errors.append(
             f"description is {len(clean_desc)} chars; a NEW skill must fit the "
             f"{MAX_INDEX_DESCRIPTION_LENGTH}-char index budget (one sentence, "
             f"trigger first) or it can never be routed to"
         )
-    if not (body or "").strip():
+    if not clean_body:
         errors.append("body is required (SKILL.md needs content after the frontmatter)")
 
-    # Captured before the write: once the agent copy exists, store.get(name)
-    # returns IT, so the system skill it shadows can no longer be observed.
-    shadowed = store.get(name)
-    shadowed_system = shadowed is not None and not shadowed.is_writable
-
-    skill_dir, path_errors = _resolve_dir(store, name)
+    # After the existence check: existing.path carries the real (possibly
+    # nested) directory; resolving before it would guess a flat path.
+    skill_dir, path_errors = _resolve_dir(store, name, existing=existing if updating else None)
     errors.extend(path_errors)
     if errors:
-        return _refused("create", errors)
+        return _refused(action, errors)
 
-    # Collision check reads the DISK, not the index: an agent copy of a system
-    # skill name is a supported override, so only a real agent-layer directory
-    # blocks a create. Refusing here (instead of overwriting) keeps rollback
-    # trivial and pushes the model to action='update', which loads the old
-    # content first.
-    if skill_dir.is_dir():
-        return _refused("create", [
+    if not updating and skill_dir.is_dir():
+        # Collision check reads the DISK, not the index: an agent copy of a
+        # system skill name is a supported override, so only a real agent-layer
+        # directory blocks a create. Refusing here (instead of overwriting)
+        # keeps rollback trivial and pushes the model to action='update',
+        # which loads the old content first.
+        return _refused(action, [
             f"skill '{name}' already exists at {skill_dir}; "
             f"use action='update' to change it"
         ])
 
-    rendered = render_skill_md(
-        Skill(name=name, description=clean_desc, body=(body or "").strip())
-    )
+    rendered = render_skill_md(Skill(name=name, description=clean_desc, body=clean_body))
     size = len(rendered.encode("utf-8"))
     if size > MAX_SKILL_BYTES:
-        return _refused("create", [
+        return _refused(action, [
             f"SKILL.md would be {size} bytes (limit {MAX_SKILL_BYTES}); move detail "
             f"into references/ and keep the body to the core steps"
         ])
 
     plans, file_errors = _check_files(files, skill_dir)
     if file_errors:
-        return _refused("create", file_errors)
+        return _refused(action, file_errors)
 
+    skill_md = skill_dir / SKILL_FILENAME
+    previous_md: Optional[str] = None
+    if updating:
+        try:
+            previous_md = skill_md.read_text(encoding="utf-8")
+        except OSError:
+            previous_md = None
+    written: Dict[Path, Optional[str]] = {}
     try:
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        _write_resources(plans)
-        store.create(name, clean_desc, (body or "").strip())
+        if not updating:
+            skill_dir.mkdir(parents=True, exist_ok=True)
+        _write_resources(plans, written)
+        if updating:
+            store.update(name, description=clean_desc, body=clean_body)
+        else:
+            store.create(name, clean_desc, clean_body)
         # Reload so the resources just written are listed: read_resource refuses
         # anything outside Skill.resources, which is frozen at load time.
         store.reload()
@@ -400,128 +489,50 @@ def _create_sync(name: str, description: str, body: str, files: Any) -> Dict[str
         if hard:
             raise _Rollback(hard)
     except _Rollback as roll:
-        shutil.rmtree(skill_dir, ignore_errors=True)
-        store.reload()
-        return _refused("create", roll.errors)
+        _rollback_write(store, updating=updating, skill_dir=skill_dir,
+                        skill_md=skill_md, previous_md=previous_md, written=written)
+        return _refused(action, roll.errors)
     except Exception as exc:  # noqa: BLE001 — never leave a half-written skill
-        # rmtree already removed every resource written in this call.
-        shutil.rmtree(skill_dir, ignore_errors=True)
-        store.reload()
-        logger.warning("Skill create failed for %s: %s", name, exc)
-        return _refused("create", [f"write failed: {exc}"])
+        _rollback_write(store, updating=updating, skill_dir=skill_dir,
+                        skill_md=skill_md, previous_md=previous_md, written=written)
+        logger.warning("Skill %s failed for %s: %s", action, name, exc)
+        return _refused(action, [f"write failed: {exc}"])
 
     warnings = _advisories(
-        store, name, clean_desc, body, shadowed_system=shadowed_system,
+        store,
+        name,
+        clean_desc,
+        clean_body,
+        body_supplied=not updating or bool((body or "").strip()),
+        # Create starts from an empty directory: only the plans shipped this
+        # call are the new skill's resources. On update the pre-existing
+        # resources survive (files[] can only add/overwrite), so they count.
+        has_resources=bool(plans) or (updating and bool(existing.resources)),
+        # existing captured before the write: afterwards store.get(name)
+        # returns the agent copy, so the shadowed system skill is gone from it.
+        shadowed_system=not updating and existing is not None and not existing.is_writable,
+        similar=not updating,
     )
-    logger.info("Skill created: %s (%d warnings)", name, len(warnings))
-    return _ok("create", name, **_payload(store, name, clean_desc,
-                                         skill_dir / SKILL_FILENAME, warnings))
+    logger.info("Skill %s: %s (%d warnings)", action, name, len(warnings))
+    return _ok(action, name, **_payload(store, name, clean_desc, skill_md, warnings))
 
 
-def _update_sync(
-    name: str, description: str, body: str, files: Any, run_id: str,
-    unattended: bool,
-) -> Dict[str, Any]:
-    store = get_skill_store()
-    store.ensure_loaded()
-
-    errors: List[str] = []
-    if not _NAME_RE.match(name or ""):
-        errors.append(
-            "invalid skill name: use lowercase letters, digits and single hyphens, "
-            "1-64 chars, starting with a letter or digit"
-        )
-    if errors:
-        return _refused("update", errors)
-
-    existing = store.get(name)
-    if existing is None:
-        return _refused("update", [
-            f"skill '{name}' does not exist; use action='create' to add it"
-        ])
-    if not existing.is_writable:
-        return _refused("update", [
-            f"system skill '{name}' is read-only; copy it into the agent layer "
-            f"with action='create' under the same name to override it"
-        ])
-    # After the existence check: existing.path carries the real (possibly
-    # nested) directory; resolving before it would guess a flat path.
-    skill_dir, path_errors = _resolve_dir(store, name, existing=existing)
-    errors.extend(path_errors)
-    if errors:
-        return _refused("update", errors)
-    if unattended and not has_read(run_id, name):
-        # Only the unattended authoring fork is gated: a foreground session has a
-        # user in the loop. hermes applies exactly this split.
-        return _refused("update", [
-            f"call skill_view('{name}') in this run first, then retry the update "
-            f"once using the content it returned"
-        ])
-
-    # Partial update: an omitted field keeps the current value, so patching one
-    # section never requires re-typing the whole skill (re-typing is where
-    # content silently drifts). Both fields empty AND no usable previous value
-    # is the only refusal here.
-    clean_desc = sanitize_description(description) or existing.description
-    clean_body = (body or "").strip() or existing.body
-    if not clean_desc:
-        errors.append("description is required (a skill without one is dropped at load)")
-    if not clean_body:
-        errors.append("body is required (SKILL.md needs content after the frontmatter)")
-    if errors:
-        return _refused("update", errors)
-
-    rendered = render_skill_md(
-        Skill(name=name, description=clean_desc, body=clean_body)
-    )
-    size = len(rendered.encode("utf-8"))
-    if size > MAX_SKILL_BYTES:
-        return _refused("update", [
-            f"SKILL.md would be {size} bytes (limit {MAX_SKILL_BYTES}); move detail "
-            f"into references/ and keep the body to the core steps"
-        ])
-
-    plans, file_errors = _check_files(files, skill_dir)
-    if file_errors:
-        return _refused("update", file_errors)
-
-    skill_md = skill_dir / SKILL_FILENAME
-    try:
-        previous_md = skill_md.read_text(encoding="utf-8")
-    except OSError:
-        previous_md = None
-    written: Dict[Path, Optional[str]] = {}
-    try:
-        written = _write_resources(plans)
-        store.update(name, description=clean_desc, body=clean_body)
-        store.reload()
-        hard = _split_validation(validate_skill_bundle(name, skill_dir))
-        if hard:
-            raise _Rollback(hard)
-    except _Rollback as roll:
-        _rollback_update(store, skill_md, previous_md, written)
-        return _refused("update", roll.errors)
-    except Exception as exc:  # noqa: BLE001
-        _rollback_update(store, skill_md, previous_md, written)
-        logger.warning("Skill update failed for %s: %s", name, exc)
-        return _refused("update", [f"write failed: {exc}"])
-
-    warnings = _advisories(store, name, clean_desc, clean_body)
-    logger.info("Skill updated: %s (%d warnings)", name, len(warnings))
-    return _ok("update", name, **_payload(store, name, clean_desc, skill_md, warnings))
-
-
-def _rollback_update(
-    store: Any, skill_md: Path, previous_md: Optional[str],
-    written: Dict[Path, Optional[str]],
+def _rollback_write(
+    store: Any, *,
+    updating: bool, skill_dir: Path, skill_md: Path,
+    previous_md: Optional[str], written: Dict[Path, Optional[str]],
 ) -> None:
-    """Restore SKILL.md and every resource this call touched, then re-index."""
-    _restore_resources(written)
-    if previous_md is not None:
-        try:
-            skill_md.write_text(previous_md, encoding="utf-8")
-        except OSError as exc:
-            logger.warning("SKILL.md rollback failed for %s: %s", skill_md, exc)
+    """Undo everything this call wrote (create: drop the dir; update: restore), then re-index."""
+    if updating:
+        _restore_resources(written)
+        if previous_md is not None:
+            try:
+                skill_md.write_text(previous_md, encoding="utf-8")
+            except OSError as exc:
+                logger.warning("SKILL.md rollback failed for %s: %s", skill_md, exc)
+    else:
+        # rmtree also removes every resource written in this call.
+        shutil.rmtree(skill_dir, ignore_errors=True)
     try:
         store.reload()
     except Exception as exc:  # noqa: BLE001
@@ -537,7 +548,9 @@ async def create(
     files: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Write a NEW agent skill (SKILL.md plus any resources, in one call)."""
-    return await asyncio.to_thread(_create_sync, name, description, body, files)
+    return await asyncio.to_thread(
+        _write_sync, name, description, body, files, updating=False
+    )
 
 
 async def update(
@@ -551,7 +564,8 @@ async def update(
 ) -> Dict[str, Any]:
     """Rewrite an existing agent skill; rolls back on a hard validation error."""
     return await asyncio.to_thread(
-        _update_sync, name, description, body, files, run_id, unattended
+        _write_sync, name, description, body, files,
+        updating=True, run_id=run_id, unattended=unattended,
     )
 
 
