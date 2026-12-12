@@ -149,9 +149,16 @@ class TurnPreflightMixin:
         await self._broadcaster.broadcast_to_ws(run.run_id, ws_payload)
 
     async def _build_wire_history(self, st: RunLoopState) -> List[Dict[str, Any]]:
-        """Convert session.messages into this request's wire history (attachment downsampling mutates the in-memory copy only, never the session)."""
+        """Convert the model-visible projection into this request's wire history.
+
+        Uses ``session.llm_projection()`` (summary + post-boundary turns) so a
+        long conversation stays readable in the UI while the model only sees the
+        compressed view. Attachment downsampling mutates the in-memory copy
+        only, never the session.
+        """
         from boarai.core.session import attachments as _attachments
         run = st.run; session = st.session
+        projection = session.llm_projection() if hasattr(session, "llm_projection") else session.messages
         session_raw = []
         # Replay governance (NATIVE route only): decide once per turn which
         # historical images keep their pixels (window + byte budget); the
@@ -166,7 +173,7 @@ class TurnPreflightMixin:
                 inline_images = _attachments.plan_inline_images(
                     [
                         (m.metadata or {}).get("attachments") or []
-                        for m in session.messages
+                        for m in projection
                         if m.role == "user" and (m.metadata or {}).get("attachments")
                     ],
                     _mgr.get_vision_replay_window(),
@@ -175,7 +182,7 @@ class TurnPreflightMixin:
             except Exception as gov_err:  # noqa: BLE001 - governance best-effort
                 logger.debug("Image replay governance skipped: %s", gov_err)
                 inline_images = None
-        for m in session.messages:
+        for m in projection:
             entry = {"role": m.role, "content": m.content}
             if m.tool_calls:
                 entry["tool_calls"] = m.tool_calls

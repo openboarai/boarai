@@ -189,7 +189,7 @@
 
 - run 事件族：`run.created/chunk/done/completed/error/cancelled/retry/diff/usage/vision_downgrade`（`event/types.py:59-78`）；`run.usage`、`run.vision_downgrade` 等瞬态事件**永不持久化**（登记注释明说，`types.py:71-78`）。
 - 流式文本 WS 合帧：40ms / 512 字符双界 + 定时器兜底排空，改动须保持"停流也能排空"不变量（`session/run/broadcaster.py:17-25,49-69`）。
-- 压缩结果写 `session.compressed_summary`，**禁止作为消息进入历史**；运行时 system 注入 append-only（涉及文件：`run/compression_gate.py`、`prompt/fragments.py`、`session/manager.py`）。
+- 压缩不删除、不改写历史。模型只会收到 `session.compressed_summary` 这一份摘要：请求由 `Session.llm_projection()` 组装（`compact_boundary_seq` 之前的注入、摘要、边界之后的消息）。`append_summary` 追加的摘要行只供界面展示，不会作为消息发送。每次压缩只把上一次边界到新边界之间的消息并入上一次摘要（累积式）；没有可折叠内容时直接跳过，不调用 LLM。运行时 system 注入 append-only（涉及文件：`run/compression_gate.py`、`prompt/compressor.py`、`session/manager.py`）。
 - 空回复兜底、审批超时兜底在 `run/turn_finalize.py:143-184`，兜底消息必须带 `metadata.fallback` 标记。
 
 ---
@@ -269,7 +269,7 @@
 | 3 | 新事件必须登记 EventType + WS 转发 + store.js 分发 | `event/types.py:1-7`、`serve.py:310-376`、`store.js:207-423` |
 | 4 | API 改动 REST/WS 双通道同步 | `api/session.py:1363+`、`tests/test_session_service_parity.py` |
 | 5 | 工具内部字段 `_` 前缀，大文本禁放普通键 | `session/run_tools.py:18-52` |
-| 6 | 压缩结果只写 `compressed_summary`，禁入消息历史 | `run/compression_gate.py` |
+| 6 | 压缩保留完整历史；模型只看到 `compressed_summary` 与 `compact_boundary_seq` 之后的消息（摘要行永不发送） | `session/manager.py`、`run/compression_gate.py` |
 | 7 | 路径只经 data_paths / root 锚，禁硬编码 `.boarai`、禁 cwd 推算 | `runtime/data_paths.py:13-14`、`runtime/root.py:3-4` |
 | 8 | 删除默认软删除进回收站，禁硬删用户数据 | `trash/trash_manager.py`、`memory/manager.py:136` |
 | 9 | core 第三方依赖白名单 + 禁 vendor LLM SDK | `pyproject.toml:14-23`、`llm/providers/base.py:31` |

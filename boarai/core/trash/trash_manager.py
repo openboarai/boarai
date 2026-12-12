@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +215,21 @@ class TrashManager:
         except Exception as e:
             logger.error(f"Failed to read trash payload {trash_id}: {e}")
             return None
+
+    async def restore_memory(self, trash_id: str) -> Tuple[bool, str]:
+        """Write a trashed memory payload back to its pod; return (ok, failure reason)."""
+        payload = await self.read_trash_payload(trash_id)
+        if not payload:
+            return False, "Trashed memory payload missing"
+        from boarai.core.memory import get_memory_manager
+
+        mm = get_memory_manager()
+        if not mm:
+            return False, "Memory manager unavailable"
+        if not await mm.restore_entry(payload):
+            return False, "Restore failed"
+        await self.purge(trash_id)  # the live copy is back; drop the trash copy
+        return True, ""
 
     async def trash_session(
         self,

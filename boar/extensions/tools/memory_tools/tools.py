@@ -316,8 +316,25 @@ async def memory_forget(ctx, **kwargs) -> Dict:
                 '{"pod": "agent"} or the explicit pod:// URI.'
             )
         }
+    trash_id = _trash_id_for(entry_id)
     return {
         "status": "forgotten",
         "entry_id": entry_id,
-        "note": "Soft-deleted into recycle bin; restore via trash_restore or WebUI data page.",
+        "trash_id": trash_id,
+        "note": "Soft-deleted into the recycle bin for 30 days; restore it with "
+                "trash_manager(action='restore', trash_id=<trash_id>).",
     }
+
+
+def _trash_id_for(entry_id: str) -> str:
+    """Newest trash record holding this memory entry, or ``""`` when none is."""
+    try:
+        from boarai.core.trash import get_trash_manager
+
+        tm = get_trash_manager()
+        for record in (tm.list_trash(item_type="memory", limit=20) if tm else []):
+            if (record.get("metadata") or {}).get("entry_id") == entry_id:
+                return record.get("trash_id", "")
+    except Exception:  # noqa: BLE001 — the id is a convenience, not the result
+        pass
+    return ""

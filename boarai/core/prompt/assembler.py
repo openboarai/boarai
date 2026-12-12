@@ -418,10 +418,23 @@ class PromptAssembler:
             if root_str != cwd:
                 root_part = f"ProjectRoot: {root_str} | "
 
+        # TempDir is the one scratch location both file tools and shell tools
+        # treat as writable; without it the model guesses a path and is refused.
+        temp_part = ""
+        try:
+            from boarai.core.security.path_utils import get_temp_dir
+
+            temp_dir = get_temp_dir()
+            if temp_dir is not None:
+                temp_part = f"TempDir: {temp_dir} | "
+        except Exception:  # noqa: BLE001 — context line must still be built
+            temp_part = ""
+
         sid = session_id or "new"
         content = (
             f"[BoarAi_System] Session: {sid} | "
             f"Workspace: {cwd} | "
+            f"{temp_part}"
             f"{root_part}"
             f"Date: {today} | "
             f"Platform: {os_name} | "

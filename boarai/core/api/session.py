@@ -683,6 +683,7 @@ class SessionAPIHandler:
             first_user = next((m for m in session.messages if m.role == "user"), None)
             is_first = first_user is not None and first_user.message_id == message_id
 
+            had_summary = bool(session.compressed_summary)
             kept = session.truncate_messages(message_id)
             if kept is None:
                 return self._error_response(404, "MESSAGE_NOT_FOUND", f"Message {message_id} not found")
@@ -701,6 +702,7 @@ class SessionAPIHandler:
 
             await self._session_manager.save_session(session_id)
 
+            await self._recompress_if_summary_dropped(session_id, had_summary)
             resp = self._success_response({
                 "session_id": session_id,
                 "message_id": message_id,
@@ -763,19 +765,23 @@ class SessionAPIHandler:
                 return self._error_response(400, "TOO_FEW_MESSAGES",
                                             "Need at least 4 messages to compress")
 
-            pre_count = session.compression_count
-            pre_msgs = len(session.messages)
-
             from boarai.core.session.run_manager import get_run_manager
             rm = get_run_manager()
-            await rm._compression.on_idle_compress(session_id)
+
+            # Manual compress bypasses the usage threshold (explicit user
+            # intent) but still honours the active-run guard, so spawn the
+            # compression task through the same gate and await its completion.
+            # on_idle_compress returns without spawning when a run is active
+            # or the timer already owns a compression for this session.
+            pre_count = session.compression_count
+            await rm._compression.on_idle_compress(session_id, force=True)
 
             session = await self._session_manager.get_session(session_id)
             compressed = session.compression_count > pre_count if session else False
 
             return self._success_response({
                 "session_id": session_id,
-                "message_count": session.message_count if session else pre_msgs,
+                "message_count": session.message_count if session else 0,
                 "compression_count": session.compression_count if session else pre_count,
                 "compressed_summary_preview": (session.compressed_summary[:200] + "...")
                     if session and session.compressed_summary else None,
@@ -1314,6 +1320,7 @@ class SessionAPIHandler:
                 first_user = next((m for m in session.messages if m.role == "user"), None)
                 is_first = first_user is not None and first_user.message_id == message_id
 
+                had_summary = bool(session.compressed_summary)
                 kept = session.truncate_messages(message_id)
                 if kept is None:
                     await ws.send_json({
@@ -1336,6 +1343,7 @@ class SessionAPIHandler:
 
                 await self._session_manager.save_session(session_id)
 
+                await self._recompress_if_summary_dropped(session_id, had_summary)
                 # Session subscribers drop the truncated tail
                 await self._broadcast_to_session(session_id, "session.messages_truncated", {
                     "session_id": session_id,
@@ -1771,6 +1779,24 @@ class SessionAPIHandler:
                 await self._safe_broadcast(_type, data)
 
             await self._event_bus.subscribe(evt, _deps_bridge)
+
+    async def _recompress_if_summary_dropped(self, session_id: str,
+                                              had_summary: bool) -> None:
+        """Fold again after an edit that landed before the compaction boundary.
+
+        Such an edit invalidates the summary (it described turns that were
+        cut), which puts the whole remaining history back on the wire. Re-run
+        the compression synchronously so the very next run does not overflow;
+        it skips without an LLM call when there is nothing to fold.
+        """
+        if not had_summary:
+            return
+        try:
+            from boarai.core.session.run_manager import get_run_manager
+
+            await get_run_manager()._compression.on_idle_compress(session_id, force=True)
+        except Exception as e:  # noqa: BLE001 — the edit itself already succeeded
+            logger.warning("Post-edit compression for %s skipped: %s", session_id, e)
 
     async def _broadcast_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         """Broadcast event to all connected WebSocket clients."""

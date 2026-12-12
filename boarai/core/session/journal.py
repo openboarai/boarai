@@ -66,14 +66,11 @@ ENTRY_USAGE = "usage"
 token usage lives in the global usage ledger."""
 
 ENTRY_COMPACTION = "compaction"
-"""Context compaction event.
+"""Context compaction event — an audit record of when history was summarized.
 
-``firstKeptEntryId`` marks the point before which messages leave the model
-context (the contiguous-prefix case); ``omitEntryIds`` lists individually
-dropped entries (``trim_history`` keeps the system prefix plus the last N turns
-and drops a **non-contiguous** middle, which no single boundary can express).
-Both only record that these messages are no longer active; the original lines
-stay in the file.
+The durable journal keeps every message; only the model-visible projection
+(``Session.llm_projection``) shrinks. ``firstKeptEntryId`` / ``omitEntryIds``
+are kept for traceability but no longer cut the active path on fold.
 """
 
 ENTRY_MESSAGE_PATCH = "message_patch"
@@ -285,23 +282,11 @@ def fold_entries(entries: List[Dict[str, Any]]) -> FoldResult:
             path.append(cursor)
         cursor = out.parents.get(cursor)
     path.reverse()
-    path = _apply_compaction_cuts(path, out.compactions)
+    # Compaction cuts are no longer applied: the durable history keeps every
+    # message and only the model-visible projection (Session.llm_projection)
+    # shrinks. Entries still record WHEN compression happened for audit.
     out.messages = [(eid, msg_by_id[eid]) for eid in path]
     return out
-
-
-def _apply_compaction_cuts(
-    path: List[str], compactions: List[Dict[str, Any]],
-) -> List[str]:
-    """Apply compaction markers to the active path in file order."""
-    for comp in compactions:
-        omit = set(comp.get("omitEntryIds") or [])
-        if omit:
-            path = [eid for eid in path if eid not in omit]
-        first_kept = comp.get("firstKeptEntryId")
-        if first_kept and first_kept in path:
-            path = path[path.index(first_kept):]
-    return path
 
 
 class SessionJournal:

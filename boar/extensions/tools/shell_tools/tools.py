@@ -433,7 +433,9 @@ async def shell_execute(ctx, command: str, timeout: int = 30, workdir: str = "."
             command=original_command,
             executed_command=original_command,
             exit_code=None,
-            error=f"Security: shell redirect target outside sandbox roots: {bad_redirect}",
+            error=f"Security: shell redirect target outside sandbox roots: {bad_redirect} "
+                  f"(shell may only write inside the workspace and {roots.temp_dir or 'the temp dir'}; "
+                  "use file_write for an external write, which asks the user for approval)",
             success=False,
         )
 

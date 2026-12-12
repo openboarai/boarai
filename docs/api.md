@@ -69,6 +69,12 @@ Server-pushed (no `id`, broadcast scope = global, all WS clients):
 |----------|---------|---------|
 | `system.status.snapshot` | the same body as `system.status` | every 30s while at least one WS client is connected; one server-side collection serves ALL clients (replaces per-tab status polling). The statusbar consumes this for env/memory/uptime/ws-clients and self-heals with a `system.status` pull when no snapshot arrives within 75s. |
 | `extension.load_failed` | `{name, path, code, error, hint, source, attempts}` | one per recorded load failure (server backs off retries, so at most one per backoff window). HTTP half: `GET /api/extensions` `failed`. |
+
+Session-scoped (server-pushed, no `id`, delivered only to clients subscribed to the session via `session.subscribe`):
+
+| WS event | Payload | Cadence |
+|----------|---------|---------|
+| `prompt.compressed` | `{session_id, estimated_context_tokens}` | once whenever a compression commits (idle timer or `POST /api/sessions/{id}/compress`). The page reloads its messages and its context bar: the ledger row written at commit carries `context_usage` = an estimate of the next request's size (calibrated against the compression call's provider-reported usage), which the next real request replaces with a measurement. Mirror of `EventType.PROMPT_COMPRESSED` on the event bus. |
 | `extension.deps_installing` | `{name, packages, started_at, attempts, last_error}` | when a background pip install starts (or a backoff window expires and a retry begins). HTTP half: `GET /api/extensions` `deps_installing`. |
 | `extension.deps_progress` | `{name, packages, lines, last_line}` | throttled (≥1s apart per extension) while pip output arrives; excluded from the events.log audit trail. |
 | `extension.deps_installed` | `{name, packages}` | once the install succeeds; the extension hot-loads on the next watcher tick. |

@@ -69,6 +69,12 @@ HTTP-only 拉取视图（无服务端主动状态可广播；理由见代码注�
 |---------|---------|------|
 | `system.status.snapshot` | 与 `system.status` 相同的 body | 有 WS 客户端连接时每 30s 一次；服务端单点采集服务所有客户端（取代逐标签页轮询）。状态栏消费它更新 env/内存/运行时长/ws 客户端数；75s 内无快照则自愈拉取一次 `system.status`。 |
 | `extension.load_failed` | `{name, path, code, error, hint, source, attempts}` | 每记录一次加载失败发一次（服务端退避重试，故每个退避窗口至多一次）。HTTP 半：`GET /api/extensions` 的 `failed`。 |
+
+会话范围（服务端推送、无 `id`，只发给通过 `session.subscribe` 订阅了该会话的客户端）：
+
+| WS 事件 | Payload | 频率 |
+|---------|---------|------|
+| `prompt.compressed` | `{session_id, estimated_context_tokens}` | 每次压缩提交一次（空闲定时或 `POST /api/sessions/{id}/compress`）。页面据此重新拉取消息与上下文条：提交时写入的账本行把 `context_usage` 记为下一次请求大小的估算值（用压缩调用 provider 上报的用量校准），下一次真实请求会用实测值覆盖。它是事件总线上 `EventType.PROMPT_COMPRESSED` 的 WS 镜像。 |
 | `extension.deps_installing` | `{name, packages, started_at, attempts, last_error}` | 后台 pip 安装开始（或退避窗口到期开始重试）时。HTTP 半：`GET /api/extensions` 的 `deps_installing`。 |
 | `extension.deps_progress` | `{name, packages, lines, last_line}` | pip 输出到达时节流推送（每扩展 ≥1s 一次）；不进 events.log 审计。 |
 | `extension.deps_installed` | `{name, packages}` | 安装成功时；扩展在下一个监视器 tick 自动热载。 |

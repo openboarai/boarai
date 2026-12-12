@@ -102,7 +102,7 @@ Body (markdown steps)
 ## Directory structure
 
 ```
-<ProjectRoot>/.boarai/extensions/skills/<name>/
+<BoarAi data dir>/extensions/skills/<name>/   # same dir the error message of a rejected .boarai/ write names
 ├── SKILL.md           # main doc
 ├── references/        # supplementary docs (read on demand via skill_read_resource)
 ├── scripts/           # executable scripts

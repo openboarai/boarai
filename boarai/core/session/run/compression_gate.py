@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 from boarai.core.extension import get_extension_manager, get_tool_registry
 from boarai.core.prompt import InsertThenCompress, get_idle_timer, get_prompt_assembler
-from boarai.core.session.thinking import get_fallback_machine, safe_compress
+from boarai.core.session.thinking import safe_compress
 
 logger = logging.getLogger(__name__)
 
@@ -81,23 +81,26 @@ class CompressionGate:
         """Path to session chunk archive dir (.boarai/sessions/{id}/chunks)."""
         from pathlib import Path
 
-        base = Path(getattr(self._session_manager, "_sessions_dir", None))
+        storage = getattr(self._session_manager, "_storage", None)
+        base = getattr(storage, "_storage_path", None)
         if not base:
             from boarai.core.runtime import get_data_dir
+
             base = get_data_dir() / "sessions"
-        return base / session_id / "chunks"
+        return Path(base) / session_id / "chunks"
 
     async def _archive_chunk(self, session_id: str,
-                             messages: List[Dict[str, Any]]) -> Optional[str]:
-        """Archive raw messages into a chunk .md file (v1.5, Clacky-style)."""
+                             messages: List[Dict[str, Any]]) -> List[str]:
+        """Archive raw messages into chunk .md files (≤50 messages each)."""
         from datetime import datetime
 
-        if not messages:
-            return None
+        non_sys = [m for m in messages if m.get("role") != "system"]
+        if not non_sys:
+            return []
         chunks_dir = self._chunks_dir(session_id)
         await asyncio.to_thread(chunks_dir.mkdir, parents=True, exist_ok=True)
 
-        # Find next chunk index (max existing + 1 — len-based naming would
+        # Next chunk index = max existing + 1 (len-based naming would
         # overwrite chunks if any were ever removed).
         existing = []
         try:
@@ -111,58 +114,57 @@ class CompressionGate:
                 idx = max(idx, int(p.stem.split("-")[1]))
             except (IndexError, ValueError):
                 continue
-        idx += 1
-        fname = f"chunk-{idx:03d}.md"
-        path = chunks_dir / fname
 
-        # Build markdown with topics front matter + messages
-        topics = []
-        lines = [f"# Chunk {idx} — archived on "
-                 f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-                 ""]
-        non_sys = [m for m in messages if m.get("role") != "system"]
-        for m in non_sys[:50]:  # cap 50 messages per chunk
-            role = m.get("role", "")
-            content = str(m.get("content", ""))[:2000]
-            if content:
-                lines.append(f"## {role}")
-                lines.append(content)
-                lines.append("")
-            if m.get("tool_calls"):
-                for tc in m.get("tool_calls", []):
-                    fn = tc.get("function", {}).get("name", "")
-                    args = str(tc.get("function", {}).get("arguments", ""))[:500]
-                    if fn:
-                        topics.append(fn)
-                        lines.append(f"### tool_call: {fn}")
-                        if args:
-                            lines.append(f"```\n{args}\n```")
-                            lines.append("")
+        written: List[str] = []
+        per_file = 50  # spec: single chunk ≤50 messages
+        for offset in range(0, len(non_sys), per_file):
+            idx += 1
+            fname = f"chunk-{idx:03d}.md"
+            path = chunks_dir / fname
+            lines = [f"# Chunk {idx} — archived on "
+                     f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+                     ""]
+            for m in non_sys[offset : offset + per_file]:
+                role = m.get("role", "")
+                content = str(m.get("content", ""))[:2000]
+                if content:
+                    lines.append(f"## {role}")
+                    lines.append(content)
+                    lines.append("")
+                if m.get("tool_calls"):
+                    for tc in m.get("tool_calls", []):
+                        fn = tc.get("function", {}).get("name", "")
+                        args = str(tc.get("function", {}).get("arguments", ""))[:500]
+                        if fn:
+                            lines.append(f"### tool_call: {fn}")
+                            if args:
+                                lines.append(f"```\n{args}\n```")
+                                lines.append("")
+            body = "\n".join(lines)
+            try:
+                await asyncio.to_thread(path.write_text, body, encoding="utf-8")
+                written.append(fname)
+            except Exception as e:
+                logger.warning("Failed to write chunk %s: %s", path, e)
 
-        body = "\n".join(lines)
-        try:
-            await asyncio.to_thread(
-                path.write_text, body, encoding="utf-8"
-            )
-        except Exception as e:
-            logger.warning("Failed to write chunk %s: %s", path, e)
-            return None
-        def _mark_chunk() -> None:
-            from boarai.core.runtime.artifact_mark import fingerprint_path, write_mark
+        if written:
+            def _mark_chunk() -> None:
+                from boarai.core.runtime.artifact_mark import (
+                    fingerprint_path, write_mark,
+                )
 
-            # Marking fsyncs: keep it off the event loop.
-            write_mark(
-                "chunk",
-                str(path),
-                run_id=session_id,
-                output_fp=fingerprint_path(path),
-            )
+                for fname in written:
+                    p = chunks_dir / fname
+                    write_mark(
+                        "chunk", str(p), run_id=session_id,
+                        output_fp=fingerprint_path(p),
+                    )
 
-        try:
-            await asyncio.to_thread(_mark_chunk)
-        except Exception:  # noqa: BLE001 — bookkeeping only
-            pass
-        return fname
+            try:
+                await asyncio.to_thread(_mark_chunk)
+            except Exception:  # noqa: BLE001 — bookkeeping only
+                pass
+        return written
 
     def _build_chunk_index(self, session_id: str) -> str:
         """Build a Previous-chunks index block for the summary (v1.5)."""
@@ -208,20 +210,28 @@ class CompressionGate:
                 break
             await asyncio.sleep(0.2)
 
-    async def on_idle_compress(self, session_id: str) -> None:
-        """Timer callback — spawn compression as an INDEPENDENT task."""
+    async def on_idle_compress(
+        self, session_id: str, force: bool = False,
+    ) -> None:
+        """Timer callback — run compression as an INDEPENDENT task.
+
+        ``force=True`` (manual API trigger) skips the usage-threshold check
+        but still honours the active-run guard; the spawned task is awaited
+        so callers observe the real outcome.
+        """
         if session_id in self._compressing_sessions:
             return
         if self._has_active_run(session_id):
             logger.debug("Compress skipped for %s: run active", session_id)
             return
-        if not await self._should_compress_by_threshold(session_id):
+        if not force and not await self._should_compress_by_threshold(session_id):
             return
 
         self._compressing_sessions.add(session_id)
         task = asyncio.create_task(self._run_compress(session_id))
         self._compress_tasks.add(task)
         task.add_done_callback(self._compress_tasks.discard)
+        await task
 
     async def _run_compress(self, session_id: str) -> None:
         try:
@@ -242,6 +252,10 @@ class CompressionGate:
                 e,
                 exc_info=True,
             )
+            # Re-arm the idle timer: arm_after_run only fires at run end, so
+            # without this a failed compression would never be retried and the
+            # session would grow until the provider rejects it.
+            self.arm_after_run(session_id)
 
     async def _should_compress_by_threshold(self, session_id: str) -> bool:
         session = await self._session_manager.get_session(session_id)
@@ -309,81 +323,50 @@ class CompressionGate:
         )
         return True
 
-    # --- Three-level compression fallback ---
+    # --- Two-level compression fallback ---
     #
     # Compression is the only defence against context overflow. Failing
     # silently means the session runs until the provider errors out, with no
-    # clue for the user or the logs. So three levels degrade in order, and each
+    # clue for the user or the logs. Two levels degrade in order, and each
     # one leaves a trace:
-    #   1. LLM summary (safe_compress, two retries on the same model)
-    #   2. one more attempt on a different model from the fallback chain
-    #   3. deterministic summary with no LLM (tool_result_trimmer pruning +
+    #   1. LLM summary (safe_compress retries the same model internally)
+    #   2. deterministic summary with no LLM (tool_result_trimmer pruning +
     #      render_summary)
 
-    async def _compress_llm_levels(
+    async def _compress_llm(
         self,
         session_id: str,
         session_raw: List[Dict[str, Any]],
         zone1_zone2: List[Dict[str, str]],
         memory_context: Dict[str, str],
         task_context: Dict[str, Any],
-        session_model: str = "",
+        previous_summary: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """Levels 1 and 2: LLM summary, then one retry on a fallback model."""
-        result = await safe_compress(
+        """Level 1: LLM summary; safe_compress already retries internally."""
+        return await safe_compress(
             compressor=self._compressor,
             session_messages=session_raw,
             zone1_zone2=zone1_zone2,
             llm_service=self._llm,
             memory_context=memory_context,
             task_context=task_context,
+            previous_summary=previous_summary,
         )
-        if result and result.get("summary"):
-            return result
 
-        tried = {session_model or "", (result or {}).get("_model") or ""}
-        alt = next(
-            (m for m in get_fallback_machine().fallback_models() if m and m not in tried),
-            None,
-        )
-        if alt is None:
-            logger.error(
-                "Compress for %s: LLM summary failed and the fallback chain "
-                "offers no different model", session_id,
-            )
-            return None
+    RECENT_SECTION = "══ RECENT TURNS ══"
+    """Header of the digest block a deterministic fallback appends."""
 
-        logger.warning(
-            "Compress for %s: LLM summary failed, retrying once on fallback "
-            "model %s", session_id, alt,
-        )
-        result = await safe_compress(
-            compressor=self._compressor,
-            session_messages=session_raw,
-            zone1_zone2=zone1_zone2,
-            llm_service=self._llm,
-            model=alt,
-            memory_context=memory_context,
-            task_context=task_context,
-            max_retries=0,
-        )
-        if result and result.get("summary"):
-            return result
-        logger.error(
-            "Compress for %s: fallback model %s also failed", session_id, alt,
-        )
-        return None
+    @staticmethod
+    def _strip_chunk_index(summary: str) -> str:
+        """Drop the trailing Previous-chunks block (it is re-added per commit)."""
+        marker = "\nPrevious chunks (newest first):"
+        at = summary.find(marker)
+        return summary[:at].rstrip() if at != -1 else summary.rstrip()
 
-    def _deterministic_summary_text(
-        self,
-        session_raw: List[Dict[str, Any]],
-        task_context: Dict[str, Any],
-    ) -> str:
-        """Level 3: deterministic summary with no LLM involved."""
+    def _deterministic_digest(self, session_raw: List[Dict[str, Any]],
+                              max_items: int = 40, max_item_chars: int = 400) -> str:
+        """Bounded literal digest of a message window (tools + user/assistant text)."""
         from boarai.core.prompt.tool_result_trimmer import trim
-
-        max_items = 40
-        max_item_chars = 400
 
         lines: List[str] = []
         tool_names: List[str] = []
@@ -400,40 +383,82 @@ class CompressionGate:
                 continue
             label = "User" if role == "user" else "Assistant"
             lines.append(f"- {label}: {trim(content)[:max_item_chars]}")
-
         parts: List[str] = []
         if tool_names:
             parts.append("Tools used: " + ", ".join(tool_names[:20]))
         parts.extend(lines)
-        digest = "\n".join(parts) or "(no textual content to summarize)"
-        background = (
-            "[deterministic fallback — LLM summarization was unavailable; this "
-            "digest lists only what was literally present in the transcript, so "
-            "a topic missing here is not evidence it did not happen]\n" + digest
-        )
+        return "\n".join(parts) or "(no textual content to summarize)"
 
+    def _deterministic_summary_text(
+        self,
+        session_raw: List[Dict[str, Any]],
+        task_context: Dict[str, Any],
+        previous_summary: str = "",
+    ) -> str:
+        """Level 2: deterministic summary with no LLM involved.
+
+        With a previous summary the result is cumulative: everything the old
+        summary covered is kept and the new window is appended as a digest
+        block. Without one (first compression) the whole window is digested.
+        """
+        if not previous_summary:
+            data: Dict[str, Any] = {
+                "new_background": (
+                    "[deterministic fallback — LLM summarization was unavailable; this "
+                    "digest lists only what was literally present in the transcript, so "
+                    "a topic missing here is not evidence it did not happen]\n"
+                    + self._deterministic_digest(session_raw)
+                ),
+                "new_decisions": "",
+                "new_preferences": "",
+                "referenced_files": "",
+                "updated_task": self._task_snapshot(task_context),
+            }
+            return self._compressor.render_summary(data)
+
+        base = self._strip_chunk_index(previous_summary)
+        # Keep the merged text bounded: drop the OLDEST digest blocks first.
+        head, *older = base.split(f"\n{self.RECENT_SECTION}")
+        kept: List[str] = []
+        size = len(head)
+        for block in reversed(older):
+            if size + len(block) > 16_000:
+                break
+            kept.insert(0, block)
+            size += len(block)
+        parts = ["\n".join([head] + kept).rstrip()]
+        snapshot = self._task_snapshot(task_context)
+        if snapshot:
+            parts += ["", "══ TASK SNAPSHOT (current) ══"]
+            if snapshot.get("goal"):
+                parts.append(f"Goal: {snapshot['goal']}")
+            if snapshot.get("current_step"):
+                parts.append(f"Step: {snapshot['current_step']}")
+        parts += ["", self.RECENT_SECTION]
+        parts.append(
+            "[deterministic fallback — LLM summarization was unavailable for these "
+            "turns; they are listed literally below]"
+        )
+        parts.append(self._deterministic_digest(session_raw, max_items=20, max_item_chars=300))
+        parts.append("")
+        return "\n".join(parts)
+
+    @staticmethod
+    def _task_snapshot(task_context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Current TaskState as the summary's archived-task block, if any."""
         ts_goal = str(task_context.get("goal", "") or "").strip()
         ts_step = str(task_context.get("current_step", "") or "").strip()
         ts_files = list(task_context.get("working_files", []) or [])
-        data: Dict[str, Any] = {
-            "new_background": background,
-            "new_decisions": "",
-            "new_preferences": "",
-            "referenced_files": "",
-            "updated_task": (
-                {
-                    "goal": ts_goal,
-                    "current_step": ts_step,
-                    "working_files": ts_files,
-                    "decisions": [],
-                    "completed": [],
-                    "is_blocked": bool(task_context.get("is_blocked", False)),
-                }
-                if (ts_goal or ts_step or ts_files)
-                else None
-            ),
+        if not (ts_goal or ts_step or ts_files):
+            return None
+        return {
+            "goal": ts_goal,
+            "current_step": ts_step,
+            "working_files": ts_files,
+            "decisions": [],
+            "completed": [],
+            "is_blocked": bool(task_context.get("is_blocked", False)),
         }
-        return self._compressor.render_summary(data)
 
     async def _project_attachments_for_compress(
         self, session_id: str, attachments: List[Dict[str, Any]]
@@ -460,6 +485,120 @@ class CompressionGate:
             return ""
         return "\n\n" + "\n\n".join(notes)
 
+    async def _load_contexts(
+        self, session_id: str,
+    ) -> tuple:
+        """Memory + task context for the compression instruction."""
+        memory_context: Dict[str, str] = {}
+        try:
+            from boarai.core.memory import get_memory_manager
+            from boarai.core.memory.types import MemoryQuery
+
+            mm = get_memory_manager()
+            if mm:
+                for field, etype in [
+                    ("decisions", "decision"),
+                    ("preferences", "preference"),
+                    ("environment", "fact"),
+                ]:
+                    results = await mm.recall(
+                        MemoryQuery(
+                            entry_type=etype,
+                            limit=5,
+                            min_importance=0.5,
+                        ),
+                        pod_uris=["pod://global"],
+                    )
+                    memory_context[field] = self._fmt_memory_list(results)
+        except Exception as e:
+            logger.debug("Memory context load skipped: %s", e)
+
+        task_context: Dict[str, Any] = {}
+        try:
+            from boarai.core.prompt.task_state import get_task_state_manager
+
+            tsm = get_task_state_manager()
+            ts = await tsm.load(session_id)
+            task_context = {
+                "goal": ts.goal,
+                "current_step": ts.current_step,
+                "working_files": ts.working_files,
+                "is_blocked": ts.is_blocked,
+            }
+        except Exception as e:
+            logger.debug("TaskState load skipped: %s", e)
+
+        return memory_context, task_context
+
+    async def _build_compression_input(
+        self,
+        session_raw: List[Dict[str, Any]],
+        msg_objects: List[Any],
+        session_id: str,
+    ) -> List[Dict[str, Any]]:
+        """Project pre-captured session messages into the compression selection.
+
+        Attachments (multimodal overhaul P4c) are projected to text handles;
+        without it the trim below would silently forget every attachment once
+        the owning messages leave history.  ``session_raw`` / ``msg_objects``
+        must be captured in the same synchronous pass so they stay consistent
+        across the awaits inside attachment projection.
+        """
+        summary_raw = []
+        for entry, m in zip(session_raw, msg_objects):
+            entry = dict(entry)
+            atts = (
+                (m.metadata or {}).get("attachments") if m.role == "user" else None
+            )
+            if atts:
+                projection = await self._project_attachments_for_compress(
+                    session_id, atts
+                )
+                if projection:
+                    entry["content"] = (
+                        (entry.get("content") or "") + projection
+                        if entry.get("content")
+                        else projection.strip()
+                    )
+            summary_raw.append(entry)
+        return summary_raw
+
+    async def _summarize(
+        self,
+        session_id: str,
+        session,
+        summary_raw: List[Dict[str, Any]],
+        zone1_zone2: List[Dict[str, str]],
+        memory_context: Dict[str, str],
+        task_context: Dict[str, Any],
+        previous_summary: str = "",
+    ) -> tuple:
+        """Run the LLM summary with deterministic fallback; return (text, result)."""
+        result = await self._compress_llm(
+            session_id,
+            summary_raw,
+            zone1_zone2,
+            memory_context,
+            task_context,
+            previous_summary=previous_summary,
+        )
+
+        summary_text = (result or {}).get("summary", "") or ""
+        if not summary_text:
+            # Level 2: deterministic fallback. Compression never fails silently —
+            # the context must be cut down, or the session runs until the provider
+            # overflows and the user is left without a visible cause.
+            summary_text = self._deterministic_summary_text(
+                summary_raw, task_context, previous_summary=previous_summary,
+            )
+            logger.error(
+                "Compress for %s: LLM summary failed; used deterministic "
+                "digest of %s messages",
+                session_id,
+                len(summary_raw),
+            )
+        return summary_text, result
+
     async def _do_compress(self, session_id: str) -> None:
         session = await self._session_manager.get_session(session_id)
         if not session:
@@ -485,12 +624,23 @@ class CompressionGate:
         )
         zone1_zone2 = list(assembled.messages)
 
-        session_raw = []
-        projected_source = []
-        for m in session.messages:
-            if m.metadata and m.metadata.get("type") == "archived_background":
-                continue
-            entry = {"role": m.role, "content": m.content}
+        # Boundary projection: only messages between the previous boundary and
+        # the new one are folded into the summary. Everything is kept on disk.
+        new_boundary = session.resolve_boundary()
+        window = session.compression_window(new_boundary)
+        if not window:
+            logger.info(
+                "Compress skipped for %s: no new messages since boundary %s",
+                session_id, session.compact_boundary_seq,
+            )
+            return
+
+        # Capture raw entries + message objects in ONE synchronous pass so
+        # they stay consistent across the awaits below (chunk write, LLM call).
+        session_raw: List[Dict[str, Any]] = []
+        msg_objects: List[Any] = []
+        for m in window:
+            entry: Dict[str, Any] = {"role": m.role, "content": m.content}
             if m.tool_calls:
                 entry["tool_calls"] = m.tool_calls
             if m.role == "tool":
@@ -498,139 +648,38 @@ class CompressionGate:
             elif m.tool_call_id:
                 entry["tool_call_id"] = m.tool_call_id
             session_raw.append(entry)
-            projected_source.append(m)
+            msg_objects.append(m)
 
-        # Compressibility gate BEFORE archiving (and before any attachment
-        # projection): a skipped compression must not leave a duplicate
-        # chunk file behind on every timer fire, nor pay vision-model calls
-        # for a summary that never happens.
         non_sys = sum(1 for m in session_raw if m.get("role") != "system")
-        if not self._compressor.should_compress(session_raw):
-            logger.warning(
-                "Compress: session %s skipped — %s total, %s non-system, "
-                "need > %s non-system msgs",
-                session_id,
-                len(session_raw),
-                non_sys,
-                self._compressor._keep_raw_turns * 2,
-            )
-            return
 
-        # v1.5 chunk archive: persist the FULL raw history before trimming so
-        # details survive in .md chunks (recallable via file_read) while the
-        # live prompt stays compact. The archive stays VERBATIM — attachment
-        # projections ride only the summary input below.
+        # Chunk archive: persist the folded window so details stay recallable
+        # via file_read. The durable journal already keeps every message —
+        # the .md chunks are a human-readable recall surface.
         await self._archive_chunk(session_id, session_raw)
 
-        # Attachment projection (multimodal overhaul P4c): without it the
-        # summary (and the trim that follows) would silently forget every
-        # attachment once the owning messages leave history. Runs after the
-        # gate so a skipped compression costs no vision calls.
-        summary_raw = []
-        for entry, m in zip(session_raw, projected_source):
-            atts = (
-                (m.metadata or {}).get("attachments") if m.role == "user" else None
-            )
-            if atts:
-                projection = await self._project_attachments_for_compress(
-                    session_id, atts
-                )
-                if projection:
-                    entry = {
-                        **entry,
-                        "content": (
-                            (entry.get("content") or "") + projection
-                            if entry.get("content")
-                            else projection.strip()
-                        ),
-                    }
-            summary_raw.append(entry)
+        summary_raw = await self._build_compression_input(
+            session_raw, msg_objects, session_id,
+        )
 
         logger.info(
-            "Idle compress: session %s (%s msgs, %s non-system)",
+            "Idle compress: session %s (%s msgs to fold -> boundary %s, "
+            "%s non-system)",
             session_id,
             len(session_raw),
+            new_boundary,
             non_sys,
         )
 
-        memory_context = {}
-        try:
-            from boarai.core.memory import get_memory_manager
-            from boarai.core.memory.types import MemoryQuery
-
-            mm = get_memory_manager()
-            if mm:
-                for field, etype in [
-                    ("decisions", "decision"),
-                    ("preferences", "preference"),
-                    ("environment", "fact"),
-                ]:
-                    results = await mm.recall(
-                        MemoryQuery(
-                            entry_type=etype,
-                            limit=5,
-                            min_importance=0.5,
-                        ),
-                        pod_uris=["pod://global"],
-                    )
-                    memory_context[field] = self._fmt_memory_list(results)
-        except Exception as e:
-            logger.debug("Memory context load skipped: %s", e)
-
-        task_context = {}
-        try:
-            from boarai.core.prompt.task_state import get_task_state_manager
-
-            tsm = get_task_state_manager()
-            ts = await tsm.load(session_id)
-            task_context = {
-                "goal": ts.goal,
-                "current_step": ts.current_step,
-                "working_files": ts.working_files,
-                "is_blocked": ts.is_blocked,
-            }
-        except Exception as e:
-            logger.debug("TaskState load skipped: %s", e)
-
-        result = await self._compress_llm_levels(
+        memory_context, task_context = await self._load_contexts(session_id)
+        summary_text, result = await self._summarize(
             session_id,
+            session,
             summary_raw,
             zone1_zone2,
             memory_context,
             task_context,
-            session_model=session.model or "",
+            previous_summary=session.compressed_summary or "",
         )
-
-        summary_text = (result or {}).get("summary", "") or ""
-        if summary_text:
-            # Ledger the compression call itself — its input (Z1+Z2+full history)
-            # is one of the largest single token consumers in the system.
-            try:
-                from boarai.core.session.usage_ledger import get_usage_ledger
-
-                await get_usage_ledger().record_side_usage(
-                    result.get("_usage") or {},
-                    kind="compression",
-                    model=result.get("_model") or "unknown",
-                    session_id=session_id,
-                    session_title=getattr(session, "title", "") or "",
-                    agent_name=getattr(session, "agent_name", "") or "default",
-                )
-            except Exception as e:  # noqa: BLE001
-                logger.debug("Compression usage ledger skipped: %s", e)
-        else:
-            # Level 3: deterministic fallback. Compression never fails silently —
-            # the context must be cut down, or the session runs until the provider
-            # overflows and the user is left without a visible cause.
-            summary_text = self._deterministic_summary_text(
-                summary_raw, task_context
-            )
-            logger.error(
-                "Compress for %s: LLM summary and its fallback model both "
-                "failed; used deterministic digest of %s messages",
-                session_id,
-                len(summary_raw),
-            )
 
         # v1.5: append a Previous-chunks index so the summary knows where the
         # archived raw history lives (Clacky-style, keeps prompt non-bloated).
@@ -639,9 +688,8 @@ class CompressionGate:
             summary_text = summary_text + "\n" + chunk_index
 
         # A run may have started while the summary LLM call was in flight —
-        # rewriting session.messages now would invalidate the executor's
-        # message indices. Abort BEFORE any destructive mutation (the summary
-        # work is wasted, but session state stays consistent).
+        # mutating session.messages now would invalidate the executor's
+        # message indices. Abort BEFORE any commit.
         if self._has_active_run(session_id):
             logger.info(
                 "Compress aborted for %s: run became active during summary",
@@ -649,24 +697,45 @@ class CompressionGate:
             )
             return
 
-        # v2: summary becomes a [BoarAi_System] USER message (not a system
-        # section) placed right after the session-context inject. This keeps
-        # the system prefix immutable. The legacy field is retained for
-        # distill_worker / API / UI backward compat.
-        session.compressed_summary = summary_text
+        # Commit: append the cumulative summary and advance the boundary.
+        # The durable history is untouched — only the model-visible
+        # projection (Session.llm_projection) shrinks.
+        session.append_summary(summary_text, new_boundary)
 
-        # Anchor-based trimming: drop everything BEFORE the last goal inject,
-        # keep the active task (goal onward). Without a goal, fall back to the
-        # classic keep-N-turns window.
-        goal_inject = session.find_last_goal_inject()
-        if goal_inject is not None:
-            self._trim_after_goal(session, goal_inject)
-        else:
-            session.trim_history(self._compressor._keep_raw_turns)
+        # Ledger the compression call AND the estimated next-request size so
+        # the dashboard context bar updates immediately (the next real request
+        # overwrites the estimate with the provider-reported measurement).
+        estimated_next = 0
+        try:
+            estimated_next = await asyncio.to_thread(
+                self._estimate_next_context,
+                zone1_zone2, summary_raw, session.llm_projection(),
+                (result or {}).get("_usage") or {},
+            )
+        except Exception:  # noqa: BLE001 — estimate is best-effort
+            estimated_next = 0
+        try:
+            from boarai.core.session.usage_ledger import get_usage_ledger
 
-        session.messages = self._ensure_tool_pairs(session.messages)
-        session.insert_or_replace_summary(summary_text)
+            await get_usage_ledger().record_side_usage(
+                (result or {}).get("_usage") or {},
+                kind="compression",
+                model=(result or {}).get("_model") or "unknown",
+                session_id=session_id,
+                session_title=getattr(session, "title", "") or "",
+                agent_name=getattr(session, "agent_name", "") or "default",
+                context_tokens=estimated_next,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Compression usage ledger skipped: %s", e)
 
+        # Notify subscribers (EventBus + WS) so the UI refreshes its context
+        # bar without waiting for the next run. HTTP-only ops have no WS view;
+        # compression is a state change the session page must observe.
+        await self._publish_compressed(session_id, estimated_next)
+
+        # TaskState merge runs AFTER the abort check so a run that started
+        # mid-summary never sees a half-committed compression side-effect.
         ts_data = (result or {}).get("updated_task")
         if ts_data:
             try:
@@ -691,51 +760,6 @@ class CompressionGate:
             except Exception as e:
                 logger.debug("TaskState merge skipped: %s", e)
 
-        try:
-            from boarai.core.memory import get_memory_manager
-            from boarai.core.memory.types import MemoryEntry
-
-            mm = get_memory_manager()
-            # The deterministic fallback (result is None) has no LLM-extracted
-            # decisions/preferences, so this block only has content to write when
-            # an LLM result is available.
-            if mm and result:
-                pod_uri = f"pod://session/{session_id}"
-                for field, importance, entry_type in [
-                    ("new_decisions", 0.9, "decision"),
-                    ("new_preferences", 0.8, "preference"),
-                    ("new_background", 0.5, "fact"),
-                ]:
-                    val = result.get(field, "")
-                    if val and val not in (
-                        "none",
-                        "none confirmed",
-                        "none noted",
-                        "",
-                        "未改变",
-                    ):
-                        if not await self._memory_has_similar(mm, pod_uri, val):
-                            entry = MemoryEntry(
-                                pod_uri=pod_uri,
-                                topic=f"{entry_type} from session {session_id[:8]}",
-                                content=val,
-                                entry_type=entry_type,
-                                tags=[
-                                    "compressed",
-                                    entry_type,
-                                    session.agent_name or "default",
-                                ],
-                                importance=importance,
-                                metadata={
-                                    "channel": getattr(session, "source", "system"),
-                                },
-                                source_session=session_id,
-                                source_agent=session.agent_name or "default",
-                            )
-                            await mm.remember(pod_uri, entry, publish=False)
-        except Exception as e:
-            logger.debug("Memory write skipped: %s", e)
-
         await self._session_manager.save_session(session_id)
         logger.info(
             "Idle compress complete: %s, %s -> %s msgs",
@@ -744,34 +768,63 @@ class CompressionGate:
             len(session.messages),
         )
 
-    @staticmethod
-    def _trim_after_goal(session, goal_inject) -> None:
-        """Keep only the active task: content from the latest goal inject onward."""
-        goal_idx = None
-        for i, m in enumerate(session.messages):
-            if m is goal_inject or m.message_id == goal_inject.message_id:
-                goal_idx = i
-                break
-        if goal_idx is None:
-            session.trim_history(10)
-            return
+    def _estimate_next_context(
+        self,
+        zone1_zone2: List[Dict[str, Any]],
+        summary_raw: List[Dict[str, Any]],
+        projection: List[Any],
+        usage: Dict[str, Any],
+    ) -> int:
+        """Estimated prompt size of the NEXT request, after compression.
 
-        # Keep system messages + [BoarAi_System] injects before goal (session
-        # context / older summaries) and everything from the goal onward.
-        kept = []
-        for i, m in enumerate(session.messages):
-            if i < goal_idx:
-                if m.role == "system" or session.is_system_inject(m):
-                    kept.append(m)
-            else:
-                kept.append(m)
+        The local tokenizer is not the model's: for CJK-heavy history it
+        counts far fewer tokens than the provider bills. The compression call
+        itself was just measured by the provider, so its reported prompt
+        size over the local count of the very same input calibrates the
+        ratio, which is then applied to the post-compression projection.
+        """
+        from boarai.core.prompt.token_counter import count_tokens
 
-        session.messages = kept
-        session.message_count = len(session.messages)
-        session.compression_count += 1
-        from datetime import datetime as _dt
+        static = sum(count_tokens(str(m.get("content", ""))) for m in zone1_zone2)
+        static += count_tokens(self._compressor._compress_instruction)
+        folded = sum(count_tokens(str(m.get("content", ""))) for m in summary_raw)
+        visible = sum(count_tokens(m.content or "") for m in projection)
+        measured = int(usage.get("prompt_tokens", 0) or 0)
+        local_call = static + folded
+        scale = (
+            measured / local_call
+            if measured > 0 and local_call > 0 else 1.0
+        )
+        scale = min(max(scale, 1.0), 4.0)
+        return int((static + visible) * scale)
 
-        session.updated_at = _dt.now()
+    async def _publish_compressed(self, session_id: str,
+                                  estimated_next: int) -> None:
+        """Emit prompt.compressed on the event bus and mirror it to WS clients."""
+        payload = {
+            "session_id": session_id,
+            "estimated_context_tokens": estimated_next,
+        }
+        try:
+            from boarai.core.event.bus import publish_event
+            from boarai.core.event.types import EventType
+
+            await publish_event(
+                EventType.PROMPT_COMPRESSED, payload, source="compression_gate",
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("prompt.compressed event publish skipped: %s", e)
+        try:
+            from boarai.core.api import get_session_api_handler
+
+            handler = get_session_api_handler()
+            if handler:
+                # Session state goes to session subscribers only.
+                await handler._broadcast_to_session(
+                    session_id, "prompt.compressed", payload,
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("prompt.compressed WS broadcast skipped: %s", e)
 
     @staticmethod
     def _fmt_memory_list(items: List) -> str:
@@ -784,18 +837,6 @@ class CompressionGate:
                 content = i.get("content", str(i))
             parts.append(str(content)[:80])
         return ", ".join(parts)
-
-    @staticmethod
-    async def _memory_has_similar(mm, pod_uri: str, content: str) -> bool:
-        try:
-            from boarai.core.memory.types import MemoryQuery
-            existing = await mm.recall(
-                MemoryQuery(text=content[:100], limit=5),
-                pod_uris=[pod_uri],
-            )
-            return bool(existing)
-        except Exception:
-            return False
 
     @staticmethod
     def _ensure_tool_pairs(messages: List) -> List:

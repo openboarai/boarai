@@ -22,6 +22,7 @@ Architecture:
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -138,7 +139,6 @@ def parse_subagent_output(content: str) -> Dict[str, str]:
     }
 
     # Try to extract from <subagent_result> tags
-    import re
     tag_match = re.search(
         r'<subagent_result>(.*?)</subagent_result>',
         content, re.DOTALL
@@ -168,6 +168,13 @@ def parse_subagent_output(content: str) -> Dict[str, str]:
 
 # ===== SubAgentSession =====
 
+#: Markup a model emits as plain text when it tries to call a tool that never
+#: reached it as a schema.
+_TEXT_TOOL_CALL = re.compile(
+    r"<\|?tool_call|<function_call|<function=|to=functions\.", re.IGNORECASE
+)
+
+
 class SubAgentSession:
     """Executes a single sub-agent task with restricted tools."""
 
@@ -182,14 +189,19 @@ class SubAgentSession:
         max_turns: int = DEFAULT_MAX_TURNS,
         timeout: float = DEFAULT_TIMEOUT,
         parent_agent_name: str = "default",
+        run_id: str = "",
     ) -> None:
         """Initialize sub-agent session."""
         self.session_id = session_id
         self.preset_name = preset_name
         self.instruction = instruction
-        self.max_turns = max_turns
+        try:
+            self.max_turns = min(max(int(max_turns), 1), 100)
+        except (TypeError, ValueError):
+            self.max_turns = self.DEFAULT_MAX_TURNS
         self.timeout = timeout
         self.parent_agent_name = parent_agent_name
+        self.run_id = run_id
         self.subagent_id = f"sub_{uuid.uuid4().hex[:8]}"
 
         self._profile = get_preset(preset_name)
@@ -197,216 +209,219 @@ class SubAgentSession:
         self._turn_count = 0
 
     async def run(self) -> Dict[str, Any]:
-        """Execute the sub-agent task with real tool execution loop."""
+        """Execute the sub-agent task with real tool execution."""
         self._started_at = time.time()
         logger.info(
-            f"SubAgent[{self.subagent_id}] started: preset={self.preset_name}, "
-            f"instruction={self.instruction[:80]}"
+            "SubAgent[%s] started: preset=%s, instruction=%d chars",
+            self.subagent_id, self.preset_name, len(self.instruction),
         )
-
+        # At least 45s per turn so a long tool loop is not cut off mid-task.
+        budget = max(self.timeout, 45 * self.max_turns)
+        report: Dict[str, Any] = {
+            "scope": "", "result": "", "key_files": "", "issues": "",
+            "turns": 0, "success": False, "tool_calls": 0, "tool_errors": [],
+            "subagent_id": self.subagent_id,
+        }
         try:
-            # 1. Build initial messages
-            messages = self._build_messages()
-
-            # 2. Resolve tools from preset
-            tools = self._resolve_tools()
-
-            # 3. Tool execution loop via ThinkingEngine
-            engine = ThinkingEngine()
-            # Resolve the model once so thinking config and the usage ledger
-            # know what the wire call actually uses (empty = provider default).
-            model = ""
-            try:
-                from boarai.core.llm import get_llm_manager
-
-                model = get_llm_manager().default_model or ""
-            except Exception:  # noqa: BLE001 — no LLM configured yet
-                model = ""
-            self._model = model
-            total_turns = 0
-            final_content = ""
-            all_failures: List[str] = []
-            all_successes: List[str] = []
-            _, thinking_enabled = load_thinking_settings()
-            subagent_thinking = (
-                ThinkingMode.LIGHT if thinking_enabled else ThinkingMode.AUTO
-            )
-
-            for iteration in range(self.max_turns):
-                result = await engine.run(
-                    llm_call=self._make_llm_call(),
-                    user_input=self.instruction if iteration == 0 else "",
-                    session_messages=messages,
-                    model=model,
-                    tools=tools,
-                    thinking_mode=subagent_thinking,
-                    max_turns=self.max_turns - iteration,
-                )
-                total_turns += result.turns
-
-                if result.finish_reason == "tool_calls" and result.tool_calls:
-                    # Execute tools and feed results back
-                    tool_results = await self._execute_tool_calls(
-                        result.tool_calls, messages
-                    )
-                    for tr in tool_results:
-                        if not tr.get("success", True):
-                            all_failures.append(
-                                f"{tr.get('name', 'tool')}: {tr.get('error', 'unknown')}"
-                            )
-                        else:
-                            all_successes.append(tr.get("name", "tool"))
-                    continue  # continue loop after tool execution
-                else:
-                    # Text response → done
-                    final_content = result.content
-                    break
-            else:
-                # Max iterations hit without text response
-                logger.warning(
-                    f"SubAgent[{self.subagent_id}] hit max turns ({self.max_turns})"
-                )
-                final_content = "Sub-agent reached maximum turns without completing."
-
-            # Don't hardcode success — check tool execution results
-            success = len(all_failures) == 0 and len(final_content) > 0
-
-            # 4. Parse structured output
-            parsed = parse_subagent_output(final_content)
-            parsed["turns"] = total_turns
-            parsed["success"] = success
-            parsed["tool_errors"] = all_failures
-            parsed["subagent_id"] = self.subagent_id
-
-            logger.info(
-                f"SubAgent[{self.subagent_id}] completed: "
-                f"{total_turns} turns, {success=}, "
-                f"errors={len(all_failures)}, {len(final_content)} chars"
-            )
-            await self._ledger_usage()
-            return parsed
-
+            tools, report["unavailable_tools"] = self._resolve_tools()
+            self._model = self._default_model()
+            report.update(await asyncio.wait_for(self._run_loop(tools), timeout=budget))
         except asyncio.TimeoutError:
-            logger.warning(f"SubAgent[{self.subagent_id}] timed out after {self.timeout}s")
-            await self._ledger_usage()
-            return {
-                "scope": "",
-                "result": "Sub-agent timed out.",
-                "key_files": "",
-                "issues": f"Exceeded {self.timeout}s timeout",
-                "turns": self._turn_count,
-                "success": False,
-                "subagent_id": self.subagent_id,
-            }
-        except Exception as e:
-            logger.error(f"SubAgent[{self.subagent_id}] failed: {e}")
-            await self._ledger_usage()
-            return {
-                "scope": "",
-                "result": f"Sub-agent error: {e}",
-                "key_files": "",
-                "issues": str(e),
-                "turns": self._turn_count,
-                "success": False,
-                "subagent_id": self.subagent_id,
-            }
+            logger.warning("SubAgent[%s] timed out after %ss", self.subagent_id, budget)
+            report.update(issues=f"Exceeded {budget}s timeout", result="Sub-agent timed out.")
+        except Exception as e:  # noqa: BLE001 — the parent gets the failure, not a crash
+            logger.error("SubAgent[%s] failed: %s", self.subagent_id, e)
+            report.update(result=f"Sub-agent error: {e}", issues=str(e))
+        await self._ledger_usage()
+        logger.info(
+            "SubAgent[%s] completed: success=%s turns=%s tool_calls=%s tool_errors=%s",
+            self.subagent_id, report["success"], report["turns"],
+            report["tool_calls"], len(report["tool_errors"]),
+        )
+        return report
+
+    async def _run_loop(self, tools: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """ReAct loop: stream one turn, run its tool calls, stop on a text answer."""
+        _, thinking_enabled = load_thinking_settings()
+        mode = ThinkingMode.LIGHT if thinking_enabled else ThinkingMode.AUTO
+        config = resolve_thinking_config(mode, self._model)
+        engine = ThinkingEngine()
+        messages = self._build_messages(tools)
+        llm_call = self._make_llm_call()
+        # An empty tool list goes out as "no tools": providers reject ``[]``.
+        schemas = tools or None
+        failures: List[str] = []
+        calls = 0
+        final = ""
+        failure = ""
+        for _ in range(self.max_turns):
+            # Two engine turns let it retry once on a reasoning-only reply.
+            result = await engine._execute_react(
+                llm_call=llm_call, session_messages=messages, model=self._model,
+                tools=schemas, cache_breakpoints=None, thinking_config=config,
+                max_turns=2, on_chunk=None, on_thinking=None, on_tool_result=None,
+                text_buffer=None, thinking_buffer=None,
+            )
+            self._turn_count += result.turns
+            if result.tool_calls:
+                calls += len(result.tool_calls)
+                failures.extend(
+                    await self._execute_tool_calls(result.tool_calls, messages)
+                )
+                continue
+            final = result.content or ""
+            break
+        else:
+            failure = (
+                f"Sub-agent reached the maximum of {self.max_turns} turns "
+                "without a final answer."
+            )
+        available = ", ".join(t["function"]["name"] for t in tools) or "none"
+        if not failure and "<subagent_result>" not in final and _TEXT_TOOL_CALL.search(final):
+            failure = (
+                "Sub-agent wrote a tool call as text instead of calling one; "
+                f"tools available to this preset: {available}"
+            )
+        if not failure and calls and len(failures) >= calls:
+            failure = f"Every tool call failed: {'; '.join(failures[:5])}"
+        parsed = parse_subagent_output(final)
+        if failure:
+            parsed["issues"] = f"{parsed['issues']}\n{failure}".strip()
+        parsed.update(
+            turns=self._turn_count, success=not failure,
+            tool_calls=calls, tool_errors=failures,
+        )
+        return parsed
+
+    def _shell_allowed(self, command: Any) -> bool:
+        """True when every segment of ``command`` matches the preset's shell patterns."""
+        patterns = self._profile.shell_commands
+        if not patterns:
+            return True
+        segments = [
+            seg for seg in re.split(r"\s*(?:&&|\|\||[;|\n])\s*", str(command or ""))
+            if seg.strip()
+        ]
+        return all(
+            any(re.search(p, seg) for p in patterns) for seg in segments
+        )
 
     async def _execute_tool_calls(
         self,
         tool_calls: List[Dict[str, Any]],
         messages: List[Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
-        """Execute tool calls and append results to messages."""
-        from boarai.core.extension import get_tool_registry
+    ) -> List[str]:
+        """Run one turn's tool calls, append the paired messages, return failures."""
+        from boarai.core.session.run_tools import (
+            _format_tool_content,
+            _strip_internal_keys,
+            _tool_payload_is_error,
+        )
 
         registry = get_tool_registry()
-        results: List[Dict[str, Any]] = []
-
-        for tc in tool_calls:
-            func = tc.get("function", {})
-            name = func.get("name", "unknown")
-            call_id = tc.get("id", "")
-
+        messages.append({
+            "role": "assistant", "content": None, "tool_calls": tool_calls,
+        })
+        failures: List[str] = []
+        for call in tool_calls:
+            func = call.get("function", {})
+            name = func.get("name") or "unknown"
             try:
-                args = json.loads(func.get("arguments", "{}"))
+                args = json.loads(func.get("arguments") or "{}")
             except (json.JSONDecodeError, TypeError):
                 args = {}
+            if not isinstance(args, dict):
+                args = {"value": args}
 
-            # Add tool_calls assistant message
-            messages.append({
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [tc],
-            })
-
-            # Execute via registry (with security checks)
-            try:
-                result = await registry.execute_tool(
-                    tool_name=name,
-                    arguments=args,
-                    session_id=self.session_id,
-                    agent_name=self.parent_agent_name,
+            tool = registry.get_tool(name)
+            refused = ""
+            if tool is None:
+                refused = f"Tool not found: {name}"
+            elif tool.definition.security_profile == "shell" and not self._shell_allowed(
+                args.get(tool.definition.shell_param or "command", "")
+            ):
+                refused = (
+                    f"Shell command not allowed for the '{self.preset_name}' sub-agent"
                 )
-                result_text = json.dumps(result, ensure_ascii=False)
-                success = True
-            except Exception as e:
-                result_text = json.dumps({"error": str(e)})
-                success = False
-                results.append({
-                    "name": name,
-                    "success": False,
-                    "error": str(e),
-                })
-
-            # Add tool result message
+            try:
+                if refused:
+                    outcome = None
+                    raw: Any = {"error": refused}
+                else:
+                    outcome = await registry.execute_tool(
+                        name,
+                        session_id=self.session_id,
+                        agent_name=self.parent_agent_name,
+                        _run_id=self.run_id or self.session_id,
+                        **args,
+                    )
+                    raw = _strip_internal_keys(outcome.result)
+                failed = bool(refused) or not outcome.success or _tool_payload_is_error(raw)
+            except Exception as e:  # noqa: BLE001 — a tool crash must not end the loop
+                raw, failed = {"error": str(e)}, True
+            if failed:
+                reason = (
+                    outcome.error if outcome is not None and not outcome.success
+                    else raw.get("error") if isinstance(raw, dict) else raw
+                )
+                failures.append(f"{name}: {reason}")
             messages.append({
                 "role": "tool",
-                "tool_call_id": call_id,
-                "content": result_text,
+                "tool_call_id": call.get("id", ""),
+                "content": _format_tool_content(raw),
             })
+        return failures
 
-            if success:
-                results.append({"name": name, "success": True})
-
-        return results
-
-    def _build_messages(self) -> List[Dict[str, Any]]:
-        """Build initial messages for sub-agent."""
+    def _build_messages(self, tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Build initial messages for the sub-agent."""
         profile = self._profile
-        tool_desc = ", ".join(profile.allowed_tools)
-
+        if tools:
+            tool_line = "Your available tools: " + ", ".join(
+                t["function"]["name"] for t in tools
+            )
+        else:
+            tool_line = (
+                "You have NO tools. Answer from the instruction alone and do "
+                "not write tool-call markup."
+            )
         system_msg = (
             f"You are a {profile.display_name} sub-agent.\n"
             f"{profile.description}\n\n"
-            f"Your available tools: {tool_desc}\n\n"
+            f"{tool_line}\n\n"
             f"{SUBAGENT_CONTEXT_PROMPT}"
         )
-
         return [
             {"role": "system", "content": system_msg},
             {"role": "user", "content": self.instruction},
         ]
 
-    def _resolve_tools(self) -> Optional[List[Dict[str, Any]]]:
-        """Resolve tools available to this sub-agent from global registry."""
+    def _resolve_tools(self) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Return the preset's callable tool schemas and its unregistered tool names."""
         profile = self._profile
-        tool_reg = get_tool_registry()
-
+        registry = get_tool_registry()
+        denied = set(profile.tool_denylist)
         if "*" in profile.allowed_tools:
-            return None  # All tools
+            schemas = [
+                item for item in registry.get_tool_definitions()
+                if item["function"]["name"] not in denied
+            ]
+            return schemas, []
+        names = [n for n in profile.allowed_tools if n not in denied]
+        found = [(n, registry.get_tool(n)) for n in names]
+        return (
+            [tool.definition.to_openai_function() for _, tool in found if tool],
+            [n for n, tool in found if tool is None],
+        )
 
-        available = []
-        for name in profile.allowed_tools:
-            # ToolRegistry stores tools internally; try to get schema
-            try:
-                tool_def = tool_reg.get_tool(name)
-                if tool_def:
-                    available.append(tool_def.to_dict())
-            except Exception:
-                logger.debug(f"SubAgent: tool '{name}' not found in registry")
-                continue
+    @staticmethod
+    def _default_model() -> str:
+        """Provider default model, or ``""`` when none is configured."""
+        try:
+            from boarai.core.llm import get_llm_manager
 
-        return available if available else None
+            return get_llm_manager().default_model or ""
+        except Exception:  # noqa: BLE001 — no LLM configured yet
+            return ""
 
     def _make_llm_call(self):
         """Create the LLM call function for ThinkingEngine."""
@@ -463,7 +478,7 @@ class SubAgentSession:
                 },
                 kind="subagent",
                 model=getattr(self, "_model", "") or "unknown",
-                turns=getattr(self, "_turn_count", 0) or 1,
+                turns=self._turn_count or 1,
                 session_id=self.session_id,
                 agent_name=f"subagent:{self.preset_name}",
             )
@@ -591,7 +606,7 @@ def register_subagent_tool() -> None:
         """Handle subagent tool call."""
         session_id = getattr(ctx, "session_id", "") or ""
         agent_name = getattr(ctx, "agent_name", "default")
-        capped_turns = min(max_turns, 100)
+        # Turns are clamped to 1..100 by SubAgentSession / Delegation.
 
         if background:
             # Hand the work to the delegation pool and return immediately, so
@@ -602,7 +617,7 @@ def register_subagent_tool() -> None:
                 session_id,
                 preset,
                 instruction,
-                max_turns=capped_turns,
+                max_turns=max_turns,
                 parent_agent_name=agent_name,
             )
             payload = delegation.to_dict()
@@ -625,8 +640,9 @@ def register_subagent_tool() -> None:
             session_id=session_id,
             preset_name=preset,
             instruction=instruction,
-            max_turns=capped_turns,  # Cap at 100 (was 20)
+            max_turns=max_turns,
             parent_agent_name=agent_name,
+            run_id=getattr(ctx, "run_id", "") or "",
         )
 
         # Broadcast subagent start event for monitoring/auditing
@@ -724,45 +740,38 @@ def register_subagent_result_tool() -> None:
             delegation = pool.get(delegation_id)
             if delegation is None:
                 return _not_found(delegation_id)
-            payload = delegation.to_dict(include_result=delegation.is_terminal)
             if delegation.is_terminal:
                 delegation.consumed = True
-            return {
-                "content": json.dumps(payload, ensure_ascii=False, indent=2),
-                "metadata": {
-                    "type": "subagent_result",
+        else:
+            try:
+                delegation = await pool.await_result(
+                    delegation_id, timeout=max(1.0, float(timeout or 120.0)),
+                )
+            except KeyError:
+                return _not_found(delegation_id)
+            except asyncio.TimeoutError:
+                current = pool.get(delegation_id)
+                payload = {
                     "delegation_id": delegation_id,
-                    "status": delegation.status.value,
-                },
-            }
+                    "status": current.status.value if current else "unknown",
+                    "timed_out": True,
+                    "note": "Still running; call get_subagent_result again later.",
+                }
+                return {
+                    "content": json.dumps(payload, ensure_ascii=False, indent=2),
+                    "metadata": {"type": "subagent_result", "timed_out": True},
+                }
 
-        try:
-            delegation = await pool.await_result(
-                delegation_id, timeout=max(1.0, float(timeout or 120.0)),
-            )
-        except KeyError:
-            return _not_found(delegation_id)
-        except asyncio.TimeoutError:
-            current = pool.get(delegation_id)
-            payload = {
-                "delegation_id": delegation_id,
-                "status": current.status.value if current else "unknown",
-                "timed_out": True,
-                "note": "Still running; call get_subagent_result again later.",
-            }
-            return {
-                "content": json.dumps(payload, ensure_ascii=False, indent=2),
-                "metadata": {"type": "subagent_result", "timed_out": True},
-            }
-
-        payload = delegation.to_dict(include_result=True)
+        payload = delegation.to_dict(include_result=delegation.is_terminal)
         return {
             "content": json.dumps(payload, ensure_ascii=False, indent=2),
             "metadata": {
                 "type": "subagent_result",
                 "delegation_id": delegation_id,
                 "status": delegation.status.value,
-                "success": delegation.status.value == "completed",
+                # "completed" only means the child returned; trust its own verdict.
+                "success": delegation.status.value == "completed"
+                and bool((delegation.result or {}).get("success", True)),
             },
         }
 

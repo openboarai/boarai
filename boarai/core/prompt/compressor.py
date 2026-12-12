@@ -83,45 +83,66 @@ class InsertThenCompress:
         )
         return history_content >= 2048  # Compress when raw history > 2K tokens
 
+    @staticmethod
+    def _extract_json(text: str) -> str:
+        """Pull the first JSON object out of an LLM response that may have prose."""
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            return text[start : end + 1]
+        return text
+
+    @staticmethod
+    def _fix_common_json_issues(raw: str) -> str:
+        """Patch trailing commas before } or ] (a common LLM defect).
+
+        Bare newlines inside strings are NOT rewritten: the previous regex
+        corrupted valid pretty-printed JSON by matching across string
+        boundaries. Trailing commas are the defect worth repairing safely.
+        """
+        import re as _re
+
+        return _re.sub(r",(\s*[}\]])", r"\1", raw)
+
     def _parse_summary(self, llm_content: str) -> Optional[Dict[str, Any]]:
         """Parse LLM's compression response (v3 JSON schema)."""
-        default = {
-            "new_background": "",
-            "new_decisions": "",
-            "new_preferences": "",
-            "referenced_files": "",
-            "updated_task": None,
-        }
-
         stripped = llm_content.strip()
-        # Robust markdown code block stripping (handles ```json, ```, etc.)
+        # Strip markdown code fences (```json, ```, etc.)
         import re as _re
         stripped = _re.sub(r'^```[a-zA-Z]*\s*\n', '', stripped)
         stripped = _re.sub(r'\n```\s*$', '', stripped)
 
-        try:
-            data = json.loads(stripped)
-            if isinstance(data, dict):
-                result = {
-                    "new_background": str(data.get("new_background", "")),
-                    "new_decisions": str(data.get("new_decisions", "")),
-                    "new_preferences": str(data.get("new_preferences", "")),
-                    "referenced_files": str(data.get("referenced_files", "")),
-                }
-                ts = data.get("updated_task")
-                if isinstance(ts, dict) and ts:
-                    result["updated_task"] = {
-                        "goal": str(ts.get("goal", "")),
-                        "current_step": str(ts.get("current_step", "")),
-                        "working_files": ts.get("working_files", []) if isinstance(ts.get("working_files"), list) else [],
-                        "decisions": ts.get("decisions", []) if isinstance(ts.get("decisions"), list) else [],
-                        "completed": ts.get("completed", []) if isinstance(ts.get("completed"), list) else [],
-                        "is_blocked": bool(ts.get("is_blocked", False)),
-                    }
-                return result
-        except (json.JSONDecodeError, TypeError) as e:
-            logger.warning(f"Compression summary JSON parse failed ({e}).")
+        # Attempt 1: parse as-is.
+        # Attempt 2: extract JSON body (drop surrounding prose).
+        # Attempt 3: also patch common LLM JSON defects.
+        candidates = [stripped, self._extract_json(stripped)]
+        candidates.append(self._fix_common_json_issues(candidates[1]))
 
+        for candidate in candidates:
+            try:
+                data = json.loads(candidate)
+                if isinstance(data, dict):
+                    result = {
+                        "new_background": str(data.get("new_background", "")),
+                        "new_decisions": str(data.get("new_decisions", "")),
+                        "new_preferences": str(data.get("new_preferences", "")),
+                        "referenced_files": str(data.get("referenced_files", "")),
+                    }
+                    ts = data.get("updated_task")
+                    if isinstance(ts, dict) and ts:
+                        result["updated_task"] = {
+                            "goal": str(ts.get("goal", "")),
+                            "current_step": str(ts.get("current_step", "")),
+                            "working_files": ts.get("working_files", []) if isinstance(ts.get("working_files"), list) else [],
+                            "decisions": ts.get("decisions", []) if isinstance(ts.get("decisions"), list) else [],
+                            "completed": ts.get("completed", []) if isinstance(ts.get("completed"), list) else [],
+                            "is_blocked": bool(ts.get("is_blocked", False)),
+                        }
+                    return result
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.debug("Compression JSON candidate failed: %s", e)
+
+        logger.warning("Compression summary JSON parse failed after all attempts.")
         return None
 
     def render_summary(self, data: Dict[str, Any]) -> str:
@@ -167,10 +188,6 @@ class InsertThenCompress:
 
         return "\n".join(parts).rstrip() + "\n"
 
-    def make_summary(self, data: Dict[str, Any]) -> str:
-        """Convenience alias for render_summary."""
-        return self.render_summary(data)
-
     def _build_compression_messages(
         self,
         zone1_zone2: List[Dict[str, str]],
@@ -191,13 +208,16 @@ class InsertThenCompress:
         model: Optional[str] = None,
         memory_context: Optional[Dict[str, str]] = None,
         task_context: Optional[Dict[str, Any]] = None,
+        previous_summary: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """Execute Insert-then-Compress."""
-        # Inject memory + task into instruction
+        """Execute Insert-then-Compress (cumulative: merges previous_summary)."""
+        # Inject memory + task + previous summary into instruction
         mc = memory_context or {}
         tc = task_context or {}
         instruction = self._compress_instruction
         instruction = instruction.replace(
+            "{previous_summary}", previous_summary or "(none — first compression)"
+        ).replace(
             "{existing_decisions}", mc.get("decisions", "none")
         ).replace(
             "{existing_preferences}", mc.get("preferences", "none")
@@ -225,8 +245,16 @@ class InsertThenCompress:
             messages=messages,
             model=model,
             temperature=0.3,
-            max_tokens=1024,
+            max_tokens=4096,
         )
+
+        # A truncated summary is an incomplete checkpoint — never commit it.
+        if (getattr(response, "finish_reason", "") or "").lower() == "length":
+            logger.warning(
+                "Compression summary truncated (finish_reason=length); "
+                "discarding partial output",
+            )
+            return None
 
         data = self._parse_summary(response.content)
         if data is None:

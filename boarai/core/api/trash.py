@@ -71,23 +71,13 @@ class TrashAPIHandler:
             )
         if entry.get("type") == "memory":
             # Memory entries are stored as JSON payloads; restore via memory manager.
-            payload = await self.manager.read_trash_payload(trash_id)
-            if not payload:
+            ok, reason = await self.manager.restore_memory(trash_id)
+            if not ok:
+                status = 500 if reason == "Memory manager unavailable" else 400
                 return web.json_response(
-                    {"success": False, "error": {"message": "Trashed memory payload missing"}},
-                    status=400,
+                    {"success": False, "error": {"message": reason}},
+                    status=status,
                 )
-            from boarai.core.memory import get_memory_manager
-            mm = get_memory_manager()
-            if not mm:
-                return web.json_response(
-                    {"success": False, "error": {"message": "Memory manager unavailable"}},
-                    status=500,
-                )
-            ok = await mm.restore_entry(payload)
-            if ok:
-                # Clean up the trash copy + index entry
-                await self.manager.purge(trash_id)
         else:
             # Reset distill mode on restore (only if not already distilled)
             await self.manager.reset_distill_mode(trash_id)

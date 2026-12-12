@@ -361,6 +361,13 @@ const BoarAiStore = {
           if (msg.type === 'fs.changed' && this.onFsChanged) {
             this.onFsChanged(msg.payload?.path, msg.payload?.mtime ?? null);
           }
+          // Compression committed (idle or manual): refresh the context bar.
+          if (msg.type === 'prompt.compressed' && this.onCompressed) {
+            this.onCompressed(
+              msg.payload?.session_id,
+              msg.payload?.estimated_context_tokens ?? null,
+            );
+          }
           // Server-side single-point status collection (30s broadcast):
           // replaces per-tab /api/status polling. The statusbar consumes it;
           // state.lastSystemSnapshot lets late-mounted components seed from it.
@@ -620,6 +627,7 @@ const BoarAiStore = {
           compressed_summary: session.compressed_summary_preview
             || session.compressed_summary || null,
           compression_count: session.compression_count || 0,
+          compact_boundary_seq: session.compact_boundary_seq || 0,
           created_at: session.created_at || '',
           updated_at: session.updated_at || '',
         };

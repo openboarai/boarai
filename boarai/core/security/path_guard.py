@@ -125,6 +125,10 @@ class PathGuard:
             return _allow("Session workspace path")
         if self._matches_any(resolved, self._forbidden_write):
             return _confirm(f"Sensitive write target: {self._shorten(resolved)}")
+        if self._in_temp_dir(resolved):
+            # The configured temp dir is a sandbox writable root for shell
+            # tools; file tools must agree or the two families disagree.
+            return _allow("Temp dir path")
         if self._in_workspace(resolved):
             return _allow()
         if self._config.allow_external_write:
@@ -207,6 +211,16 @@ class PathGuard:
             return True
         except ValueError:
             return False
+
+    def _in_temp_dir(self, resolved: Path) -> bool:
+        """True when the path is under the configured temp dir."""
+        try:
+            from boarai.core.security.path_utils import get_temp_dir
+
+            temp = get_temp_dir()
+        except Exception:  # noqa: BLE001 — an unresolvable temp dir grants nothing
+            return False
+        return temp is not None and resolved.is_relative_to(temp)
 
     @staticmethod
     def _is_session_workspace_path(resolved: Path) -> bool:

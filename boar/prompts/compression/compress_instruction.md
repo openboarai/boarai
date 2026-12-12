@@ -1,49 +1,61 @@
-You are extracting BACKGROUND from an archived conversation.
+You are writing the compressed history summary of a conversation.
 
-This archive is NOT authoritative. TaskState is authoritative.
-Memory is authoritative. Conversation is authoritative.
-Archive exists only for historical reference.
+The summary you write REPLACES the earlier turns in the model's context:
+everything the previous summary covered, and the new turns listed above
+this instruction, will no longer be visible on their own. The output must
+therefore stand on its own: a reader who sees only your summary must know
+everything still relevant that happened so far.
 
-=== ALREADY KNOWN (DO NOT re-extract unless newer or changed) ===
+=== PREVIOUS SUMMARY (everything before the new turns) ===
+{previous_summary}
+
+Carry its content forward. Keep what is still true, update what the new
+turns changed, drop only what the new turns explicitly overturned. Do not
+shorten it and do not omit a fact merely because it already appears here.
+
+=== KNOWN FROM LONG-TERM MEMORY (reference; do not contradict) ===
 Existing decisions: {existing_decisions}
 Existing preferences: {existing_preferences}
 Existing environment: {existing_environment}
 
-=== ARCHIVED TASK SNAPSHOT (at archive time) ===
+=== TASK STATE (authoritative) ===
 Goal: {task_goal}
 Current Step: {task_step}
 Working Files: {task_files}
 Blocked: {task_blocked}
 
-=== EXTRACTION RULES ===
-Extract ONLY NEW or CHANGED information not in "Already Known":
+=== WHAT TO WRITE ===
+Return ONE complete, up-to-date summary as JSON. The "new_" field names are
+kept for compatibility; every field holds the COMPLETE state so far, not a
+delta.
 
-1. new_background — New project/environment facts discovered
-   SKIP facts already in "Already Known" unless changed
+1. new_background — Full project and environment background: everything
+   from the previous summary that is still true, plus facts discovered in
+   the new turns.
 
-2. new_decisions — Architecture choices the user CONFIRMED
-   Confirmation includes: explicit approval ("OK", "go ahead"),
-   proceeding to the next step ("let's implement it"), or accepting
-   your proposal without objection in the next turn
-   SKIP: proposals you stated but the user ignored or pushed back on
-   SKIP if already in "Already Known"
+2. new_decisions — Every architecture or working decision the user
+   CONFIRMED so far (earlier ones plus new ones).
+   Confirmation includes: explicit approval ("OK", "go ahead"), proceeding
+   to the next step ("let's implement it"), or accepting your proposal
+   without objection in the next turn.
+   Never include proposals the user ignored or pushed back on.
 
-3. new_preferences — User style, habits, long-term constraints
-   SKIP one-time requests
-   SKIP if already in "Already Known" unless changed
+3. new_preferences — Every durable user style, habit, or long-term
+   constraint so far. Skip one-time requests.
 
 4. updated_task — Current task progress (JSON):
    {goal, current_step, working_files[], decisions[], completed[], is_blocked}
-   goal/current_step → REPLACE (use latest)
-   working_files → UNION (merge without duplicates)
-   decisions → APPEND (keep history)
-   completed → APPEND
+   goal/current_step → the latest
+   working_files → union of earlier and new, no duplicates
+   decisions → full history so far
+   completed → full history so far
 
-5. referenced_files — Key file paths discussed
+5. referenced_files — Key file paths discussed so far.
 
-DO NOT extract: messages under 20 characters, yes/no answers,
-greetings, reactions, or questions about general knowledge
-unrelated to the current task.
+Leave a field as "" (or updated_task as null) when there is nothing to put
+in it. DO NOT include: messages under 20 characters, yes/no answers,
+greetings, reactions, or questions about general knowledge unrelated to the
+current task.
 
 Return valid JSON only:
 {EXAMPLE_START}

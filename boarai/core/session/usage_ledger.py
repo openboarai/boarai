@@ -134,13 +134,18 @@ class UsageLedger:
         session_title: str = "",
         agent_name: str = "default",
         turns: int = 1,
+        context_tokens: int = 0,
     ) -> None:
-        """Record usage from auxiliary LLM calls (compression, subagent, distillation) that bypass the run executor."""
-        if not usage:
-            return
+        """Record usage from auxiliary LLM calls (compression, subagent, distillation) that bypass the run executor.
+
+        ``context_tokens`` is the estimated size of the NEXT request after
+        this call (e.g. post-compression projection); 0 leaves the dashboard
+        reading the previous real measurement.
+        """
+        usage = usage or {}
         prompt = int(usage.get("prompt_tokens", 0) or 0)
         completion = int(usage.get("completion_tokens", 0) or 0)
-        if prompt <= 0 and completion <= 0:
+        if prompt <= 0 and completion <= 0 and context_tokens <= 0:
             return
         cache_read = int(
             usage.get("cached_tokens", 0)
@@ -163,7 +168,10 @@ class UsageLedger:
             "cache_creation_tokens": int(
                 usage.get("cache_creation_input_tokens", 0) or 0
             ),
-            "context_tokens": 0,
+            "context_tokens": int(context_tokens or 0),
+            # The row's context_tokens is a projection estimate, not a
+            # measurement of this call (which had no provider usage to book).
+            "context_estimated": bool(context_tokens) and not (prompt or completion),
             "turns": turns,
             "status": kind,
         })

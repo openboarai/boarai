@@ -18,6 +18,7 @@ from boarai.core.extension.tool import (
     tool,
 )
 
+from boarai.core.task.status import TaskStatus
 from boarai.core.task.timeutil import parse_iso_datetime
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,7 @@ async def task_create(ctx, **kwargs) -> Dict:
       parameters=[
           ToolParameter(name="task_id", type="string", required=True, description="Task ID"),
           ToolParameter(name="status", type="string", required=False, description="New status",
-                        enum=["pending", "running", "completed", "failed", "cancelled", "paused"]),
+                        enum=["pending", "completed", "failed", "cancelled", "paused"]),
           ToolParameter(name="progress", type="number", required=False, description="Progress 0.0-1.0 (or 0-100 integer)"),
           ToolParameter(name="result", type="string", required=False, description="Result text"),
       ])
@@ -117,21 +118,32 @@ async def task_update(ctx, **kwargs) -> Dict:
     tm = _get_tm(ctx)
     if not tm:
         return {"error": "Task system is not available in this environment."}
+    task_id = kwargs.get("task_id", "")
+    task = await tm.get_task(task_id)
+    if not task:
+        return {"error": f"Task not found: {task_id}"}
+
+    status = kwargs.get("status")
+    if task.status.is_terminal:
+        return {"error": f"Task {task_id} is already {task.status.value} (a final "
+                         "state); its progress and result are frozen. Use "
+                         "action='execute' to run it again."}
+    if status in ("running", "queued"):
+        return {"error": f"Status '{status}' is set by the executor; use "
+                         "action='execute' instead."}
 
     progress = kwargs.get("progress")
     if progress is not None:
+        if isinstance(progress, bool) or not isinstance(progress, (int, float)):
+            return {"error": "Invalid progress: must be a number (0.0-1.0, or 0-100)"}
         if isinstance(progress, int) and progress > 1:
             progress = progress / 100.0
         progress = max(0.0, min(1.0, float(progress)))
-        kwargs["progress"] = progress
 
-    t = await tm.update_task(
-        task_id=kwargs.get("task_id", ""),
-        status=kwargs.get("status"),
-        progress=kwargs.get("progress"),
-        result=kwargs.get("result"),
-    )
-    return {"task_id": t.task_id, "status": t.status.value, "progress": t.progress}
+    fields = {k: v for k, v in (("status", status), ("progress", progress),
+                                ("result", kwargs.get("result"))) if v is not None}
+    t = await tm.update_task(task_id, **fields)
+    return {"task_id": task_id, "status": t.status.value, "progress": t.progress}
 
 
 # --- List ---
@@ -145,20 +157,25 @@ async def task_update(ctx, **kwargs) -> Dict:
                         enum=["pending", "queued", "running", "completed", "failed", "cancelled", "paused"],
                         description="Filter by status"),
           ToolParameter(name="kind", type="string", required=False, description="ai or script", enum=["ai", "script"]),
+          ToolParameter(name="parent_task_id", type="string", required=False,
+                        description="Only list the sub-tasks of this parent task"),
           ToolParameter(name="limit", type="integer", required=False, default=50, description="Max results"),
       ])
 async def task_list(ctx, **kwargs) -> Dict:
     tm = _get_tm(ctx)
     if not tm:
         return {"error": "Task system is not available in this environment."}
+    parent = kwargs.get("parent_task_id") or None
     tasks = await tm.list_tasks(
         session_id=kwargs.get("session_id"), status=kwargs.get("status"),
         kind=kwargs.get("kind"), limit=kwargs.get("limit", 50),
+        parent_task_id=parent, include_subtasks=parent is None,
     )
     return {
         "tasks": [
             {"task_id": t.task_id, "title": t.title, "status": t.status.value,
-             "kind": t.kind.value, "progress": t.progress}
+             "kind": t.kind.value, "progress": t.progress,
+             "parent_task_id": t.parent_task_id}
             for t in tasks
         ],
         "total": len(tasks),
@@ -206,8 +223,18 @@ async def task_execute(ctx, **kwargs) -> Dict:
     tm = _get_tm(ctx)
     if not tm:
         return {"error": "Task system is not available in this environment."}
-    t = await tm.execute_task(kwargs.get("task_id", ""))
-    return {"task_id": t.task_id, "status": t.status.value}
+    task_id = kwargs.get("task_id", "")
+    task = await tm.get_task(task_id)
+    if not task:
+        return {"error": f"Task not found: {task_id}"}
+    if task.status in (TaskStatus.RUNNING, TaskStatus.QUEUED):
+        return {"task_id": task_id, "status": task.status.value,
+                "note": "Already in flight; nothing to start."}
+    t = await tm.execute_task(task_id)
+    out = {"task_id": t.task_id, "status": t.status.value}
+    if task.status.is_terminal:
+        out["note"] = f"Task was {task.status.value}; running it again in the background."
+    return out
 
 
 # --- Cancel ---
@@ -239,12 +266,10 @@ async def task_complete_step(ctx, **kwargs) -> Dict:
     tm = _get_tm(ctx)
     if not tm:
         return {"error": "Task system is not available in this environment."}
-    await tm.complete_step(
-        kwargs.get("task_id", ""),
-        kwargs.get("step_id", 0),
-        kwargs.get("result", ""),
-    )
-    return {"task_id": kwargs.get("task_id"), "step_id": kwargs.get("step_id"), "status": "completed"}
+    step_id = kwargs.get("step_id", 0)
+    if not await tm.complete_step(task_id, step_id, kwargs.get("result", "")):
+        return {"error": f"Step {step_id} not found in task {kwargs.get('task_id')}"}
+    return {"task_id": kwargs.get("task_id"), "step_id": step_id, "status": "completed"}
 
 
 # --- Create Sub-Task ---
@@ -265,6 +290,9 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
     tm = _get_tm(ctx)
     if not tm:
         return {"error": "Task system is not available in this environment."}
+    parent = await tm.get_task(kwargs.get("parent_task_id", ""))
+    if not parent:
+        return {"error": f"Parent task not found: {kwargs.get('parent_task_id')}"}
     t = await tm.create_sub_task(
         parent_task_id=kwargs.get("parent_task_id", ""),
         title=kwargs.get("title", ""),
@@ -273,7 +301,10 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
         script_path=kwargs.get("script_path"),
         prompt=kwargs.get("prompt"),
     )
-    return {"sub_task_id": t.task_id, "title": t.title, "status": t.status.value}
+    return {"sub_task_id": t.task_id, "title": t.title, "status": t.status.value,
+            "parent_task_id": t.parent_task_id, "parent_status": parent.status.value,
+            "note": "The parent waits for its sub-tasks: call action='execute' on "
+                    "the parent to run the pending ones first."}
 
 
 # --- Aggregate: the ONLY LLM-facing task tool ---
@@ -283,10 +314,13 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
           "Background task system: persistent AI jobs that survive this chat "
           "(for deferred or asynchronous work — not for tracking the current "
           "conversation). Actions: create (title, optional description/prompt/"
-          "steps; execute_now to run immediately) | update | list | execute "
-          "(start a pending task) | cancel (stop a running task and its "
-          "sub-tasks) | create_sub (child task; parent pauses until children "
-          "finish)."
+          "steps; execute_now to run immediately) | update (progress/result, or "
+          "status for a task that is not finished yet; a finished task only "
+          "changes by running it again) | list (root tasks with their sub-tasks; "
+          "parent_task_id lists one parent's sub-tasks) | execute (start a "
+          "pending task, or run a finished one again) | cancel (stop a running "
+          "task and its sub-tasks) | create_sub (child task; the parent waits "
+          "for its sub-tasks once it is executed)."
       ),
       security_profile=SecurityProfile.NONE,
       compress_strategy=CompressStrategy.DEFAULT,
@@ -298,7 +332,8 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
           ToolParameter(name="task_id", type="string", required=False,
                         description="Task ID (update/execute/cancel)"),
           ToolParameter(name="parent_task_id", type="string", required=False,
-                        description="Parent task ID (create_sub)"),
+                        description="Parent task ID (create_sub), or a parent whose "
+                                    "sub-tasks to list (list)"),
           ToolParameter(name="title", type="string", required=False,
                         description="Task title (create/create_sub)"),
           ToolParameter(name="description", type="string", required=False,
@@ -308,7 +343,7 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
           ToolParameter(name="steps", type="array", required=False,
                         description="Step objects [{title, description}] (create)"),
           ToolParameter(name="status", type="string", required=False,
-                        enum=["pending", "running", "completed", "failed", "cancelled", "paused"],
+                        enum=["pending", "queued", "running", "completed", "failed", "cancelled", "paused"],
                         description="New status (update) or status filter (list)"),
           ToolParameter(name="progress", type="number", required=False,
                         description="Progress 0.0-1.0 (update)"),

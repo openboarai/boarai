@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from boarai.core.extension.tool import (
     CompressStrategy,
@@ -883,6 +883,25 @@ def _build_not_found_error(content: str, old_string: str, filepath: str) -> str:
     )
 
 
+DEFAULT_READ_LINES = 500
+
+
+def _check_read_range(offset: Any, limit: Any) -> Optional[str]:
+    """Validate file_read offset/limit; return an error message or None."""
+    for name, value in (("offset", offset), ("limit", limit)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            shown = "null" if value is None else f"{type(value).__name__} {value!r}"
+            return (f"Invalid {name}: expected an integer, got "
+                    f"{shown[:80]}. Pass a whole number without quotes.")
+    if offset < 0:
+        return (f"Invalid offset: {offset} must be 0 or greater "
+                f"(it is a 0-based line index, not a relative position)")
+    if limit < 1:
+        return (f"Invalid limit: {limit} must be 1 or greater; "
+                f"omit it to read up to {DEFAULT_READ_LINES} lines")
+    return None
+
+
 # ========== TOOL DEFINITIONS ==========
 
 
@@ -902,9 +921,9 @@ def _build_not_found_error(content: str, old_string: str, filepath: str) -> str:
           ToolParameter(name="path", type="string", required=True,
                         description="File path (workspace-relative ok)"),
           ToolParameter(name="offset", type="integer", required=False, default=0,
-                        description="Line number to start reading from (0-based)"),
+                        description="Line number to start reading from (0-based, must be >= 0)"),
           ToolParameter(name="limit", type="integer", required=False, default=500,
-                        description="Max number of lines to read"),
+                        description="Max number of lines to read (must be >= 1)"),
           ToolParameter(name="question", type="string", required=False, default="",
                         description="For image files only: a specific question "
                                     "about the image, answered by the vision "
@@ -919,6 +938,10 @@ async def file_read(ctx, path: str, offset: int = 0, limit: int = 500,
         return {"error": f"File not found: {path}"}
     if not safe.is_file():
         return {"error": f"Not a file: {path}"}
+
+    range_error = _check_read_range(offset, limit)
+    if range_error:
+        return {"error": range_error}
 
     # Size check
     file_size = safe.stat().st_size
@@ -949,9 +972,13 @@ async def file_read(ctx, path: str, offset: int = 0, limit: int = 500,
             return {
                 "content": "", "path": _rel_path(ctx, safe),
                 "total_lines": total_lines, "lines_read": 0,
-                "note": f"offset {offset} exceeds total lines {total_lines}",
+                "encoding": encoding,
+                "note": (f"offset {offset} is out of range: the file has "
+                         f"{total_lines} line(s); valid offset is 0-{total_lines - 1}"),
             }
 
+        # offset >= 0 and limit >= 1 are enforced above, so the slice can
+        # never fall back to Python's negative-index semantics.
         sliced = lines[offset:offset + limit]
         numbered = [f"{offset + i + 1:>6}|{line}" for i, line in enumerate(sliced)]
         result = "\n".join(numbered)
@@ -1111,9 +1138,79 @@ async def file_delete(ctx, path: str) -> Dict:
 
 # ---- file_glob: filename pattern search ----
 
+#: Directory entries examined per file_glob call (keeps huge trees bounded).
+MAX_GLOB_ENTRIES = 50000
+#: Upper bound for file_glob's max_results.
+MAX_GLOB_RESULTS = 1000
+
+
+def _glob_regex(pattern: str) -> "re.Pattern[str]":
+    """Translate a glob (``**``, ``*``, ``?``, ``[...]``) into an anchored regex."""
+    out: List[str] = []
+    i, size = 0, len(pattern)
+    while i < size:
+        ch = pattern[i]
+        if ch == "*":
+            deep = pattern.startswith("**", i)
+            i += 2 if deep else 1
+            if deep and pattern.startswith("/", i):
+                i += 1
+                out.append("(?:[^/]+/)*")  # "**/" spans zero or more directories
+            else:
+                out.append(".*" if deep else "[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        elif ch == "[":
+            end = pattern.find("]", i + 2)
+            if end < 0:
+                out.append(re.escape(ch))
+                i += 1
+                continue
+            body = pattern[i + 1:end]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            out.append("[" + body + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def _scan_files(root: str, state: Dict[str, int]) -> Iterator[os.DirEntry]:
+    """Yield regular files below root, never entering excluded dirs or links."""
+    stack = [root]
+    while stack:
+        try:
+            entries = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                state["entries"] += 1
+                if state["entries"] > MAX_GLOB_ENTRIES:
+                    state["limited"] = 1
+                    return
+                try:
+                    # DirEntry facts come from the directory listing: no extra syscall.
+                    is_junction = getattr(entry, "is_junction", None)
+                    if entry.is_symlink() or (is_junction and is_junction()):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in EXCLUDED_DIRS:
+                            stack.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        yield entry
+                except OSError:
+                    continue
+
+
 @tool(name="file_glob",
-      description="Find files by glob pattern ('**/*.py', 'src/**/*.ts'); newest first. "
-                  "Skips .git/node_modules/__pycache__ and binary files.",
+      description="Find files by glob pattern ('**/*.py', 'src/**/*.ts'); newest "
+                  "first, same-mtime files by path. 'dir/**' lists everything "
+                  "under dir. Skips .git/node_modules/__pycache__ and binary files. "
+                  "Reports truncated=true when matches or the scan were cut off.",
       security_profile=SecurityProfile.FILE_READ,
       path_param="path",
       compress_strategy=CompressStrategy.LIST,
@@ -1124,62 +1221,81 @@ async def file_delete(ctx, path: str) -> Dict:
           ToolParameter(name="path", type="string", required=False, default=".",
                         description="Subdirectory to search in"),
           ToolParameter(name="max_results", type="integer", required=False, default=50,
-                        description="Max number of results to return"),
+                        description=f"Max number of results to return (1-{MAX_GLOB_RESULTS})"),
       ])
 async def file_glob(ctx, pattern: str, path: str = ".", max_results: int = 50) -> Dict:
-    # Default search root = session workspace (fallback project_root), matching
-    # file_read / file_write / shell_execute. The old code hardcoded
-    # project_root, so a workspace-scoped session's `file_glob "*"` leaked the
-    # entire install root and contradicted `dir /b` (empty workspace).
+    """List files matching a glob, newest first."""
     root = _workspace_root(ctx)
     if not root:
         return {"error": "Session workspace not set"}
+    if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > 256:
+        return {"error": "Invalid pattern: a non-empty glob of at most 256 characters is required"}
+    if isinstance(max_results, bool) or not isinstance(max_results, int) or max_results < 1:
+        return {"error": "Invalid max_results: must be an integer >= 1"}
+    if max_results > MAX_GLOB_RESULTS:
+        return {"error": f"Invalid max_results: at most {MAX_GLOB_RESULTS}"}
+
     search_dir = root if path == "." else (root / path)
-    if not search_dir.exists() or not search_dir.is_dir():
+    if not search_dir.is_dir():
         return {"error": f"Directory not found: {path}"}
 
-    results: List[Dict[str, Any]] = []
-    try:
-        for f in search_dir.rglob(pattern):
-            if len(results) >= max_results:
-                break
-            # Skip excluded directories
-            parts = f.relative_to(search_dir).parts
-            if _should_exclude_dir(parts):
+    spec = pattern.strip().replace("\\", "/")
+    rx = _glob_regex(spec)
+    if "/" not in spec:
+        # A bare name pattern ("*.py") matches the file name at any depth.
+        rx = re.compile("^(?:[^/]+/)*" + rx.pattern[1:])
+    root_base = os.path.normpath(str(root))
+    search_base = os.path.normpath(str(search_dir))
+    prefix = os.path.relpath(search_base, root_base).replace("\\", "/")
+    state = {"entries": 0, "limited": 0}
+    matches: List[Tuple[float, str]] = []  # (-mtime, path): newest first, path breaks ties
+    top_level: List[Tuple[float, str]] = []
+
+    binary_suffixes = BINARY_EXTENSIONS
+    cut = len(search_base)
+
+    def _collect() -> None:
+        for entry in _scan_files(search_base, state):
+            rel = entry.path[cut:].lstrip("\\/")
+            if "\\" in rel:
+                rel = rel.replace("\\", "/")
+            if not rx.match(rel) or os.path.splitext(rel)[1].lower() in binary_suffixes:
                 continue
-            if f.is_file() and not _is_binary_path(f):
-                try:
-                    mtime = f.stat().st_mtime
-                except OSError:
-                    mtime = 0
-                results.append({"path": _rel_path(ctx, f), "mtime": mtime})
+            try:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                mtime = 0.0
+            hit = (-mtime, f"{prefix}/{rel}" if prefix != "." else rel)
+            matches.append(hit)
+            if "/" not in rel:
+                top_level.append(hit)
 
-        if not results and "*" in pattern:
-            # Simple pattern like "*.py" → auto-expand to recursive
-            expanded = f"**/{pattern}"
-            for f in search_dir.rglob(expanded):
-                if len(results) >= max_results:
-                    break
-                parts = f.relative_to(search_dir).parts
-                if _should_exclude_dir(parts):
-                    continue
-                if f.is_file() and not _is_binary_path(f):
-                    try:
-                        mtime = f.stat().st_mtime
-                    except OSError:
-                        mtime = 0
-                    results.append({"path": _rel_path(ctx, f), "mtime": mtime})
-
-        # Sort by mtime descending
-        results.sort(key=lambda r: r["mtime"], reverse=True)
-
-        # Strip mtime from output (just keep paths sorted)
-        return {
-            "results": [{"path": r["path"]} for r in results],
-            "count": len(results),
-        }
+    try:
+        await asyncio.to_thread(_collect)
     except Exception as e:
         return {"error": f"Glob failed: {e}"}
+
+    # A bare pattern keeps its top-level matches when it has any (legacy glob).
+    hits = top_level or matches
+    hits.sort()
+    total = len(hits)
+    page = hits[:max_results]
+    out: Dict[str, Any] = {
+        "results": [{"path": rel} for _, rel in page],
+        "count": len(page),
+        "total_matches": total,
+        "truncated": total > max_results or bool(state["limited"]),
+    }
+    if total > max_results:
+        out["note"] = (
+            f"{total - max_results} more matches omitted; narrow the pattern or "
+            f"raise max_results (max {MAX_GLOB_RESULTS})"
+        )
+    elif state["limited"]:
+        out["note"] = (
+            f"Scan stopped after {MAX_GLOB_ENTRIES} entries; results may be incomplete"
+        )
+    return out
 
 
 # ---- file_grep: content search with context ----
@@ -1437,7 +1553,8 @@ async def file_search(ctx, pattern: str, path: str = ".", max_results: int = 20)
     glob_result = await file_glob(ctx, pattern=pattern, path=path, max_results=max_results)
     if not glob_result.get("error") and glob_result.get("count", 0) > 0:
         return {"results": glob_result["results"], "count": glob_result["count"],
-                "mode": "glob"}
+                "mode": "glob", "truncated": glob_result.get("truncated", False),
+                **({"note": glob_result["note"]} if glob_result.get("note") else {})}
 
     # Fall back to content grep
     grep_result = await file_grep(ctx, pattern=pattern, path=path, max_results=max_results)
@@ -1681,12 +1798,15 @@ async def trash_restore(ctx, trash_id: str) -> Dict:
             return {"error": f"Trash entry not found: {trash_id}"}
 
         if entry.get("type") == "memory":
-            # Memory entries are JSON payloads restored by the core memory
-            # manager. Extensions must not import core.memory (whitelist
-            # boundary) — restore via the trash API or WebUI data page instead.
-            return {"error": "Memory entries cannot be restored by this tool "
-                             "(whitelist boundary). Use the WebUI data page or "
-                             f"POST /api/trash/{trash_id}/restore."}
+            ok, reason = await tm.restore_memory(trash_id)
+            if not ok:
+                return {"error": f"Restore failed for {trash_id}: {reason}"}
+            return {
+                "status": "restored",
+                "trash_id": trash_id,
+                "type": "memory",
+                "entry_id": (entry.get("metadata") or {}).get("entry_id", ""),
+            }
 
         # Reset distill mode so restored sessions/agents aren't distilled again.
         await tm.reset_distill_mode(trash_id)
@@ -1708,9 +1828,10 @@ async def trash_restore(ctx, trash_id: str) -> Dict:
 
 @tool(name="trash_manager",
       description=(
-          "Recycle bin: list trashed items (files, sessions, agents) or restore "
-          "one to its original location (fails if that path is now occupied). "
-          "Use action='list' first to find the trash_id."
+          "Recycle bin: list trashed items (files, sessions, agents, soft-deleted "
+          "memory entries) or restore one to where it came from (files fail if "
+          "that path is now occupied). Use action='list' first to find the "
+          "trash_id; item_type='memory' lists forgotten memories."
       ),
       security_profile=SecurityProfile.FILE_WRITE,
       compress_strategy=CompressStrategy.DEFAULT,
@@ -1722,7 +1843,7 @@ async def trash_restore(ctx, trash_id: str) -> Dict:
           ToolParameter(name="trash_id", type="string", required=False,
                         description="Entry id to restore (from list)"),
           ToolParameter(name="item_type", type="string", required=False, default="",
-                        description="Filter: 'file', 'session', 'agent', or '' for all"),
+                        description="Filter: 'file', 'session', 'agent', 'memory', or '' for all"),
           ToolParameter(name="limit", type="integer", required=False, default=30,
                         description="Max entries to list"),
       ])

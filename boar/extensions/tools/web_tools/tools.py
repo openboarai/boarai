@@ -14,25 +14,20 @@ Design decisions:
     per-engine circuit breaker) are adapted from the openclacky project, which
     proved they are required for key-free scraping to stay reliable.
   * **Truncate-and-store without the file_read tool.** ``web_fetch`` keeps the
-    full extracted text in ``.boarai/cache/web/`` (JSON, 30 min TTL) and
-    returns a window starting at ``offset``. To read on, the model simply
-    calls ``web_fetch(url, offset=N)`` again — the cached copy is sliced,
-    never refetched. No file-system tools are involved.
+    full extracted text in the data-dir web cache (JSON, 30 min TTL) and
+    returns a window starting at ``offset``; call again with ``offset=N`` to
+    read on without refetching.
   * **SSRF protection**: only globally routable HTTP(S) targets are fetched;
-    every redirect is revalidated and DNS results are pinned for direct fetches.
-    The external Reader relay is disabled unless explicitly opted in.
+    every redirect is revalidated and DNS results are pinned. The external
+    Reader relay is disabled unless explicitly opted in.
   * Pure stdlib + ``aiohttp`` only; async throughout. SERPs are fetched with
     stdlib ``urllib`` inside ``asyncio.to_thread`` — see ``_fetch_serp_sync``
     for why aiohttp is rejected by all three engines.
 
-v2 (2026-09-24, confirmed with the user): ``web_fetch`` gained a tiered
-anti-bot fetch chain in ``fetch_chain.py`` — Tier 0 plain aiohttp, Tier 1
-optional ``curl_cffi`` TLS/JA3/HTTP2 browser impersonation with cookie
-warm-up, Tier 2 key-free Jina Reader relay (``r.jina.ai``) for JS-challenge
-pages and PDFs. ``curl_cffi`` is an optional dependency: missing install
-degrades gracefully, it is deliberately NOT listed in extension.yaml
-``pip_dependencies`` because the loader fails fast on missing declared deps
-and that would take the whole extension (incl. web_search) down.
+v3 (2026-12-09): single-shot fetch + interstitial quality gate (thin stubs
+fail with the stub as evidence, never cached; JSON exempt); Jina Reader relay
+is the opt-in fallback for JS/PDF and its output passes the same gate. The
+v2 curl_cffi tier was removed.
 """
 
 import asyncio
@@ -106,8 +101,6 @@ _ACTIVE_SPECS: List[Dict[str, str]] = [
     {"name": n, "label": n, "url": DEFAULT_ENGINE_URLS[n]} for n in KNOWN_ENGINES
 ]
 
-_fetch_locks: Dict[str, asyncio.Lock] = {}
-_cache_write_counter = 0
 _engine_blocked_until: Dict[str, float] = {}
 
 
@@ -138,7 +131,7 @@ def _search_headers(language: str, host: str) -> Dict[str, str]:
 # with a JS-only shell: 360 dropped from ~900 KB of server-rendered results to
 # a 94 KB skeleton, Baidu from ~1.4 MB to 22 KB, Sogou to its /antispider page.
 # Identical headers over urllib get the fully rendered SERP every time, so the
-# search path uses urllib; ``web_fetch`` keeps aiohttp/curl_cffi.
+# search path uses urllib; ``web_fetch`` keeps aiohttp.
 MAX_SERP_BYTES = 4 * 1024 * 1024
 
 # One opener (cookie jar incl.) per engine host, reused for the process life.
@@ -707,61 +700,46 @@ def _active_specs() -> List[Dict[str, str]]:
     return [dict(s) for s in _ACTIVE_SPECS]
 
 
-# ---------------------------------------------------------------------------
-# Cache (.boarai/cache/web/, JSON, TTL 30 min, atomic writes)
-# ---------------------------------------------------------------------------
-
-def _cache_dir(project_root: Any) -> Path:
-    # Data-dir anchor (home/.boarai by default) — NOT a tree-relative join:
-    # the cache must follow --data-dir/BOARAI_DATA_DIR overrides.
+# --- Cache (data-dir cache/web, JSON, TTL 30 min, atomic writes) -----------
+def _cache_path(url: str) -> Path:
+    """Cache file for a URL under the data dir's cache/web/."""
     from boarai.core.runtime import get_data_dir
 
-    return get_data_dir() / "cache" / "web"
-
-
-def _cache_file(cache_dir: Path, url: str) -> Path:
     host = urlparse(url).hostname or "page"
     slug = re.sub(r"[^A-Za-z0-9._-]", "-", host)[:60].strip("-") or "page"
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
-    return cache_dir / "{}-{}.json".format(slug, digest)
+    return get_data_dir() / "cache" / "web" / "{}-{}.json".format(slug, digest)
 
 
 def _load_cache(cache_path: Path) -> Optional[Dict[str, Any]]:
+    """Cached page within TTL, else None."""
     try:
-        if not cache_path.exists():
-            return None
-        if time.time() - cache_path.stat().st_mtime > CACHE_TTL:
-            return None
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-        if isinstance(data.get("text"), str):
-            return data
+        if cache_path.exists() and \
+                time.time() - cache_path.stat().st_mtime <= CACHE_TTL:
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(data.get("text"), str):
+                return data
     except Exception:
         logger.debug("Cache read failed for %s", cache_path, exc_info=True)
     return None
 
 
 def _write_cache(cache_path: Path, url: str, title: str, text: str) -> None:
+    """Atomically persist a fetched page (callers swallow OSError)."""
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(
-        {"url": url, "title": title, "text": text}, ensure_ascii=False),
-        encoding="utf-8")
-    tmp.replace(cache_path)  # atomic
+    tmp.write_text(json.dumps({"url": url, "title": title, "text": text},
+                              ensure_ascii=False), encoding="utf-8")
+    tmp.replace(cache_path)
 
 
-def _maybe_cleanup(cache_dir: Path) -> None:
-    """Periodically evict expired cache files (every 25th write)."""
-    global _cache_write_counter
-    _cache_write_counter += 1
-    if _cache_write_counter % 25 != 0:
-        return
+def _sweep_cache(cache_dir: Path) -> None:
+    """Evict expired cache files (best effort, on write)."""
     cutoff = time.time() - CACHE_TTL
     try:
         for path in cache_dir.glob("*.json"):
-            try:
-                if path.stat().st_mtime < cutoff:
-                    path.unlink(missing_ok=True)
-            except OSError:
-                continue
+            if path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -772,26 +750,15 @@ def _window_result(url: str, title: str, text: str, max_chars: int,
     """Build the truncate-and-store response window."""
     total = len(text)
     window = text[offset: offset + max_chars]
-    chars_returned = len(window)
-    truncated = offset + chars_returned < total
+    truncated = offset + len(window) < total
     result: Dict[str, Any] = {
-        "url": url,
-        "title": title,
-        "content": window,
-        "offset": offset,
-        "chars_returned": chars_returned,
-        "total_chars": total,
-        "truncated": truncated,
-    }
+        "url": url, "title": title, "content": window, "offset": offset,
+        "chars_returned": len(window), "total_chars": total,
+        "truncated": truncated}
     if cached:
         result["cached"] = True
     if tier:
         result["fetch_tier"] = tier
-    if truncated:
-        result["note"] = (
-            "Full page has {} chars; returned [{},{}). To read on, call "
-            "web_fetch with the same url and offset={}.".format(
-                total, offset, offset + chars_returned, offset + chars_returned))
     return result
 
 
@@ -867,9 +834,9 @@ async def web_search(ctx, query: str = "", max_results: int = 8) -> Dict[str, An
 @tool(
     name="web_fetch",
     description=(
-        "Fetch a URL as clean readable text (HTML stripped; handles JS-heavy "
-        "pages and PDFs). Long pages are truncated — pass offset to continue "
-        "reading without refetching (cached 30 min)."
+        "Fetch a URL as clean readable text (HTML stripped). Thin interstitial "
+        "stubs fail with evidence instead of fake content; JS-blocked pages "
+        "and PDFs need the opt-in reader relay. Pass offset to read on (cached 30 min)."
     ),
     parameters=[
         ToolParameter(name="url", type="string",
@@ -892,10 +859,8 @@ async def web_fetch(ctx, url: str = "", max_chars: int = DEFAULT_MAX_CHARS,
     if not url:
         return {"error": "url is required"}
     parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        return {"error": "URL must be http(s); got scheme %r" % parsed.scheme}
-    if not parsed.netloc:
-        return {"error": "URL must include a host"}
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return {"error": "URL must be absolute http(s); got %r" % (url,)}
     try:
         # Validate before touching the URL cache as well as before every
         # network hop, so old cached private URLs cannot bypass the policy.
@@ -907,41 +872,24 @@ async def web_fetch(ctx, url: str = "", max_chars: int = DEFAULT_MAX_CHARS,
         offset = max(int(offset), 0)
     except Exception:
         max_chars, offset = DEFAULT_MAX_CHARS, 0
-
-    root = getattr(ctx, "project_root", None)
-    if not root:
+    if not getattr(ctx, "project_root", None):
         return {"error": "Project root not set"}
-    cache_dir = _cache_dir(root)
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        logger.warning("Cannot create cache dir %s: %s", cache_dir, exc)
-        return {"error": "Cache directory unavailable: %s" % exc}
-    cache_path = _cache_file(cache_dir, url)
 
+    cache_path = _cache_path(url)
     cached = _load_cache(cache_path)
     if cached is not None:
-        title = cached.get("title") or url
-        return _window_result(url, title, cached["text"], max_chars, offset,
-                              cached=True)
-
-    lock = _fetch_locks.setdefault(url, asyncio.Lock())
-    async with lock:
-        cached = _load_cache(cache_path)
-        if cached is not None:
-            title = cached.get("title") or url
-            return _window_result(url, title, cached["text"], max_chars, offset,
-                                  cached=True)
-        title, text, error, tier = await fetch_url_chain(url)
-        if error is not None:
-            return error
-        stored = (text or "")[:MAX_STORED_CHARS]
-        try:
-            _write_cache(cache_path, url, title or "", stored)
-            _maybe_cleanup(cache_dir)
-        except OSError as exc:
-            logger.warning("Cache write failed for %s: %s", url, exc)
-        return _window_result(url, title or "", stored, max_chars, offset,
-                              tier=tier)
+        return _window_result(url, cached.get("title") or url, cached["text"],
+                              max_chars, offset, cached=True)
+    title, text, error, tier = await fetch_url_chain(url)
+    if error is not None:
+        return error
+    stored = (text or "")[:MAX_STORED_CHARS]
+    try:
+        _write_cache(cache_path, url, title or "", stored)
+        _sweep_cache(cache_path.parent)
+    except OSError as exc:
+        logger.warning("Cache write failed for %s: %s", url, exc)
+    return _window_result(url, title or "", stored, max_chars, offset,
+                          tier=tier)
 
 

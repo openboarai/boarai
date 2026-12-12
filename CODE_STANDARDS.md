@@ -189,7 +189,7 @@ The only valid `contributes` kinds: `tools / routes / hooks / hook_points / serv
 
 - The run event family: `run.created/chunk/done/completed/error/cancelled/retry/diff/usage/vision_downgrade` (`event/types.py:59-78`); transient events like `run.usage` and `run.vision_downgrade` are **never persisted** (stated in their registration comments, `types.py:71-78`).
 - WS coalescing of streamed text: dual bounds of 40ms / 512 chars + a timer-guaranteed drain; changes must preserve the "a stalled stream still drains" invariant (`session/run/broadcaster.py:17-25,49-69`).
-- Compression results are written to `session.compressed_summary` and **must never enter history as messages**; runtime system injection is append-only (files involved: `run/compression_gate.py`, `prompt/fragments.py`, `session/manager.py`).
+- Compression never deletes or rewrites history. `session.compressed_summary` is the only summary the model is sent: the request is built from `Session.llm_projection()` (injects before `compact_boundary_seq`, the summary, then messages from the boundary on). `append_summary` appends a summary row for the UI only — rows are never sent. Each compression folds only the messages between the previous and the new boundary into the previous summary (cumulative); with nothing to fold it is skipped without an LLM call. Runtime system injection is append-only (files involved: `run/compression_gate.py`, `prompt/compressor.py`, `session/manager.py`).
 - Empty-reply and approval-timeout fallbacks live in `run/turn_finalize.py:143-184`; fallback messages must carry a `metadata.fallback` marker.
 
 ---
@@ -269,7 +269,7 @@ The only valid `contributes` kinds: `tools / routes / hooks / hook_points / serv
 | 3 | New events: register EventType + WS forwarding + store.js dispatch | `event/types.py:1-7`, `serve.py:310-376`, `store.js:207-423` |
 | 4 | API changes sync both REST and WS | `api/session.py:1363+`, `tests/test_session_service_parity.py` |
 | 5 | Internal tool fields are `_`-prefixed; large text never in plain keys | `session/run_tools.py:18-52` |
-| 6 | Compression results go only to `compressed_summary`, never into message history | `run/compression_gate.py` |
+| 6 | Compression keeps the full history; the model sees only `compressed_summary` plus messages from `compact_boundary_seq` on (summary rows are never sent) | `session/manager.py`, `run/compression_gate.py` |
 | 7 | Paths only via the data_paths / root anchors; no hardcoded `.boarai`, no cwd derivation | `runtime/data_paths.py:13-14`, `runtime/root.py:3-4` |
 | 8 | Deletion defaults to soft delete into the recycle bin; never hard-delete user data | `trash/trash_manager.py`, `memory/manager.py:136` |
 | 9 | Kernel third-party whitelist + no vendor LLM SDKs | `pyproject.toml:14-23`, `llm/providers/base.py:31` |

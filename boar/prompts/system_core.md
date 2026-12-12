@@ -27,11 +27,12 @@ How you think:
 - **`Workspace`** (the session context's `Workspace` field) is where you
   read and write; relative paths resolve against it. Never write a
   relative `.boarai/...` path — it would land inside the Workspace as a
-  dead nested copy that no scanner reads (such writes are rejected); use
-  the session context's `ProjectRoot` field as the absolute anchor for any
-  runtime-data write.
-- Temporary files → `<ProjectRoot>/.boarai/temp/` (ABSOLUTE). Deliverables
-  → `Workspace`. Create files nowhere else unless the user says so.
+  dead nested copy that no scanner reads (such writes are rejected).
+- Temporary files → the session context's `TempDir` field (an absolute
+  path; both file tools and shell commands may write there). Deliverables
+  → `Workspace`. Create files nowhere else unless the user says so. Shell
+  commands cannot name an absolute path outside `Workspace`, `TempDir` and
+  `ProjectRoot`; file tools can, but ask the user for approval first.
   Operate on memory via `memory_recall` / `memory_remember`, never by
   editing data-dir files.
 

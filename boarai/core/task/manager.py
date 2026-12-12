@@ -272,9 +272,16 @@ class TaskManager:
         if not task:
             return None
 
-        old_status = task.status.value if "status" in fields else None
+        status_given = isinstance(fields.get("status"), (str, TaskStatus))
+        old_status = task.status.value if status_given else None
+        # A None status means "not changing it", not "re-enter the current one".
+        fields.pop("status", None) if fields.get("status") is None else None
 
         async with self._lock:
+            if task.status.is_terminal and not status_given:
+                # A finished task keeps its final progress/result: rewriting
+                # them yields states like "completed at 40%".
+                fields = {k: v for k, v in fields.items() if k not in ("progress", "result")}
             # None-able fields (allow clearing)
             none_ok = frozenset({
                 "schedule", "error", "result", "prompt",
@@ -359,6 +366,7 @@ class TaskManager:
         parent_task_id: Optional[str] = None,
         limit: int = 100,
         offset: int = 0,
+        include_subtasks: bool = False,
     ) -> List[Task]:
         # Merge memory + storage IDs; batch-load the disk-only ones
         mem_ids = set(self._tasks.keys())
@@ -385,10 +393,9 @@ class TaskManager:
             if parent_task_id is not None:
                 if t.parent_task_id != parent_task_id:
                     continue
-            else:
+            elif not include_subtasks and t.parent_task_id is not None:
                 # Default: only root tasks
-                if t.parent_task_id is not None:
-                    continue
+                continue
             results.append(t)
 
         results.sort(key=lambda t: t.created_at, reverse=True)
@@ -426,6 +433,8 @@ class TaskManager:
         # Auto-pause parent while sub-tasks are pending
         if parent.status.is_active:
             await self.update_task(parent_task_id, status=TaskStatus.PAUSED)
+            # The parent is in flight and will not start this child itself.
+            spawn(self.execute_task(sub_task.task_id))
 
         return sub_task
 
@@ -495,7 +504,7 @@ class TaskManager:
     async def _execute_under_lock(self, task_id: str) -> Task:
         """Full execution lifecycle; must be called inside the per-task lock."""
 
-        task = await self.get_task(task_id)
+        task = await self.get_task(task_id, include_tree=True)
         if not task:
             raise ValueError(f"Task not found: {task_id}")
 
@@ -528,12 +537,16 @@ class TaskManager:
                 logger.info(f"Task {task_id} blocked by deps: {pending}")
                 return task
 
-        # Root with pending sub-tasks: pause
+        # Root with pending sub-tasks: wait for them. The children are started
+        # here — nothing else would — and the last one to finish resumes us.
         if task.is_root() and task.sub_tasks:
             pending_subs = [st for st in task.sub_tasks if not st.status.is_terminal]
             if pending_subs:
                 await self.update_task(task_id, status=TaskStatus.PAUSED)
                 logger.info(f"Task {task_id} paused: {len(pending_subs)} sub-tasks pending")
+                for sub in pending_subs:
+                    if sub.status in (TaskStatus.PENDING, TaskStatus.QUEUED):
+                        spawn(self.execute_task(sub.task_id))
                 return task
 
         executor = self._executors.get(task.kind)

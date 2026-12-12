@@ -249,6 +249,7 @@ async def safe_compress(
     model: Optional[str] = None,
     memory_context: Optional[Dict[str, str]] = None,
     task_context: Optional[Dict[str, Any]] = None,
+    previous_summary: str = "",
     max_retries: int = 2,
 ) -> Optional[Dict[str, Any]]:
     """Safely execute Insert-then-Compress with graceful degradation."""
@@ -263,6 +264,7 @@ async def safe_compress(
                 model=model,
                 memory_context=memory_context,
                 task_context=task_context,
+                previous_summary=previous_summary,
             )
             if attempt > 0:
                 logger.info(f"LLM compression succeeded on attempt {attempt + 1}")

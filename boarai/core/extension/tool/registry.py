@@ -9,6 +9,7 @@ Moved from core/extension/registry/tool_registry.py during architecture refactor
 """
 
 import asyncio
+import inspect
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -190,6 +191,44 @@ class ToolExecutionResult:
 
 
 ToolHandler = Callable[..., Any]
+
+_EMPTY = inspect.Parameter.empty
+
+
+def _bind_handler_args(tool: "Tool", kwargs: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    """Fit ``kwargs`` to a handler's signature; return the fitted kwargs and a problem."""
+    params = getattr(tool, "_handler_params", None)
+    if params is None:
+        try:
+            # [1:] drops the injected ctx argument (a bound method's signature
+            # already excludes self, but still lists ctx).
+            params = [
+                p for p in inspect.signature(tool.handler).parameters.values()
+                if p.kind is not inspect.Parameter.VAR_POSITIONAL
+            ][1:]
+        except (TypeError, ValueError):
+            params = False
+        tool._handler_params = params
+    if params is False:
+        return kwargs, ""
+    missing = [
+        p.name for p in params
+        if p.default is _EMPTY
+        and p.kind is not inspect.Parameter.VAR_KEYWORD
+        and p.name not in kwargs
+    ]
+    if missing:
+        return kwargs, f"missing required parameter(s): {', '.join(missing)}"
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        return kwargs, ""
+    names = {p.name for p in params}
+    unexpected = [key for key in kwargs if key not in names]
+    if unexpected:
+        kwargs = {key: value for key, value in kwargs.items() if key in names}
+        logger.debug(
+            "Tool %s: ignored unexpected parameter(s): %s", tool.name, unexpected
+        )
+    return kwargs, ""
 
 
 class ToolContext:
@@ -406,6 +445,17 @@ class ToolRegistry:
         # the raw run_id passed to the ToolContext, which stays None outside a
         # run so tools never fan out live events with a bogus run id.
         rate_bucket = run_id or session_id or "global"
+
+        # Bind to the handler signature before any gate: a malformed call must
+        # come back as a structured error, never as a Python TypeError carrying
+        # the handler's internal name.
+        kwargs, args_problem = _bind_handler_args(tool, kwargs)
+        if args_problem:
+            return ToolExecutionResult(
+                success=False,
+                error=f"Tool '{tool_name}' called with {args_problem}",
+                metadata={"invalid_args": True},
+            )
 
         # Error-streak signature: same tool + same canonical args. Different
         # argument values are independent, so retrying with a different command

@@ -185,13 +185,11 @@ class Session:
     """
     message_count: int = 0
     compressed_summary: Optional[str] = None
-    """Compressed conversation summary (set by InsertThenCompress).
-
-    When set, Zone 3a will use this summary instead of raw history.
-    This keeps Zone 3 small and bounded, maintaining cache hit rate.
-    """
+    """Latest cumulative summary of the pre-boundary conversation (append-only)."""
     compression_count: int = 0
     """Number of times InsertThenCompress has been applied to this session."""
+    compact_boundary_seq: int = 0
+    """Seq of the first message sent verbatim to the model (0 = no compression)."""
     security_overrides: Dict[str, Any] = field(default_factory=dict)
     """Per-session security overrides.
 
@@ -333,7 +331,35 @@ class Session:
         if ctx_idx is not None and ctx_idx > 0:
             inject = self.messages.pop(ctx_idx)
             self.messages.insert(0, inject)
-    
+
+    def _reconcile_boundary(self) -> None:
+        """Validate the compaction boundary after the active path is rebuilt.
+
+        Runs on every load. A boundary without a summary would hide messages
+        from the model for nothing; a summary whose verbatim window is gone
+        (branch switched or truncated before it) describes turns that are no
+        longer on the path. Sessions compressed before the field existed get
+        their boundary backfilled from the first conversation message.
+        """
+        if not self.compressed_summary:
+            self.compact_boundary_seq = 0
+            return
+        if not self.compact_boundary_seq:
+            first = next(
+                (
+                    m for m in self.messages
+                    if m.role != "system" and not self.is_system_inject(m)
+                ),
+                None,
+            )
+            if first is None:
+                self.compressed_summary = None
+                return
+            self.compact_boundary_seq = first.seq
+        if not any(m.seq >= self.compact_boundary_seq for m in self.messages):
+            self.compact_boundary_seq = 0
+            self.compressed_summary = None
+
     def get_messages(self, limit: Optional[int] = None) -> List[SessionMessage]:
         """Get messages from the session."""
         if limit:
@@ -341,14 +367,11 @@ class Session:
         return self.messages.copy()
     
     def get_raw_turns(self, n: int = 10) -> List[SessionMessage]:
-        """Get the last N user+assistant turns (not counting system or archived msgs)."""
+        """Get the last N user+assistant turns (not counting system msgs)."""
         recent = []
         turn_count = 0
         for msg in reversed(self.messages):
             if msg.role in ("user", "assistant"):
-                # Skip archived_background — they are compression artifacts, not real turns
-                if msg.metadata and msg.metadata.get("type") == "archived_background":
-                    continue
                 turn_count += 1
             recent.insert(0, msg)
             if turn_count >= n * 2:
@@ -356,6 +379,7 @@ class Session:
         return recent
 
     _SYSTEM_INJECT_PREFIX = "[BoarAi_System]"
+    _SUMMARY_PREFIX = "[BoarAi_System] Compressed History Summary"
     """Prefix marking persistent runtime-injected user messages.
 
     These are NOT human turns — they carry session context, compressed
@@ -368,6 +392,13 @@ class Session:
         return (
             msg.role == "user"
             and str(msg.content).startswith(self._SYSTEM_INJECT_PREFIX)
+        )
+
+    def is_summary_message(self, msg: "SessionMessage") -> bool:
+        """Whether a message is a compressed-history summary row (UI record only)."""
+        return (
+            msg.role in ("user", "system")
+            and str(msg.content).startswith(self._SUMMARY_PREFIX)
         )
 
     def trim_history(
@@ -383,7 +414,7 @@ class Session:
         ]
         prefix_ids = {id(m) for m in prefix}
 
-        # Recent raw turns (skips archived_background + already-kept prefix).
+        # Recent raw turns (minus already-kept prefix).
         recent = [
             m for m in self.get_raw_turns(keep_turns)
             if id(m) not in prefix_ids
@@ -424,48 +455,124 @@ class Session:
                 return m
         return None
 
-    def insert_or_replace_summary(self, summary_text: str) -> None:
-        """Insert the compressed summary as a user message right after the session-context inject; replace any existing summary inject."""
-        # Drop any previous summary inject.
-        self.messages = [
-            m for m in self.messages
-            if not (
-                self.is_system_inject(m)
-                and str(m.content).startswith(
-                    f"{self._SYSTEM_INJECT_PREFIX} Compressed History Summary"
-                )
+    def resolve_boundary(self, keep_user_turns: int = 3,
+                         max_messages: int = 80) -> int:
+        """Seq where the verbatim window starts: the N-th-from-last user turn.
+
+        Whole user turns are kept. When one turn alone would exceed
+        ``max_messages`` (or no user turn exists) the cut moves to the newest
+        user/assistant message that fits, so a tool call is never separated
+        from its results. 0 means nothing can be folded.
+        """
+        msgs = [m for m in self.messages if not self.is_summary_message(m)]
+        total = len(msgs)
+
+        def _is_turn_start(m: "SessionMessage") -> bool:
+            return (
+                m.role in ("user", "assistant")
+                and not self.is_system_inject(m)
             )
+
+        user_pos = [i for i, m in enumerate(msgs) if _is_turn_start(m) and m.role == "user"]
+        if user_pos:
+            k = max(0, len(user_pos) - keep_user_turns)
+            while total - user_pos[k] > max_messages and k + 1 < len(user_pos):
+                k += 1
+            if total - user_pos[k] <= max_messages:
+                return msgs[user_pos[k]].seq
+
+        # Group-safe fallback: newest turn start whose tail fits the limit.
+        limit = max_messages if user_pos else 20
+        pos = None
+        for i in range(total - 1, -1, -1):
+            if not _is_turn_start(msgs[i]):
+                continue
+            if total - i > limit:
+                break
+            pos = i
+        if pos is None:
+            # Even the newest group exceeds the limit: keep that one group.
+            pos = next(
+                (i for i in range(total - 1, -1, -1) if _is_turn_start(msgs[i])),
+                None,
+            )
+        return msgs[pos].seq if pos is not None else 0
+
+    def llm_projection(self) -> List["SessionMessage"]:
+        """Model-visible view: pre-boundary injects + summary + post-boundary turns.
+
+        The durable history is never truncated — this is the only lens the
+        request builder uses. An uncompressed session projects to itself, in
+        its original order (injects stay where they were appended, so the
+        request prefix is byte-stable). The summary text comes from the
+        ``compressed_summary`` scalar: summary rows in the history are a UI
+        record and are never sent as messages.
+        """
+        boundary = self.compact_boundary_seq
+        prefix: List["SessionMessage"] = []
+        body: List["SessionMessage"] = []
+        for m in self.messages:
+            if self.is_summary_message(m):
+                continue
+            if boundary and m.seq < boundary:
+                if m.role == "system" or self.is_system_inject(m):
+                    prefix.append(m)
+                continue
+            body.append(m)
+        out = list(prefix)
+        if self.compressed_summary:
+            out.append(SessionMessage(
+                role="user",
+                content=self.compressed_summary,
+                metadata={"type": "compressed_summary"},
+            ))
+        out.extend(body)
+        return out
+
+    def compression_window(self, new_boundary_seq: int) -> List["SessionMessage"]:
+        """Messages to fold into the next summary: [compact_boundary_seq, new_boundary_seq)."""
+        if not new_boundary_seq:
+            return []
+        old = self.compact_boundary_seq
+        return [
+            m for m in self.messages
+            if m.role != "system"
+            and not self.is_system_inject(m)
+            and (not old or m.seq >= old)
+            and m.seq < new_boundary_seq
         ]
 
-        # Find the session-context inject (first [BoarAi_System] Session: msg).
-        ctx_idx = self.session_capability_index()
+    def append_summary(self, summary_text: str, boundary_seq: int) -> "SessionMessage":
+        """Append a cumulative summary and advance the LLM-context boundary.
 
+        The durable history is untouched (no journal rewrite): only the
+        model-visible projection shrinks. Older summary injects stay in the
+        conversation so the UI can show every compression.
+        """
+        # role="system": the row is a record, not a user turn. Anything that
+        # looks for "the user's latest message" must keep finding the user's
+        # own words after a compression. (Rows written before this carried
+        # role="user"; is_summary_message recognises both.)
         summary_msg = SessionMessage(
-            role="user",
+            role="system",
             content=summary_text,
             metadata={"type": "compressed_summary"},
             seq=self._alloc_seq(),
         )
-        insert_at = (ctx_idx + 1) if ctx_idx is not None else 0
-        self.messages.insert(insert_at, summary_msg)
+        self.messages.append(summary_msg)
         self.message_count = len(self.messages)
+        self.compressed_summary = summary_text
+        self.compression_count += 1
+        self.compact_boundary_seq = max(int(boundary_seq or 0), self.compact_boundary_seq)
         self.updated_at = datetime.now()
-        self.mark_journal_dirty()
+        return summary_msg
 
-    def replace_history(
-        self,
-        summary: str,
-        recent_messages: List[SessionMessage],
-    ) -> None:
-        """Deprecated: use trim_history() instead."""
-        self.compressed_summary = summary
-        self.trim_history(10)
-    
     def clear_messages(self) -> None:
         """Clear all messages and compression state."""
         self.messages.clear()
         self.message_count = 0
         self.compressed_summary = None
+        self.compact_boundary_seq = 0
         self.updated_at = datetime.now()
         # Append-only: nothing on disk is deleted. Moving the active leaf back
         # to the header makes the folded active path empty, and later messages
@@ -478,7 +585,13 @@ class Session:
             if msg.message_id == after_message_id:
                 del self.messages[i + 1:]
                 self.message_count = len(self.messages)
-                self.compressed_summary = None
+                # The summary only describes messages before the boundary. It
+                # stays valid while those messages survive the cut; once the
+                # cut lands before the boundary it describes turns that no
+                # longer exist, so drop it (the gate compresses again later).
+                if self.compact_boundary_seq and msg.seq < self.compact_boundary_seq:
+                    self.compact_boundary_seq = 0
+                    self.compressed_summary = None
                 self.updated_at = datetime.now()
                 # Append-only: the tail is not deleted. Moving the active leaf
                 # to the kept boundary makes the next append start a new
@@ -508,6 +621,8 @@ class Session:
             result["compressed_summary"] = self.compressed_summary
         if self.compression_count:
             result["compression_count"] = self.compression_count
+        if self.compact_boundary_seq:
+            result["compact_boundary_seq"] = self.compact_boundary_seq
         if self.security_overrides:
             result["security_overrides"] = self.security_overrides
         # Journal-derived state, carried here too so the legacy single-JSON
@@ -559,6 +674,8 @@ class Session:
             result["security_overrides"] = self.security_overrides
         if self.compression_count:
             result["compression_count"] = self.compression_count
+        if self.compact_boundary_seq:
+            result["compact_boundary_seq"] = self.compact_boundary_seq
         # Truncated preview only: the full summary rides to_dict / the
         # compress response; a session LIST carrying N full summaries would
         # bloat every list refresh (summaries are kilobytes each).
@@ -663,6 +780,7 @@ class Session:
         # Load cache metrics (backward-compatible: missing = empty)
         session.compressed_summary = data.get("compressed_summary")
         session.compression_count = data.get("compression_count", 0)
+        session.compact_boundary_seq = int(data.get("compact_boundary_seq", 0) or 0)
         session.thinking_mode = data.get("thinking_mode", "none")
         session.model = data.get("model", "")
         session.workspace_path = data.get("workspace_path", "") or ""
@@ -699,6 +817,8 @@ class Session:
                 m.seq = i + 1
         max_seq = max((m.seq for m in session.messages), default=0)
         session.next_seq = max(max_seq, len(session.messages)) + 1
+        # After the seq backfill: the boundary is a seq value.
+        session._reconcile_boundary()
 
         return session
 
@@ -708,7 +828,7 @@ class Session:
     _JOURNAL_SCALARS = (
         "title", "agent_name", "pinned", "archived", "source",
         "parent_session", "thinking_mode", "model", "workspace_path", "status",
-        "compressed_summary", "compression_count",
+        "compressed_summary", "compression_count", "compact_boundary_seq",
     )
     """Session scalars that travel as incremental ``session_info`` entries.
 
@@ -975,6 +1095,9 @@ class Session:
         )
         session.compressed_summary = scalars.get("compressed_summary")
         session.compression_count = int(scalars.get("compression_count", 0) or 0)
+        session.compact_boundary_seq = int(
+            scalars.get("compact_boundary_seq", 0) or 0
+        )
         session.thinking_mode = scalars.get("thinking_mode", "none") or "none"
         session.model = scalars.get("model", "") or ""
         session.workspace_path = scalars.get("workspace_path", "") or ""
@@ -1007,6 +1130,8 @@ class Session:
                 m.seq = i + 1
         max_seq = max((m.seq for m in session.messages), default=0)
         session.next_seq = max(max_seq, len(session.messages)) + 1
+        # After the seq backfill: the boundary is a seq value.
+        session._reconcile_boundary()
 
         session._mark_journal_written()
         return session

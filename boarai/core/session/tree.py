@@ -352,6 +352,21 @@ async def fork_session(
     # they are not carried into the fork.
     forked.journal_compactions = []
     forked.tool_changes = []
+    # The summary is carried only when the fork still contains the whole
+    # range it describes: the source boundary message must be inside the cut.
+    # Seq was renumbered, so map the boundary through its list position.
+    if source.compressed_summary and source.compact_boundary_seq:
+        cut_at = next(
+            (
+                i for i, msg in enumerate(messages)
+                if msg.seq == source.compact_boundary_seq
+            ),
+            None,
+        )
+        if cut_at is not None:
+            forked.compressed_summary = source.compressed_summary
+            forked.compact_boundary_seq = cut_at + 1
+            forked.compression_count = source.compression_count
     forked.active_leaf = None
     forked.journal_root = None
     forked.branch_parents = {}

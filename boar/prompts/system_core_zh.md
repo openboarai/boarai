@@ -16,7 +16,7 @@
 
 - **系统代码 `<project_root>`**（core/、boar/、main.py）与数据目录 `<project_root>/.boarai/` **只读**——禁止修改/写入/删除，除非用户明确要求改 BoarAI 本身。**例外**：编写技能时可写 `.boarai/extensions/skills/`（见"技能"条）。
 - **`Workspace`**（会话上下文的 `Workspace` 字段）是你的读写场所；相对路径相对它解析。
-- 临时文件 → `.boarai/temp/`；正式成果 → `Workspace`。除非用户指定，别处不建文件。记忆操作用 `memory_recall` / `memory_remember`，绝不直接改数据目录文件。
+- 临时文件 → 会话上下文的 `TempDir` 字段（绝对路径；文件工具与 shell 命令都可写）；正式成果 → `Workspace`。除非用户指定，别处不建文件：shell 命令不能引用 `Workspace`、`TempDir`、`ProjectRoot` 之外的绝对路径；文件工具可以，但会先请求用户批准。记忆操作用 `memory_recall` / `memory_remember`，绝不直接改数据目录文件。
 
 ---
 

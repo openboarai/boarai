@@ -11,7 +11,7 @@ _MANIFEST = ExtensionManifest(
     name="web_tools",
     version="1.0.0",
     extension_type="tool",
-    description="Web access — key-free web_search (configurable engines: baidu/so360/sogou/bing/google, tried in priority order; the first three are China-reachable) and web_fetch (anti-bot tiered chain: direct / curl_cffi impersonation / reader relay)",
+    description="Web access — key-free web_search (configurable engines: baidu/so360/sogou/bing/google, tried in priority order; the first three are China-reachable) and web_fetch (single-shot fetch + interstitial quality gate; opt-in reader relay for JS/PDF)",
 )
 
 

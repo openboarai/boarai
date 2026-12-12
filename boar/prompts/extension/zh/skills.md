@@ -62,7 +62,7 @@ description: "一句话：做什么 + 何时用"   # 新建时 ≤60 字符（�
 ## 目录结构
 
 ```
-<ProjectRoot>/.boarai/extensions/skills/<name>/
+<BoarAi 数据目录>/extensions/skills/<name>/   # 与被拒绝的 .boarai/ 写入的报错文案所指向的目录相同
 ├── SKILL.md           # 主文档
 ├── references/        # 补充文档（按需 skill_read_resource 读取）
 ├── scripts/           # 可执行脚本

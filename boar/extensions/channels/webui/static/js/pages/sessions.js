@@ -1626,6 +1626,11 @@ const SessionsPage = {
                  :data-message-id="message.id"
                  class="session-message-row flex flex-col"
                  :class="[message.role === 'user' ? 'items-end gap-1' : 'items-stretch gap-1', msgSpacing(index)]">
+              <div v-if="message.id === compressionBoundaryId" class="w-full flex items-center gap-2 py-1.5 text-[11px] text-gray-400 dark:text-gray-500">
+                <span class="h-px flex-1 bg-gray-200 dark:bg-gray-700"></span>
+                <span>{{ t('sessions.compressionBoundary') }}</span>
+                <span class="h-px flex-1 bg-gray-200 dark:bg-gray-700"></span>
+              </div>
               <!-- Tool messages: cards are self-contained and start at the
                    column edge, like assistant replies. -->
               <!-- Injected runtime context ([BoarAi_System] …) is meta, not chat
@@ -1958,6 +1963,13 @@ const SessionsPage = {
                   </div>
                 </div>
                 <!-- System / Divider message (errors, interrupts, notifications) -->
+                <!-- Compressed-history summary row: a record of what the model
+                     is told instead of the earlier turns. Collapsed by default:
+                     summaries run to several kilobytes. -->
+                <details v-else-if="isSummaryRow(message)" class="w-full my-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-xs text-gray-600 dark:text-gray-300">
+                  <summary class="px-3 py-2 cursor-pointer font-medium select-none">{{ t('sessions.compressionSummaryRow') }}</summary>
+                  <pre class="px-3 pb-3 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">{{ message.content }}</pre>
+                </details>
                 <div v-else-if="message.role === 'system'"
                      class="flex justify-center my-2">
                   <div class="px-4 py-2 rounded-lg text-xs font-medium max-w-md text-center"
@@ -3019,6 +3031,16 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       return Math.max(0, this.messages.length - (RENDER_WINDOW + this.renderExtra));
     },
+    // First message on/after the model-visible boundary: everything above it
+    // is covered by the summary and is no longer sent to the model.
+    compressionBoundaryId() {
+      const b = Number(this.activeSession?.compact_boundary_seq) > 0
+        ? Number(this.activeSession.compact_boundary_seq) : 0;
+      if (!b) return null;
+      const hit = this.messages.find(m => (m.seq || 0) >= b && m.role !== 'system');
+      return hit ? hit.id : null;
+    },
+
     visibleEntries() {
       const msgs = this.messages;
       const start = this.renderWindowStart;
@@ -4131,6 +4153,26 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (viewer && viewer.onFsChanged) viewer.onFsChanged(path, mtime);
     };
 
+    // Compression committed (idle or manual): refresh the context bar so the
+    // displayed usage reflects the new model-visible projection immediately.
+    this._onCompressed = async (sessionId) => {
+      if (!sessionId || sessionId !== this.activeSession?.id) return;
+      try {
+        const res = await fetch(`/api/sessions/${sessionId}`);
+        const body = await res.json();
+        const s = body?.data;
+        if (s && this.activeSession?.id === sessionId) {
+          this.activeSession.compression_count = s.compression_count || 0;
+          this.activeSession.compressed_summary = s.compressed_summary || null;
+          this.activeSession.compact_boundary_seq = s.compact_boundary_seq || 0;
+        }
+      } catch (_) { /* the stats refresh below still runs */ }
+      // No run can be active while a compression commits, so replacing the
+      // table from disk cannot clobber optimistic bubbles.
+      await this.loadMessages(sessionId, { force: true });
+      this.loadSessionStats(sessionId).catch(() => {});
+    };
+
     // Subscribe to stream events from store
     if (window.BoarAiStore) {
       window.BoarAiStore.onStreamChunk = this._onStreamChunk;
@@ -4149,6 +4191,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       window.BoarAiStore.onRunDiff = this._onRunDiff;
       window.BoarAiStore.onChangesCleared = this._onChangesCleared;
       window.BoarAiStore.onFsChanged = this._onFsChanged;
+      window.BoarAiStore.onCompressed = this._onCompressed;
       window.BoarAiStore.onSessionDeleted = this._onSessionDeleted;
       window.BoarAiStore.onMessagesTruncated = this._onMessagesTruncated;
       window.BoarAiStore._onSessionCreated = this._onSessionCreated;
@@ -4294,6 +4337,8 @@ ${SESSION_TOOLBAR_SNIPPET}
         ['onToolOutput', this._onToolOutput],
         ['onRunDiff', this._onRunDiff],
         ['onChangesCleared', this._onChangesCleared],
+        ['onFsChanged', this._onFsChanged],
+        ['onCompressed', this._onCompressed],
         ['onSessionDeleted', this._onSessionDeleted],
         ['onMessagesTruncated', this._onMessagesTruncated],
         ['_onSessionCreated', this._onSessionCreated],
@@ -5087,6 +5132,11 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     // Only the latest user message can be edited (backend enforces the same rule).
+    isSummaryRow(message) {
+      // Content-based on purpose: older rows were written with role="user".
+      return !!message && /^\[BoarAi_System\] Compressed History Summary/.test(String(message.content || ''));
+    },
+
     isLatestUserMessage(message) {
       if (!message || message.role !== 'user') return false;
       for (let i = this.messages.length - 1; i >= 0; i--) {
@@ -6418,6 +6468,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         compressed_summary: data.compressed_summary_preview
           || data.compressed_summary || null,
         compression_count: data.compression_count || 0,
+        compact_boundary_seq: data.compact_boundary_seq || 0,
         created_at: data.created_at || '',
         updated_at: data.updated_at || '',
       };
@@ -7268,6 +7319,12 @@ ${SESSION_TOOLBAR_SNIPPET}
         const resp = await fetch(`/api/sessions/${this.activeSession.id}/compress`, { method: 'POST' });
         const data = await resp.json();
         if (data.success) {
+          if (data.data?.actually_compressed === false) {
+            // Nothing to fold (or a run is active): say so instead of
+            // reporting a compression that did not happen.
+            BoarAiStore.actions.info(window.i18n.t('sessions.compressNothingToFold'));
+            return;
+          }
           this.sessionStats.compressionCount = data.data.compression_count || 1;
           this.sessionStats.compressedSummary = data.data.compressed_summary_preview || null;
           BoarAiStore.actions.success(window.i18n.t('sessions.compressSuccess'));
