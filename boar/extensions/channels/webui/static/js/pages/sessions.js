@@ -461,37 +461,10 @@ function mdEnhanceCodeBlocks(html, plain) {
   );
 }
 
+// Shared clipboard implementation lives in UiKit (single copy-path across the
+// app). Kept as a named helper for the delegated markdown code-copy listener.
 function mdCopyPlainText(text) {
-  const legacyCopy = () => {
-    let ok = false;
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.top = '0';
-    ta.style.left = '0';
-    ta.style.width = '2em';
-    ta.style.height = '2em';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    try {
-      ta.setSelectionRange(0, ta.value.length);
-      ok = document.execCommand('copy');
-    } catch (e) {
-      ok = false;
-    }
-    document.body.removeChild(ta);
-    return ok;
-  };
-  if (legacyCopy()) return true;
-  try {
-    if (navigator.clipboard) navigator.clipboard.writeText(text);
-    return true;
-  } catch (e) {
-    return false;
-  }
+  return window.UiKit.copyToClipboard(text);
 }
 
 // One delegated listener covers every code block, including ones streamed in
@@ -981,6 +954,43 @@ const FileChangeCard = {
 // (pre-session). Interpolated twice into the template, same component scope.
 // Session-scoped items (status/tokens/context/workspace) are v-if="activeSession";
 // createSession() persists the welcome-pane picks onto the new session.
+// Compact toolbar trigger + anchored popover panel. The pill+popover pattern
+// was hand-rolled 4× (thinking / display / approval / agent); this keeps one
+// copy of the trigger semantics (aria-expanded, click.stop, caret) and lets
+// each caller supply only its items in the default slot.
+const ToolbarPopover = {
+  name: 'ToolbarPopover',
+  template: `
+    <div class="relative shrink-0" :class="anchorClass">
+      <button type="button" @click.stop="$emit('toggle')"
+              class="${UiClasses.toolbarPill}"
+              :title="title"
+              :aria-label="ariaLabel || title"
+              :aria-expanded="open ? 'true' : 'false'">
+        <i :data-lucide="icon" class="w-3 h-3 shrink-0" :class="iconClass"></i>
+        <span v-if="label" class="session-toolbar-label" :class="labelClass">{{ label }}</span>
+        <i v-if="caret" data-lucide="chevron-up" class="w-3 h-3 shrink-0 opacity-50 session-toolbar-caret"></i>
+      </button>
+      <div v-if="open" class="session-popover ${UiClasses.popover}" :class="panelClass" @click.stop>
+        <slot></slot>
+      </div>
+    </div>
+  `,
+  props: {
+    open: { type: Boolean, default: false },
+    icon: { type: String, default: '' },
+    iconClass: { type: String, default: '' },
+    label: { type: String, default: '' },
+    labelClass: { type: String, default: '' },
+    title: { type: String, default: '' },
+    ariaLabel: { type: String, default: '' },
+    caret: { type: Boolean, default: true },
+    panelClass: { type: String, default: 'min-w-[150px]' },
+    anchorClass: { type: String, default: '' },
+  },
+  emits: ['toggle'],
+};
+
 const SESSION_TOOLBAR_SNIPPET = `
          <!-- 1. Status. The dot keeps its colour meaning on phones, where the
               text label is dropped (see .session-toolbar-label in polish.css). -->
@@ -990,115 +1000,80 @@ const SESSION_TOOLBAR_SNIPPET = `
            <span class="session-toolbar-label">{{ statusLabel }}</span>
          </div>
          <!-- 2. Thinking Mode (click-to-expand popover; compact trigger) -->
-         <div class="relative shrink-0">
-           <button @click.stop="closeOtherToolbarPopovers('thinking'); showThinkingPopover = !showThinkingPopover"
-                   class="session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap"
-                   :title="thinkingModeLabel"
-                   :aria-label="(t('sessions.thinkingMode') || 'Thinking mode') + ': ' + thinkingModeLabel"
-                   :aria-expanded="showThinkingPopover ? 'true' : 'false'">
-             <i data-lucide="brain" class="w-3 h-3 shrink-0"></i>
-             <span class="session-toolbar-label">{{ thinkingModeLabel }}</span>
-             <i data-lucide="chevron-up" class="w-3 h-3 shrink-0 opacity-50 session-toolbar-caret"></i>
+         <toolbar-popover :open="showThinkingPopover" icon="brain" :label="thinkingModeLabel"
+                          :title="thinkingModeLabel"
+                          :aria-label="(t('sessions.thinkingMode') || 'Thinking mode') + ': ' + thinkingModeLabel"
+                          panel-class="session-popover-thinking min-w-[150px]"
+                          @toggle="closeOtherToolbarPopovers('thinking'); showThinkingPopover = !showThinkingPopover">
+           <button v-for="opt in thinkingModeOptions" :key="opt.v"
+                   @click="selectThinkingMode(opt.v)"
+                   :title="opt.tip || ''"
+                   :disabled="!!opt.disabled"
+                   class="${UiClasses.popoverItem} items-center truncate disabled:hover:bg-transparent"
+                   :class="[thinkingMode === opt.v ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300', opt.disabled ? 'opacity-40 cursor-not-allowed' : '']">
+             <i v-if="thinkingMode === opt.v" data-lucide="check" class="w-3 h-3 shrink-0"></i>
+             <span v-else class="w-3 shrink-0"></span>
+             {{ opt.l }}
            </button>
-           <div v-if="showThinkingPopover"
-                          class="session-popover session-popover-thinking absolute left-0 bottom-full mb-1 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg z-50 py-1 min-w-[150px]"
-                          @click.stop>
-             <button v-for="opt in thinkingModeOptions" :key="opt.v"
-                     @click="selectThinkingMode(opt.v)"
-                     :title="opt.tip || ''"
-                     :disabled="!!opt.disabled"
-                     class="w-full px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors truncate flex items-center gap-1.5 disabled:hover:bg-transparent"
-                     :class="[thinkingMode === opt.v ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300', opt.disabled ? 'opacity-40 cursor-not-allowed' : '']">
-               <i v-if="thinkingMode === opt.v" data-lucide="check" class="w-3 h-3 shrink-0"></i>
-               <span v-else class="w-3 shrink-0"></span>
-               {{ opt.l }}
-               </button>
-               </div>
-               </div>
-               <!-- 2a. Transcript display mode (detailed / concise / minimal): a
-               browser-local view filter over process info; same pill+popover
-               pattern as the thinking-mode selector, icon-only on phones via
-               .session-toolbar-label. -->
-               <div class="relative shrink-0">
-               <button @click.stop="closeOtherToolbarPopovers('display'); showDisplayPopover = !showDisplayPopover"
-                   class="session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap"
-                   :title="(t('sessions.displayMode') || 'Display mode') + ': ' + displayModeLabel"
-                   :aria-label="(t('sessions.displayMode') || 'Display mode') + ': ' + displayModeLabel"
-                   :aria-expanded="showDisplayPopover ? 'true' : 'false'">
-               <i data-lucide="layers" class="w-3 h-3 shrink-0"></i>
-               <span class="session-toolbar-label">{{ displayModeLabel }}</span>
-               <i data-lucide="chevron-up" class="w-3 h-3 shrink-0 opacity-50 session-toolbar-caret"></i>
-               </button>
-               <div v-if="showDisplayPopover"
-                class="session-popover session-popover-display absolute left-0 bottom-full mb-1 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg z-50 py-1 min-w-[210px] max-w-[min(320px,85vw)]"
-                @click.stop>
-               <button v-for="opt in displayModeOptions" :key="opt.v"
-                     @click="selectDisplayMode(opt.v)"
-                     class="w-full px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors flex items-start gap-1.5"
-                     :class="displayMode === opt.v ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300'">
-               <i v-if="displayMode === opt.v" data-lucide="check" class="w-3 h-3 shrink-0 mt-0.5"></i>
-               <span v-else class="w-3 shrink-0"></span>
-               <span class="min-w-0">
-                 <span class="block">{{ opt.l }}</span>
-                 <span v-if="opt.tip" class="block opacity-60 font-normal mt-0.5 leading-snug whitespace-normal">{{ opt.tip }}</span>
-               </span>
-               </button>
-               </div>
-               </div>
+         </toolbar-popover>
+              <!-- 2a. Transcript display mode (detailed / concise / minimal): a
+              browser-local view filter over process info; same pill+popover
+              pattern as the thinking-mode selector, icon-only on phones via
+              .session-toolbar-label. -->
+              <toolbar-popover :open="showDisplayPopover" icon="layers" :label="displayModeLabel"
+                  :title="(t('sessions.displayMode') || 'Display mode') + ': ' + displayModeLabel"
+                  :aria-label="(t('sessions.displayMode') || 'Display mode') + ': ' + displayModeLabel"
+                  panel-class="session-popover-display min-w-[210px] max-w-[min(320px,85vw)]"
+                  @toggle="closeOtherToolbarPopovers('display'); showDisplayPopover = !showDisplayPopover">
+              <button v-for="opt in displayModeOptions" :key="opt.v"
+                    @click="selectDisplayMode(opt.v)"
+                    class="${UiClasses.popoverItem} items-start"
+                    :class="displayMode === opt.v ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300'">
+              <i v-if="displayMode === opt.v" data-lucide="check" class="w-3 h-3 shrink-0 mt-0.5"></i>
+              <span v-else class="w-3 shrink-0"></span>
+              <span class="min-w-0">
+                <span class="block">{{ opt.l }}</span>
+                <span v-if="opt.tip" class="block opacity-60 font-normal mt-0.5 leading-snug whitespace-normal">{{ opt.tip }}</span>
+              </span>
+              </button>
+              </toolbar-popover>
                <!-- 2b. Session Approval Mode (click-to-expand popover; compact trigger) -->
-         <div class="relative shrink-0">
-           <button @click.stop="closeOtherToolbarPopovers('approval'); showApprovalPopover = !showApprovalPopover"
-                   class="session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap"
-                   :title="(t('sessions.approvalModeTip') || 'Tool approval mode for this session') + ': ' + approvalModeLabel"
-                   :aria-label="(t('sessions.approvalModeTip') || 'Tool approval mode') + ': ' + approvalModeLabel"
-                   :aria-expanded="showApprovalPopover ? 'true' : 'false'">
-             <!-- Icon-only on phones: the shield colour is the only cue left, so
-                  red/amber/emerald must stay untouched. -->
-             <i data-lucide="shield" class="w-3 h-3 shrink-0"
-                :class="approvalMode === 'deny' ? 'text-red-500' : approvalMode === 'allow' ? 'text-mint-500' : 'text-sun-500'"></i>
-             <span class="session-toolbar-label" :class="approvalModeColor">{{ approvalModeLabel }}</span>
-             <i data-lucide="chevron-up" class="w-3 h-3 shrink-0 opacity-50 session-toolbar-caret"></i>
-           </button>
-           <div v-if="showApprovalPopover"
-                          class="session-popover session-popover-approval absolute left-0 bottom-full mb-1 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg z-50 py-1 min-w-[96px]"
-                          @click.stop>
+         <toolbar-popover :open="showApprovalPopover" icon="shield"
+                          :icon-class="approvalMode === 'deny' ? 'text-red-500' : approvalMode === 'allow' ? 'text-mint-500' : 'text-sun-500'"
+                          :label="approvalModeLabel" :label-class="approvalModeColor"
+                          :title="(t('sessions.approvalModeTip') || 'Tool approval mode for this session') + ': ' + approvalModeLabel"
+                          :aria-label="(t('sessions.approvalModeTip') || 'Tool approval mode') + ': ' + approvalModeLabel"
+                          panel-class="session-popover-approval min-w-[96px]"
+                          @toggle="closeOtherToolbarPopovers('approval'); showApprovalPopover = !showApprovalPopover">
              <button v-for="opt in approvalModeOptions" :key="opt.v"
                      @click="selectApprovalMode(opt.v)"
-                     class="w-full px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors truncate flex items-center gap-1.5"
+                     class="${UiClasses.popoverItem} items-center truncate"
                      :class="approvalMode === opt.v ? opt.c + ' font-semibold' : 'text-gray-700 dark:text-gray-300'">
                <i v-if="approvalMode === opt.v" data-lucide="check" class="w-3 h-3 shrink-0"></i>
                <span v-else class="w-3 shrink-0"></span>
                {{ opt.l }}
              </button>
-           </div>
-         </div>
+         </toolbar-popover>
          <!-- 3a. Agent Selector (pill + popover) -->
-         <div v-if="agentOptions.length > 0" class="relative shrink-0">
-           <button @click.stop="closeOtherToolbarPopovers('agent'); showAgentPopover = !showAgentPopover"
-                   class="session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap"
-                   :title="currentAgentName"
-                   :aria-label="'Agent: ' + currentAgentName"
-                   :aria-expanded="showAgentPopover ? 'true' : 'false'">
-             <i data-lucide="bot" class="w-3 h-3 shrink-0"></i>
-             <span class="truncate max-w-[120px] session-toolbar-label">{{ currentAgentName }}</span>
-           </button>
-            <div v-if="showAgentPopover"
-                            class="session-popover session-popover-agent absolute left-0 bottom-full mb-1 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg z-50 py-1 min-w-[120px] max-h-[200px] overflow-y-auto">
+         <toolbar-popover v-if="agentOptions.length > 0" :open="showAgentPopover" icon="bot"
+                          :label="currentAgentName" label-class="truncate max-w-[120px]"
+                          :title="currentAgentName" :aria-label="'Agent: ' + currentAgentName"
+                          :caret="false" panel-class="session-popover-agent min-w-[120px] max-h-[200px] overflow-y-auto"
+                          @toggle="closeOtherToolbarPopovers('agent'); showAgentPopover = !showAgentPopover">
               <button v-for="a in agentOptions" :key="a.name"
                       @click="currentAgentName = a.name; changeAgent(); showAgentPopover = false"
-                      class="w-full px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors truncate flex items-center gap-1.5"
+                      class="${UiClasses.popoverItem} items-center truncate"
                       :class="(currentAgentName === a.name) ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300'">
                 <i data-lucide="bot" class="w-3 h-3 shrink-0" :class="a.is_default ? 'text-sun-500' : 'text-gray-500'"></i>
                 {{ a.name }}
               </button>
-            </div>
-          </div>
+         </toolbar-popover>
          <!-- 3b. Model Selector (two-level: provider → models).
               The wrapper is the desktop anchor; on phones polish.css makes it
               static and lets the popover span the whole toolbar instead. -->
          <div class="session-model-anchor relative shrink-0">
            <button @click.stop="toggleModelPopover"
-                             class="session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap"
+                             class="${UiClasses.toolbarPill}"
                              :title="displayModelName"
                              :aria-label="(t('sessions.model') || 'Model') + ': ' + displayModelName"
                              :aria-expanded="showModelPopover ? 'true' : 'false'">
@@ -1195,7 +1170,7 @@ const SESSION_TOOLBAR_SNIPPET = `
           </div>
           <!-- 6. Workspace (icon only on phones; the path stays in the title) -->
           <button v-if="activeSession" @click.stop="openDirPicker"
-                  class="session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap max-w-[160px] shrink-0"
+                  class="${UiClasses.toolbarPill} max-w-[160px] shrink-0"
                   :title="workspaceDisplayPath"
                   :aria-label="workspaceDisplayPath">
             <i data-lucide="folder-open" class="w-2.5 h-2.5 shrink-0 text-primary"></i>
@@ -1205,7 +1180,7 @@ const SESSION_TOOLBAR_SNIPPET = `
 
 const SessionsPage = {
   name: 'SessionsPage',
-  components: { ToolCallCard, FileChangeCard, FileTreePanel, FileViewerPane },
+  components: { ToolCallCard, FileChangeCard, FileTreePanel, FileViewerPane, ToolbarPopover },
   
   template: `
     <div class="sessions-viewport flex h-[calc(100vh-var(--navbar-height)-var(--statusbar-height))] animate-fade-in relative">
@@ -1466,7 +1441,7 @@ const SessionsPage = {
                  :class="fmViewerOpen ? 'text-primary' : 'text-gray-500 dark:text-gray-400'"></i>
             </button>
             <button @click="toggleRightSidebar" 
-                    class="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                    class="${UiClasses.iconBtn}"
                     :class="{ 'bg-primary/10 text-primary': rightSidebarExpanded }">
               <i data-lucide="panel-right" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
             </button>
@@ -1745,7 +1720,7 @@ const SessionsPage = {
                           {{ t('sessions.editingLabel') || 'Editing message' }}
                         </span>
                         <button @click="cancelEditMessage"
-                                class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                                class="${UiClasses.copyBtn}"
                                 :title="t('sessions.cancelEdit') || 'Cancel'">
                           <i data-lucide="x" class="w-3.5 h-3.5"></i>
                         </button>
@@ -1816,11 +1791,11 @@ const SessionsPage = {
                       <span v-if="messageTimeLabel(message)"
                             class="px-1 text-[11px] tabular-nums text-gray-400/90 dark:text-gray-400 select-none"
                             :title="messageTimeTitle(message)">{{ messageTimeLabel(message) }}</span>
-                      <button @click="copyMessage(message)" class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors" :title="t('common.copy') || 'Copy'">
+                      <button @click="copyMessage(message)" class="${UiClasses.copyBtn}" :title="t('common.copy') || 'Copy'">
                         <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                       </button>
                       <button v-if="isLatestUserMessage(message)" @click="startEditMessage(message)"
-                              class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                              class="${UiClasses.copyBtn}"
                               :title="t('sessions.editMessage') || 'Edit'">
                         <i data-lucide="pencil" class="w-3 h-3"></i>
                       </button>
@@ -2008,7 +1983,7 @@ const SessionsPage = {
                   <span v-if="roundFinishedLabel(index)"
                         class="px-1 text-[11px] tabular-nums text-gray-400 dark:text-gray-400 select-none"
                         :title="roundFinishedTitle(index)">{{ roundFinishedLabel(index) }}</span>
-                  <button @click="copyRound(index)" class="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors" :title="t('sessions.copyRound') || 'Copy round'">
+                  <button @click="copyRound(index)" class="${UiClasses.copyBtn}" :title="t('sessions.copyRound') || 'Copy round'">
                     <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                   </button>
                   <!-- Per-round consumption pills (tokens + wall-clock),
@@ -2402,35 +2377,35 @@ ${SESSION_TOOLBAR_SNIPPET}
 
           <!-- Overview -->
           <div>
-            <div class="flex items-center gap-1.5 text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider text-xs font-semibold">
+            <div class="${UiClasses.sectionHeader}">
               <i data-lucide="info" class="w-3 h-3"></i>
               {{ t('sessions.overview') }}
             </div>
-            <div class="space-y-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg p-3">
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.rounds') || 'Rounds' }}</span>
-                <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ userMessages.length }}</span>
+            <div class="${UiClasses.panelBody}">
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.rounds') || 'Rounds' }}</span>
+                <span class="${UiClasses.statValue}">{{ userMessages.length }}</span>
               </div>
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.apiCalls') || 'API Calls' }}</span>
-                <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ sessionStats.apiCalls || 0 }}</span>
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.apiCalls') || 'API Calls' }}</span>
+                <span class="${UiClasses.statValue}">{{ sessionStats.apiCalls || 0 }}</span>
               </div>
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.toolCalls') || 'Tool Calls' }}</span>
-                <span class="font-medium text-gray-900 dark:text-white tabular-nums">
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.toolCalls') || 'Tool Calls' }}</span>
+                <span class="${UiClasses.statValue}">
                   {{ sessionStats.toolCallsCount || 0 }}
-                  <span v-if="sessionStats.toolErrorsCount > 0" 
+                  <span v-if="sessionStats.toolErrorsCount > 0"
                         class="ml-1 text-xs px-1 py-0.5 rounded bg-sun-100 dark:bg-sun-900/50 text-sun-700 dark:text-sun-300">
                     {{ sessionStats.toolErrorsCount }} {{ t('sessions.errors') || 'errors' }}
                   </span>
                 </span>
               </div>
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.created') }}</span>
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.created') }}</span>
                 <span class="text-gray-900 dark:text-white">{{ formatDate(sessionStats.createdAt) }}</span>
               </div>
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.updated') }}</span>
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.updated') }}</span>
                 <span class="text-gray-900 dark:text-white">{{ formatDate(sessionStats.updatedAt) }}</span>
               </div>
             </div>
@@ -2438,37 +2413,37 @@ ${SESSION_TOOLBAR_SNIPPET}
 
           <!-- Token Cache Stats -->
           <div>
-            <div class="flex items-center gap-1.5 text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider text-xs font-semibold">
+            <div class="${UiClasses.sectionHeader}">
               <i data-lucide="database" class="w-3 h-3"></i>
               {{ t('sessions.cacheStats') }}
             </div>
-            <div class="space-y-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg p-3">
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.tokensIn') }}</span>
-                <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ formatTokens(sessionStats.tokenInput) }}</span>
+            <div class="${UiClasses.panelBody}">
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.tokensIn') }}</span>
+                <span class="${UiClasses.statValue}">{{ formatTokens(sessionStats.tokenInput) }}</span>
               </div>
-              <div class="flex justify-between">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.tokensOut') }}</span>
-                <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ formatTokens(sessionStats.tokenOutput) }}</span>
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.tokensOut') }}</span>
+                <span class="${UiClasses.statValue}">{{ formatTokens(sessionStats.tokenOutput) }}</span>
               </div>
               <div class="border-t border-gray-200 dark:border-gray-600 my-1.5"></div>
-              <div class="flex justify-between">
+              <div class="${UiClasses.statRow}">
                 <span class="text-mint-600 dark:text-mint-400">{{ t('sessions.cacheHitInput') }}</span>
                 <span class="font-medium text-mint-600 dark:text-mint-400 tabular-nums">{{ formatTokens(sessionStats.cacheHit) }}</span>
               </div>
-              <div class="flex justify-between">
+              <div class="${UiClasses.statRow}">
                 <span class="text-sun-600 dark:text-sun-400">{{ t('sessions.cacheMissInput') }}</span>
                 <span class="font-medium text-sun-600 dark:text-sun-400 tabular-nums">{{ formatTokens(sessionStats.cacheMiss) }}</span>
               </div>
-              <div class="flex justify-between items-center">
-                <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.hitRate') }}</span>
+              <div class="${UiClasses.statRow}">
+                <span class="${UiClasses.statLabel}">{{ t('sessions.hitRate') }}</span>
                 <div class="flex items-center gap-2">
                   <div class="w-14 h-1.5 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
                     <div class="h-full rounded-full transition-all duration-300"
                          :class="sessionStats.hitRate > 50 ? 'bg-mint-500' : 'bg-sun-500'"
                          :style="{ width: sessionStats.hitRate + '%' }"></div>
                   </div>
-                  <span class="font-medium text-gray-900 dark:text-white tabular-nums w-9 text-right">{{ sessionStats.hitRate.toFixed(0) }}%</span>
+                  <span class="${UiClasses.statValue} w-9 text-right">{{ sessionStats.hitRate.toFixed(0) }}%</span>
                 </div>
               </div>
             </div>
@@ -2476,11 +2451,11 @@ ${SESSION_TOOLBAR_SNIPPET}
 
           <!-- Compression -->
           <div>
-            <div class="flex items-center gap-1.5 text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider text-xs font-semibold">
+            <div class="${UiClasses.sectionHeader}">
               <i data-lucide="layers" class="w-3 h-3"></i>
               {{ t('sessions.compression') }}
             </div>
-            <div class="space-y-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg p-3">
+            <div class="${UiClasses.panelBody}">
               <!-- Compress Now button (always visible) -->
               <button @click="compressSession"
                       :disabled="compressing"
@@ -2490,8 +2465,8 @@ ${SESSION_TOOLBAR_SNIPPET}
               </button>
               <!-- Compression stats (only if compressed) -->
               <div v-if="sessionStats.compressionCount > 0" class="pt-1 border-t border-gray-200 dark:border-gray-600">
-                <div class="flex justify-between text-xs">
-                  <span class="text-gray-500 dark:text-gray-400">{{ t('sessions.compressedTimes', { count: sessionStats.compressionCount }) }}</span>
+                <div class="${UiClasses.statRow} text-xs">
+                  <span class="${UiClasses.statLabel}">{{ t('sessions.compressedTimes', { count: sessionStats.compressionCount }) }}</span>
                   <span class="font-medium text-gray-900 dark:text-white">{{ sessionStats.compressionCount }}</span>
                 </div>
                 <button v-if="sessionStats.compressedSummary"
@@ -2510,7 +2485,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
           <!-- Export -->
           <div>
-            <div class="flex items-center gap-1.5 text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider text-xs font-semibold">
+            <div class="${UiClasses.sectionHeader}">
               <i data-lucide="download" class="w-3 h-3"></i>
               {{ t('sessions.export') }}
             </div>
@@ -4676,47 +4651,10 @@ ${SESSION_TOOLBAR_SNIPPET}
         .replace(/\n/g, '<br>');
     },
 
-    // Copy text reliably across browsers / contexts. Runs synchronously inside
-    // the click gesture: the async Clipboard API is fire-and-forget with a
-    // rejection fallback, so permissions or insecure contexts (e.g. LAN IP)
-    // never silently break copying.
+    // Copy text reliably across browsers / contexts — delegates to the shared
+    // UiKit implementation (sync in-gesture copy with legacy fallback).
     _copyTextToClipboard(text) {
-      if (!text) return false;
-      const legacyCopy = () => {
-        let ok = false;
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.top = '0';
-        ta.style.left = '0';
-        ta.style.width = '2em';
-        ta.style.height = '2em';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        try {
-          ta.setSelectionRange(0, ta.value.length);
-          ok = document.execCommand('copy');
-        } catch (e) {
-          ok = false;
-        }
-        document.body.removeChild(ta);
-        return ok;
-      };
-      if (navigator.clipboard && window.isSecureContext) {
-        try {
-          navigator.clipboard.writeText(text).then(
-            () => {},
-            () => { legacyCopy(); },
-          );
-          return true;
-        } catch (e) {
-          return legacyCopy();
-        }
-      }
-      return legacyCopy();
+      return window.UiKit.copyToClipboard(text);
     },
 
     copyMessage(message) {
@@ -8636,25 +8574,38 @@ ${SESSION_TOOLBAR_SNIPPET}
       return args || '';
     },
 
+    // Resolve the assistant tool_call that produced a tool-role message
+    // (searches backwards for the assistant msg carrying the tool_call_id).
+    _findToolCallForMessage(message) {
+      if (!message || !message.tool_call_id) return null;
+      const idx = this.messages.indexOf(message);
+      for (let i = idx - 1; i >= 0; i--) {
+        const prev = this.messages[i];
+        if (prev.role === 'assistant' && prev.tool_calls) {
+          for (const tc of prev.tool_calls) {
+            if (tc.id === message.tool_call_id) return tc;
+          }
+        }
+      }
+      return null;
+    },
+
+    // Resolve the tool-role result message for an assistant tool_call.
+    _findToolResultFor(tc) {
+      if (!tc || !tc.id) return null;
+      return this.messages.find(
+        (m) => m.role === 'tool' && m.tool_call_id === tc.id
+      ) || null;
+    },
+
     // Find the tool name for a tool role message by matching tool_call_id
     // against the previous assistant message's tool_calls array.
     getToolNameForToolMsg(message) {
       if (!message) return 'Tool';
       if (message.tool_name) return message.tool_name;
       if (!message.tool_call_id) return 'Tool';
-      const idx = this.messages.indexOf(message);
-      // Search backwards for the assistant msg that contained this tool_call_id
-      for (let i = idx - 1; i >= 0; i--) {
-        const prev = this.messages[i];
-        if (prev.role === 'assistant' && prev.tool_calls) {
-          for (const tc of prev.tool_calls) {
-            if (tc.id === message.tool_call_id) {
-              return this.getToolName(tc);
-            }
-          }
-        }
-      }
-      return message.tool_call_id.substring(0, 12);
+      const tc = this._findToolCallForMessage(message);
+      return tc ? this.getToolName(tc) : message.tool_call_id.substring(0, 12);
     },
 
     getToolArgsForToolMsg(message) {
@@ -8668,26 +8619,12 @@ ${SESSION_TOOLBAR_SNIPPET}
           : JSON.stringify(message.arguments, null, 2);
       }
       if (!message.tool_call_id) return '';
-      const idx = this.messages.indexOf(message);
-      for (let i = idx - 1; i >= 0; i--) {
-        const prev = this.messages[i];
-        if (prev.role === 'assistant' && prev.tool_calls) {
-          for (const tc of prev.tool_calls) {
-            if (tc.id === message.tool_call_id) {
-              return this.getToolArgs(tc);
-            }
-          }
-        }
-      }
-      return '';
+      const tc = this._findToolCallForMessage(message);
+      return tc ? this.getToolArgs(tc) : '';
     },
 
     getAttachedToolResult(tc) {
-      if (!tc || !tc.id) return '';
-      const match = this.messages.find(
-        (m) => m.role === 'tool' && m.tool_call_id === tc.id
-      );
-      return match?.content || '';
+      return this._findToolResultFor(tc)?.content || '';
     },
 
     // Live (streaming) output tail for a RUNNING tool call, fed by
@@ -8709,9 +8646,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Touch reactive version so Set-based running flags re-evaluate cards
       void this._sessionVersion;
       if (!tc || !tc.id) return 'success';
-      const match = this.messages.find(
-        (m) => m.role === 'tool' && m.tool_call_id === tc.id
-      );
+      const match = this._findToolResultFor(tc);
       // Result always wins — even if isSessionRunning (next LLM turn)
       if (match) return this.getToolResultStatus(match);
 
@@ -8795,10 +8730,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     // Failure reason for a tool_call card attached to an assistant message.
     getAttachedToolErrorReason(tc) {
-      if (!tc || !tc.id) return '';
-      const match = this.messages.find(
-        (m) => m.role === 'tool' && m.tool_call_id === tc.id
-      );
+      const match = this._findToolResultFor(tc);
       return match ? this.getToolErrorReason(match) : '';
     },
   }

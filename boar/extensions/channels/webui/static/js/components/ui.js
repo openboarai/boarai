@@ -3,7 +3,7 @@
  *
  * Centralized primitives replacing hand-written duplicates across pages:
  *   BaseModal / BaseButton / IconButton / ToggleSwitch / TabBar / CardSection
- *   FormField / StatusBadge / RadioGroup / SegmentedControl / BaseSelect
+ *   FormField / RadioGroup / SegmentedControl / BaseSelect
  *   DirectoryPickerModal (business component, used by sessions + settings)
  *
  * All components rely on the global I18nMixin (t()) and the app.js
@@ -34,14 +34,38 @@
 
   // Shared template class strings. Page templates are JS template literals
   // loaded after this file, so they interpolate `${UiClasses.card}` etc. and a
-  // visual tweak lands in one place instead of dozens of copies.
+  // visual tweak lands in one place instead of dozens of copies. Every value
+  // is a COMPLETE class-token string so the Tailwind prebuild keeps detecting
+  // it — never assemble tokens by concatenation.
   const UiClasses = {
     card: 'bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700',
     input: 'w-full px-3 py-2.5 text-sm bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-colors',
     inputCompact: 'px-3 py-2 text-sm bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50',
     inputSm: 'w-full px-2.5 py-1.5 text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary',
+    label: 'block text-xs font-medium text-gray-700 dark:text-gray-300',
     badge: 'inline-flex items-center px-2 py-0.5 rounded text-xs font-medium',
     badgeSm: 'inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded',
+    // Compact toolbar pill (sessions toolbar triggers, inline meta chips).
+    toolbarPill: 'session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap',
+    // Popover surface anchored above its trigger; add min-w / positioning.
+    popover: 'absolute left-0 bottom-full mb-1 z-50 py-1 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg',
+    // Append items-center / items-start per row shape — alignment must not be
+    // baked in (Tailwind source order would override the caller's variant).
+    popoverItem: 'w-full px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors flex gap-1.5',
+    // 32px header/panel icon button (chat header, file panes).
+    iconBtn: 'flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors',
+    // Small copy affordance inside code/message blocks.
+    copyBtn: 'p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors',
+    // Right-panel / card section heading.
+    sectionHeader: 'flex items-center gap-1.5 text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider text-xs font-semibold',
+    panelBody: 'space-y-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg p-3',
+    // Label/value statistics rows.
+    statRow: 'flex justify-between items-center gap-3',
+    statLabel: 'text-gray-500 dark:text-gray-400',
+    statValue: 'font-medium text-gray-900 dark:text-white tabular-nums',
+    // Small secondary / confirm action buttons.
+    btnSecondary: 'px-3 py-1.5 text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors',
+    btnDanger: 'px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors',
   };
   global.UiClasses = UiClasses;
 
@@ -101,13 +125,14 @@
     },
     computed: {
       sizeClass() {
-        const s = String(this.size);
-        // Only allow Tailwind pixel sizes that actually exist.
-        const allowed = ['3', '3.5', '4', '5', '6'];
-        return allowed.includes(s) ? `w-${s} h-${s}` : 'w-4 h-4';
+        // Complete tokens per size — partial interpolation (`w-${s}`) would
+        // escape the Tailwind prebuild's static class detection.
+        const map = {
+          '3': 'w-3 h-3', '3.5': 'w-3.5 h-3.5', '4': 'w-4 h-4',
+          '5': 'w-5 h-5', '6': 'w-6 h-6',
+        };
+        return map[String(this.size)] || map['4'];
       },
-    },
-    computed: {
       colorClass() {
         const map = {
           default: 'text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-700 dark:hover:text-gray-200',
@@ -307,34 +332,6 @@
       hint: { type: String, default: '' },
       error: { type: String, default: '' },
       required: { type: Boolean, default: false },
-    },
-  };
-
-  // ---------------------------------------------------------------------------
-  // StatusBadge — colored pill for status labels
-  // ---------------------------------------------------------------------------
-  const StatusBadgeColors = {
-    gray: 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-200',
-    green: 'bg-mint-100 dark:bg-mint-900/40 text-mint-800 dark:text-mint-200',
-    red: 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300',
-    amber: 'bg-sun-100 dark:bg-sun-900/40 text-sun-800 dark:text-sun-200',
-    blue: 'bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-200',
-  };
-
-  const StatusBadge = {
-    name: 'StatusBadge',
-    template: `
-      <span class="${UiClasses.badge}" :class="colorClass">
-        <i v-if="icon" :data-lucide="icon" class="w-3 h-3 mr-1"></i>
-        <slot></slot>
-      </span>
-    `,
-    props: {
-      color: { type: String, default: 'gray' },
-      icon: { type: String, default: '' },
-    },
-    computed: {
-      colorClass() { return StatusBadgeColors[this.color] || StatusBadgeColors.gray; },
     },
   };
 
@@ -653,6 +650,37 @@
   };
 
   // ---------------------------------------------------------------------------
+  // StatCard — KPI card: label + value + icon chip + footer rows (slot)
+  // ---------------------------------------------------------------------------
+  const StatCard = {
+    name: 'StatCard',
+    template: `
+      <section class="${UiClasses.card} p-4 relative overflow-hidden">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-gray-500 dark:text-gray-400 truncate">{{ label }}</div>
+            <div class="mt-1.5 text-2xl font-bold text-gray-900 dark:text-white leading-none">
+              <slot name="value">{{ value }}</slot>
+            </div>
+          </div>
+          <div v-if="icon" class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+               :class="iconBg || 'bg-primary/10'">
+            <i :data-lucide="icon" class="w-5 h-5" :class="iconClass || 'text-primary'"></i>
+          </div>
+        </div>
+        <div v-if="$slots.default" class="mt-3"><slot></slot></div>
+      </section>
+    `,
+    props: {
+      label: { type: String, default: '' },
+      value: { type: [String, Number], default: '' },
+      icon: { type: String, default: '' },
+      iconBg: { type: String, default: '' },
+      iconClass: { type: String, default: '' },
+    },
+  };
+
+  // ---------------------------------------------------------------------------
   // Register everything
   // ---------------------------------------------------------------------------
   global.registerUiComponents = function registerUiComponents(app) {
@@ -666,10 +694,10 @@
       'tab-bar': TabBar,
       'card-section': CardSection,
       'form-field': FormField,
-      'status-badge': StatusBadge,
       'radio-group': RadioGroup,
       'segmented-control': SegmentedControl,
       'base-select': BaseSelect,
+      'stat-card': StatCard,
       'directory-picker-modal': DirectoryPickerModal,
     };
     for (const name of Object.keys(registry)) {
@@ -682,7 +710,6 @@
   global.UiKit = {
     buttonVariants: UiButtonVariants,
     buttonSizes: UiButtonSizes,
-    statusBadgeColors: StatusBadgeColors,
     cls: UiClasses,
 
     /** Compact large counts (1.2K / 3.4M); single implementation for pages. */
@@ -752,26 +779,47 @@
       return '#d6336c'; // blossom default
     },
 
-    /** Copy text to clipboard with legacy fallback. */
-    async copyToClipboard(text) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch (e) {
+    /** Copy text to clipboard synchronously inside a click gesture: the async
+     *  Clipboard API is fire-and-forget with a rejection fallback, so
+     *  permissions or insecure contexts (e.g. LAN IP) never silently break
+     *  copying. Returns a boolean; single implementation for all pages. */
+    copyToClipboard(text) {
+      if (!text) return false;
+      const legacyCopy = () => {
+        let ok = false;
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '0';
+        ta.style.width = '2em';
+        ta.style.height = '2em';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
         try {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
+          ta.setSelectionRange(0, ta.value.length);
+          ok = document.execCommand('copy');
+        } catch (e) {
+          ok = false;
+        }
+        document.body.removeChild(ta);
+        return ok;
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          navigator.clipboard.writeText(text).then(
+            () => {},
+            () => { legacyCopy(); },
+          );
           return true;
-        } catch (e2) {
-          return false;
+        } catch (e) {
+          return legacyCopy();
         }
       }
+      return legacyCopy();
     },
   };
 })(window);

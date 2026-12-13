@@ -107,7 +107,7 @@ const DataPage = {
             <div v-if="!selectedAgent" class="flex-1 flex items-center justify-center p-8 text-center">
               <div>
                 <i data-lucide="bot" class="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3"></i>
-                <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('agents.selectHint') || 'Select an agent on the left to start editing' }}</p>
+                <p class="text-sm ${UiClasses.statLabel}">{{ t('agents.selectHint') || 'Select an agent on the left to start editing' }}</p>
               </div>
             </div>
             <div v-else class="flex flex-col h-full overflow-hidden">
@@ -149,7 +149,7 @@ const DataPage = {
               <div class="p-4 space-y-4 flex-1 overflow-y-auto min-h-0">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('agents.name') }} <span class="text-error">*</span></label>
+                    <label class="${UiClasses.label} mb-1">{{ t('agents.name') }} <span class="text-error">*</span></label>
                     <input v-model="agentForm.name" :disabled="!isNewAgent" type="text" maxlength="48"
                            :placeholder="t('agents.namePlaceholder')" :aria-invalid="!!agentNameError"
                            class="w-full ${UiClasses.inputSm} disabled:opacity-50"
@@ -157,7 +157,7 @@ const DataPage = {
                     <p v-if="agentNameError" class="mt-1 text-[11px] text-red-500">{{ agentNameError }}</p>
                   </div>
                   <div>
-                    <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('agents.avatar') }}</label>
+                    <label class="${UiClasses.label} mb-1">{{ t('agents.avatar') }}</label>
                     <select v-model="agentForm.avatar"
                             class="w-full ${UiClasses.inputSm}">
                       <option v-for="icon in agentIconOptions" :key="icon" :value="icon">{{ icon }}</option>
@@ -166,7 +166,7 @@ const DataPage = {
                 </div>
                 <!-- Soul (Personality) -->
                 <div>
-                  <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('agents.soul') || 'Personality (soul.md)' }}</label>
+                  <label class="${UiClasses.label} mb-1">{{ t('agents.soul') || 'Personality (soul.md)' }}</label>
                   <textarea v-model="agentForm.zone1_identity" rows="5" :placeholder="t('agents.identityPlaceholder')"
                             class="w-full px-2.5 py-1.5 text-xs font-mono bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg focus:ring-1 focus:ring-primary/50 focus:border-primary resize-y"></textarea>
                 </div>
@@ -176,7 +176,7 @@ const DataPage = {
                 <div class="space-y-3 border-t border-gray-100 dark:border-gray-700 pt-3">
                   <div>
                     <div class="flex items-center justify-between mb-1">
-                      <label class="block text-xs font-medium text-gray-700 dark:text-gray-300">{{ t('agents.allowedTools') || 'Allowed Tools' }}</label>
+                      <label class="${UiClasses.label}">{{ t('agents.allowedTools') || 'Allowed Tools' }}</label>
                       <span class="text-[11px]"
                             :class="!isAllTools && selectedToolCount === 0 ? 'text-sun-500' : 'text-gray-500 dark:text-gray-400'">
                         {{ isAllTools
@@ -227,7 +227,7 @@ const DataPage = {
                     </div>
                   </div>
                   <div>
-                    <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('agents.allowedPaths') || 'Allowed File Paths' }}</label>
+                    <label class="${UiClasses.label} mb-1">{{ t('agents.allowedPaths') || 'Allowed File Paths' }}</label>
                     <textarea v-model="agentForm.allowed_paths_text" rows="1"
                               :placeholder="t('agents.allowedPathsHint')"
                               class="w-full px-2.5 py-1.5 text-xs font-mono bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg focus:ring-1 focus:ring-primary/50 focus:border-primary resize-none"></textarea>
@@ -246,7 +246,7 @@ const DataPage = {
           <div class="data-stat-grid grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div v-for="tc in memTypeCards" :key="tc.key" class="${UiClasses.card} p-4">
               <div class="flex items-center justify-between mb-2">
-                <span class="text-sm text-gray-500 dark:text-gray-400">{{ memTypeLabel(tc.key) }}</span>
+                <span class="text-sm ${UiClasses.statLabel}">{{ memTypeLabel(tc.key) }}</span>
                 <span class="w-3 h-3 rounded-full" :class="tc.dot"></span>
               </div>
               <div class="text-2xl font-bold text-gray-900 dark:text-white">{{ memStats.by_type?.[tc.key] || 0 }}</div>
@@ -449,68 +449,40 @@ const DataPage = {
           <!-- KPI cards: Today / Input / Output / Cache hit rate -->
           <div class="data-stat-grid grid grid-cols-2 lg:grid-cols-4 gap-4">
             <!-- Total consumption (follows selected range) -->
-            <div class="${UiClasses.card} p-4 relative overflow-hidden">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('data.totalTokenUsage') }}</div>
-                  <div class="mt-1.5 text-2xl font-bold text-gray-900 dark:text-white leading-none">{{ formatNumber((stats.range?.input || 0) + (stats.range?.completion || 0)) }}</div>
-                </div>
-                <div class="w-9 h-9 rounded-lg bg-sun-500/10 flex items-center justify-center shrink-0">
-                  <i data-lucide="coins" class="w-5 h-5 text-sun-500"></i>
-                </div>
-              </div>
-              <div class="mt-3 flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+            <stat-card :label="t('data.totalTokenUsage')"
+                       :value="formatNumber((stats.range?.input || 0) + (stats.range?.completion || 0))"
+                       icon="coins" icon-bg="bg-sun-500/10" icon-class="text-sun-500">
+              <div class="flex items-center gap-1.5 text-[11px] ${UiClasses.statLabel}">
                 <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700/60">{{ statRangeLabel }}</span>
                 <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700/60">{{ stats.range?.requests || 0 }} {{ t('data.requestsUnit') }}</span>
               </div>
-            </div>
+            </stat-card>
             <!-- Input tokens (range) -->
-            <div class="${UiClasses.card} p-4 relative overflow-hidden">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('data.inputTokens') }}</div>
-                  <div class="mt-1.5 text-2xl font-bold text-gray-900 dark:text-white leading-none">{{ formatNumber(stats.range?.input ?? stats.tokens?.total ?? 0) }}</div>
-                </div>
-                <div class="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-                  <i data-lucide="arrow-down-to-line" class="w-5 h-5 text-primary"></i>
-                </div>
-              </div>
-              <div class="mt-3 flex items-center justify-between gap-2">
-                <span class="text-[11px] text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('data.readFromCache') }} {{ formatNumber(stats.range?.cache_read ?? stats.cache?.total_read ?? 0) }}</span>
+            <stat-card :label="t('data.inputTokens')"
+                       :value="formatNumber(stats.range?.input ?? stats.tokens?.total ?? 0)"
+                       icon="arrow-down-to-line" icon-bg="bg-primary/10" icon-class="text-primary">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] ${UiClasses.statLabel} whitespace-nowrap">{{ t('data.readFromCache') }} {{ formatNumber(stats.range?.cache_read ?? stats.cache?.total_read ?? 0) }}</span>
                 <sparkline :data="stats.tokens?.trend || [0,0,0,0,0,0,0]" :color="chartColor" class="w-20 shrink-0"></sparkline>
               </div>
-            </div>
+            </stat-card>
             <!-- Output tokens (range) -->
-            <div class="${UiClasses.card} p-4 relative overflow-hidden">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('data.completionTokens') }}</div>
-                  <div class="mt-1.5 text-2xl font-bold text-gray-900 dark:text-white leading-none">{{ formatNumber(stats.range?.completion ?? stats.tokens?.completion_total ?? 0) }}</div>
-                </div>
-                <div class="w-9 h-9 rounded-lg bg-primary-500/10 flex items-center justify-center shrink-0">
-                  <i data-lucide="arrow-up-from-line" class="w-5 h-5 text-primary-500"></i>
-                </div>
-              </div>
-              <div class="mt-3 flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+            <stat-card :label="t('data.completionTokens')"
+                       :value="formatNumber(stats.range?.completion ?? stats.tokens?.completion_total ?? 0)"
+                       icon="arrow-up-from-line" icon-bg="bg-primary-500/10" icon-class="text-primary-500">
+              <div class="flex items-center gap-1.5 text-[11px] ${UiClasses.statLabel}">
                 <span>{{ statRangeLabel }} · {{ t('data.completionHint') }}</span>
               </div>
-            </div>
+            </stat-card>
             <!-- Cache hit rate (range) -->
-            <div class="${UiClasses.card} p-4 relative overflow-hidden">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('data.cacheHitRate') }}</div>
-                  <div class="mt-1.5 text-2xl font-bold text-gray-900 dark:text-white leading-none">{{ (stats.range?.hit_rate ?? stats.cache?.hit_rate ?? 0).toFixed(1) }}<span class="text-sm font-medium text-gray-400">%</span></div>
-                </div>
-                <div class="w-9 h-9 rounded-lg bg-primary-500/10 flex items-center justify-center shrink-0">
-                  <i data-lucide="zap" class="w-5 h-5 text-primary-500"></i>
-                </div>
-              </div>
-              <div class="mt-3 flex items-center justify-between gap-2">
-                <span class="text-[11px] text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('data.cacheWrite') }} {{ formatNumber(stats.range?.cache_created ?? stats.cache?.total_created ?? 0) }}</span>
+            <stat-card :label="t('data.cacheHitRate')"
+                       icon="zap" icon-bg="bg-primary-500/10" icon-class="text-primary-500">
+              <template #value>{{ (stats.range?.hit_rate ?? stats.cache?.hit_rate ?? 0).toFixed(1) }}<span class="text-sm font-medium text-gray-400">%</span></template>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] ${UiClasses.statLabel} whitespace-nowrap">{{ t('data.cacheWrite') }} {{ formatNumber(stats.range?.cache_created ?? stats.cache?.total_created ?? 0) }}</span>
                 <sparkline :data="stats.cache?.trend || [0,0,0,0,0,0,0]" :color="chartColor" class="w-20 shrink-0"></sparkline>
               </div>
-            </div>
+            </stat-card>
           </div>
           
           <!-- Charts -->
@@ -619,11 +591,11 @@ const DataPage = {
                    :style="{ left: activityHover.x + 'px', top: activityHover.y + 'px' }">
                 <div class="font-semibold text-gray-900 dark:text-white mb-1.5">{{ activityHover.date }}</div>
                 <div class="flex items-center justify-between gap-4">
-                  <span class="flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
+                  <span class="flex items-center gap-1.5 ${UiClasses.statLabel}">
                     <span class="w-1.5 h-1.5 rounded-full" :style="{ background: chartColor }"></span>
                     {{ t('data.tokenTotal') }}
                   </span>
-                  <span class="font-medium text-gray-900 dark:text-white">{{ formatNumber(activityHover.input) }}</span>
+                  <span class="${UiClasses.statValue}">{{ formatNumber(activityHover.input) }}</span>
                 </div>
               </div>
             </div>
@@ -631,45 +603,40 @@ const DataPage = {
         </div>
 
         <!-- Memory entry edit modal -->
-        <div v-if="memEditVisible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40" @click.self="closeMemEdit">
-          <div class="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-[540px] max-w-[92vw] max-h-[85vh] overflow-y-auto">
-            <div class="flex items-center justify-between px-5 py-3 border-b border-gray-200 dark:border-gray-700">
-              <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('memory.editTitle') || 'Edit Memory' }}</h3>
-              <button @click="closeMemEdit" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xl leading-none px-1">&times;</button>
-            </div>
-            <div class="p-5 space-y-4">
-              <div>
-                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">{{ t('memory.entryType') || 'Type' }}</label>
-                <select v-model="memEditForm.entry_type" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white">
-                  <option value="fact">{{ memTypeLabel('fact') }}</option>
-                  <option value="decision">{{ memTypeLabel('decision') }}</option>
-                  <option value="preference">{{ memTypeLabel('preference') }}</option>
-                  <option value="pattern">{{ memTypeLabel('pattern') }}</option>
-                  <option value="insight">{{ memTypeLabel('insight') }}</option>
-                  <option value="procedure">{{ memTypeLabel('procedure') }}</option>
-                  <option value="summary">{{ memTypeLabel('summary') }}</option>
-                  <option value="lesson">{{ memTypeLabel('lesson') }}</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">{{ t('memory.topic') || 'Topic' }}</label>
-                <input v-model="memEditForm.topic" type="text" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white" />
-              </div>
-              <div>
-                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">{{ t('memory.content') || 'Content' }}</label>
-                <textarea v-model="memEditForm.content" rows="4" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white"></textarea>
-              </div>
-              <div>
-                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">{{ t('memory.tags') || 'Tags' }}</label>
-                <input v-model="memEditForm.tags" type="text" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white" />
-                <p class="mt-1 text-[11px] text-gray-400">{{ t('memory.tagsHint') || 'Comma-separated tags' }}</p>
-              </div>
-              <div>
-                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">{{ t('memory.importance') || 'Importance' }}: {{ memEditForm.importance }}</label>
-                <input v-model.number="memEditForm.importance" type="range" min="0" max="1" step="0.05" class="w-full" />
-              </div>
-            </div>
-            <div class="flex items-center justify-end gap-2 px-5 py-3 border-t border-gray-200 dark:border-gray-700">
+        <base-modal v-model="memEditVisible" :title="t('memory.editTitle') || 'Edit Memory'"
+                    width-class="max-w-[540px]" body-class="p-5 space-y-4" @close="closeMemEdit">
+          <div>
+            <label class="block text-xs ${UiClasses.statLabel} mb-1">{{ t('memory.entryType') || 'Type' }}</label>
+            <select v-model="memEditForm.entry_type" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white">
+              <option value="fact">{{ memTypeLabel('fact') }}</option>
+              <option value="decision">{{ memTypeLabel('decision') }}</option>
+              <option value="preference">{{ memTypeLabel('preference') }}</option>
+              <option value="pattern">{{ memTypeLabel('pattern') }}</option>
+              <option value="insight">{{ memTypeLabel('insight') }}</option>
+              <option value="procedure">{{ memTypeLabel('procedure') }}</option>
+              <option value="summary">{{ memTypeLabel('summary') }}</option>
+              <option value="lesson">{{ memTypeLabel('lesson') }}</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs ${UiClasses.statLabel} mb-1">{{ t('memory.topic') || 'Topic' }}</label>
+            <input v-model="memEditForm.topic" type="text" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white" />
+          </div>
+          <div>
+            <label class="block text-xs ${UiClasses.statLabel} mb-1">{{ t('memory.content') || 'Content' }}</label>
+            <textarea v-model="memEditForm.content" rows="4" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white"></textarea>
+          </div>
+          <div>
+            <label class="block text-xs ${UiClasses.statLabel} mb-1">{{ t('memory.tags') || 'Tags' }}</label>
+            <input v-model="memEditForm.tags" type="text" class="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white" />
+            <p class="mt-1 text-[11px] text-gray-400">{{ t('memory.tagsHint') || 'Comma-separated tags' }}</p>
+          </div>
+          <div>
+            <label class="block text-xs ${UiClasses.statLabel} mb-1">{{ t('memory.importance') || 'Importance' }}: {{ memEditForm.importance }}</label>
+            <input v-model.number="memEditForm.importance" type="range" min="0" max="1" step="0.05" class="w-full" />
+          </div>
+          <template #footer>
+            <div class="flex items-center justify-end gap-2">
               <button @click="closeMemEdit" class="px-4 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700">
                 {{ t('common.cancel') || 'Cancel' }}
               </button>
@@ -677,8 +644,8 @@ const DataPage = {
                 {{ memEditSaving ? (t('common.saving') || 'Saving...') : (t('memory.save') || 'Save') }}
               </button>
             </div>
-          </div>
-        </div>
+          </template>
+        </base-modal>
 
       </div>
     </div>

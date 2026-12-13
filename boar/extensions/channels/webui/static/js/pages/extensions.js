@@ -45,7 +45,7 @@ const ExtensionsPage = {
             <!-- Extension Cards -->
             <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
               <div v-for="ext in getExtensionsByType(tab.id)" :key="ext.id"
-                   class="flex flex-col bg-white dark:bg-gray-800 rounded-xl border overflow-hidden hover:shadow-md transition-shadow duration-200"
+                   class="flex flex-col ${UiClasses.card} overflow-hidden hover:shadow-md transition-shadow duration-200"
                    :class="ext.status === 'failed'
                      ? 'border-red-300 dark:border-red-800'
                      : ext.status === 'installing'
@@ -208,18 +208,17 @@ const ExtensionsPage = {
   data() {
     return {
       activeTab: 'adapters',
-      tabs: [],
       settingsOpen: false,
       settingsId: '',
       settingsName: ''
     };
   },
-  
+
   computed: {
     extensionsLoading() {
       return window.BoarAiStore ? window.BoarAiStore.state.extensionsLoading : false;
     },
-    
+
     extensions() {
       return window.BoarAiStore ? window.BoarAiStore.state.extensions : { adapters: [], tools: [], plugins: [], skills: [], mcp: [], failed: [] };
     },
@@ -228,7 +227,22 @@ const ExtensionsPage = {
     installing() {
       return window.BoarAiStore ? window.BoarAiStore.state.depsInstalls : [];
     },
-    
+
+    // One definition for the tab labels + counts: t() depends on the reactive
+    // currentLanguage (I18nMixin) and getTabCount() reads the reactive store
+    // (Vue.reactive state, including in-place entry mutations), so this
+    // recomputes on language change and on extension list changes alike —
+    // no updateTabLabels() rebind, watcher or language hook needed.
+    tabs() {
+      return [
+        { id: 'adapters', label: this.t('extensions.adapters') || 'Adapters', count: this.getTabCount('adapters') },
+        { id: 'tools', label: this.t('extensions.tools') || 'Tools', count: this.getTabCount('tools') },
+        { id: 'plugins', label: this.t('extensions.plugins') || 'Plugins', count: this.getTabCount('plugins') },
+        { id: 'skills', label: this.t('extensions.skills') || 'Skills', count: this.getTabCount('skills') },
+        { id: 'mcp', label: this.t('extensions.mcp') || 'MCP', count: this.getTabCount('mcp') }
+      ];
+    },
+
     enabledCount() {
       const all = [
         ...this.extensions.adapters,
@@ -240,41 +254,14 @@ const ExtensionsPage = {
       return all.filter(e => e.enabled).length;
     }
   },
-  
+
   mounted() {
-    this.updateTabLabels();
     this.loadExtensions();
   },
-  
+
   // Icons hydrate automatically via app.js MutationObserver.
 
-  watch: {
-    // deep: store may mutate entries in place (toggle en/disable) without
-    // replacing the reference — a shallow watch would miss count updates.
-    extensions: {
-      deep: true,
-      handler() {
-        this.updateTabLabels();
-      },
-    },
-  },
-
   methods: {
-    // I18nMixin updates currentLanguage; only the tab labels differ here.
-    onLanguageChanged() {
-      this.updateTabLabels();
-    },
-    
-    updateTabLabels() {
-      this.tabs = [
-        { id: 'adapters', label: this.t('extensions.adapters') || 'Adapters', count: this.getTabCount('adapters') },
-        { id: 'tools', label: this.t('extensions.tools') || 'Tools', count: this.getTabCount('tools') },
-        { id: 'plugins', label: this.t('extensions.plugins') || 'Plugins', count: this.getTabCount('plugins') },
-        { id: 'skills', label: this.t('extensions.skills') || 'Skills', count: this.getTabCount('skills') },
-        { id: 'mcp', label: this.t('extensions.mcp') || 'MCP', count: this.getTabCount('mcp') }
-      ];
-    },
-    
     async loadExtensions() {
       if (window.BoarAiStore) {
         await window.BoarAiStore.actions.loadExtensions();

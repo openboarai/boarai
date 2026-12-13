@@ -24,6 +24,113 @@ function defaultForm() {
   };
 }
 
+// Declarative field groups for the periodic-schedule editor: one entry per
+// periodic kind (id + i18n labels + typed field descriptors). The create/edit
+// modal renders the mode <option> list and the per-mode field grid from this
+// single definition via v-for + v-if on formData.periodic_mode, replacing the
+// eight hand-written blocks. Labels are i18n keys resolved at render time (so
+// language switches still refresh them); every descriptor binds the same
+// formData.* field, with the same min/max and number/select semantics, as the
+// markup it replaces. Class strings are complete literal tokens (prebuilt
+// Tailwind) and are a deliberate variant of UiClasses.input / inputCompact
+// (gray-100 chrome, no focus ring) — kept literal, now defined once.
+const PERIODIC_FIELD_GROUPS = [
+  {
+    mode: 'daily',
+    modeLabelKey: 'tasks.periodicDaily',
+    modeFallback: '每天 (Daily)',
+    grid: 'grid grid-cols-2 gap-3',
+    fields: [
+      { model: 'periodic_daily_hour', type: 'number', min: 0, max: 23, labelKey: 'tasks.hour', fallback: 'Hour' },
+      { model: 'periodic_daily_minute', type: 'number', min: 0, max: 59, labelKey: 'tasks.minute', fallback: 'Minute' },
+    ],
+  },
+  {
+    mode: 'ndays',
+    modeLabelKey: 'tasks.periodicNDays',
+    modeFallback: 'N天 (Every N Days)',
+    grid: 'grid grid-cols-4 gap-3',
+    fields: [
+      { model: 'periodic_ndays_days', type: 'number', min: 1, labelKey: 'tasks.days', fallback: 'Days' },
+      { model: 'periodic_ndays_hour', type: 'number', min: 0, max: 23, labelKey: 'tasks.hour', fallback: 'Hour' },
+      { model: 'periodic_ndays_minute', type: 'number', min: 0, max: 59, labelKey: 'tasks.minute', fallback: 'Min' },
+      { model: 'periodic_ndays_second', type: 'number', min: 0, max: 59, labelKey: 'tasks.second', fallback: 'Sec' },
+    ],
+  },
+  {
+    mode: 'hourly',
+    modeLabelKey: 'tasks.periodicHourly',
+    modeFallback: '每小时 (Hourly)',
+    grid: '',
+    fields: [
+      { model: 'periodic_hourly_minute', type: 'number', min: 0, max: 59, labelKey: 'tasks.minute', fallback: 'Minute of Hour' },
+    ],
+  },
+  {
+    mode: 'nhours',
+    modeLabelKey: 'tasks.periodicNHours',
+    modeFallback: 'N小时 (Every N Hours)',
+    grid: 'grid grid-cols-2 gap-3',
+    fields: [
+      { model: 'periodic_nhours_hours', type: 'number', min: 1, labelKey: 'tasks.hours', fallback: 'Hours' },
+      { model: 'periodic_nhours_minutes', type: 'number', min: 0, max: 59, labelKey: 'tasks.minutes', fallback: 'Minutes' },
+    ],
+  },
+  {
+    mode: 'nminutes',
+    modeLabelKey: 'tasks.periodicNMinutes',
+    modeFallback: 'N分钟 (Every N Minutes)',
+    grid: '',
+    fields: [
+      { model: 'periodic_nminutes', type: 'number', min: 1, labelKey: 'tasks.minutes', fallback: 'Minutes' },
+    ],
+  },
+  {
+    mode: 'weekly',
+    modeLabelKey: 'tasks.periodicWeekly',
+    modeFallback: '每周 (Weekly)',
+    grid: 'grid grid-cols-4 gap-3',
+    fields: [
+      {
+        model: 'periodic_weekly_weekday', type: 'select', labelKey: 'tasks.weekday', fallback: 'Weekday',
+        options: [
+          { value: 1, labelKey: 'tasks.monday', fallback: 'Mon' },
+          { value: 2, labelKey: 'tasks.tuesday', fallback: 'Tue' },
+          { value: 3, labelKey: 'tasks.wednesday', fallback: 'Wed' },
+          { value: 4, labelKey: 'tasks.thursday', fallback: 'Thu' },
+          { value: 5, labelKey: 'tasks.friday', fallback: 'Fri' },
+          { value: 6, labelKey: 'tasks.saturday', fallback: 'Sat' },
+          { value: 0, labelKey: 'tasks.sunday', fallback: 'Sun' },
+        ],
+      },
+      { model: 'periodic_weekly_hour', type: 'number', min: 0, max: 23, labelKey: 'tasks.hour', fallback: 'Hour' },
+      { model: 'periodic_weekly_minute', type: 'number', min: 0, max: 59, labelKey: 'tasks.minute', fallback: 'Min' },
+      { model: 'periodic_weekly_second', type: 'number', min: 0, max: 59, labelKey: 'tasks.second', fallback: 'Sec' },
+    ],
+  },
+  {
+    mode: 'monthly',
+    modeLabelKey: 'tasks.periodicMonthly',
+    modeFallback: '每月 (Monthly)',
+    grid: 'grid grid-cols-4 gap-3',
+    fields: [
+      { model: 'periodic_monthly_day', type: 'number', min: 1, max: 31, labelKey: 'tasks.dayOfMonth', fallback: 'Day' },
+      { model: 'periodic_monthly_hour', type: 'number', min: 0, max: 23, labelKey: 'tasks.hour', fallback: 'Hour' },
+      { model: 'periodic_monthly_minute', type: 'number', min: 0, max: 59, labelKey: 'tasks.minute', fallback: 'Min' },
+      { model: 'periodic_monthly_second', type: 'number', min: 0, max: 59, labelKey: 'tasks.second', fallback: 'Sec' },
+    ],
+  },
+  {
+    mode: 'nseconds',
+    modeLabelKey: 'tasks.periodicNSeconds',
+    modeFallback: 'N秒 (Every N Seconds)',
+    grid: '',
+    fields: [
+      { model: 'periodic_nseconds', type: 'number', min: 1, labelKey: 'tasks.seconds', fallback: 'Seconds' },
+    ],
+  },
+];
+
 const TasksPage = {
   name: 'TasksPage',
   template: `
@@ -293,144 +400,27 @@ const TasksPage = {
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.periodicMode') || 'Periodic Mode' }} *</label>
           <select v-model="formData.periodic_mode"
             class="${UiClasses.input} mb-3">
-            <option value="daily">{{ t('tasks.periodicDaily') || '每天 (Daily)' }}</option>
-            <option value="ndays">{{ t('tasks.periodicNDays') || 'N天 (Every N Days)' }}</option>
-            <option value="hourly">{{ t('tasks.periodicHourly') || '每小时 (Hourly)' }}</option>
-            <option value="nhours">{{ t('tasks.periodicNHours') || 'N小时 (Every N Hours)' }}</option>
-            <option value="nminutes">{{ t('tasks.periodicNMinutes') || 'N分钟 (Every N Minutes)' }}</option>
-            <option value="weekly">{{ t('tasks.periodicWeekly') || '每周 (Weekly)' }}</option>
-            <option value="monthly">{{ t('tasks.periodicMonthly') || '每月 (Monthly)' }}</option>
-            <option value="nseconds">{{ t('tasks.periodicNSeconds') || 'N秒 (Every N Seconds)' }}</option>
+            <option v-for="group in periodicFieldGroups" :key="group.mode" :value="group.mode">{{ t(group.modeLabelKey) || group.modeFallback }}</option>
           </select>
 
-          <!-- Daily: hour:minute -->
-          <div v-if="formData.periodic_mode==='daily'" class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.hour') || 'Hour' }}</label>
-              <input type="number" v-model.number="formData.periodic_daily_hour" min="0" max="23"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
+          <!-- Per-mode fields driven by PERIODIC_FIELD_GROUPS: the eight
+               hand-written blocks collapsed into one v-for + v-if on the
+               active kind. Field chrome (gray-100 input/select styling) is a
+               deliberate variant of UiClasses.input / inputCompact. -->
+          <template v-for="group in periodicFieldGroups" :key="group.mode">
+            <div v-if="formData.periodic_mode===group.mode" :class="group.grid">
+              <div v-for="field in group.fields" :key="field.model">
+                <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t(field.labelKey) || field.fallback }}</label>
+                <input v-if="field.type==='number'" type="number" v-model.number="formData[field.model]"
+                  :min="field.min" :max="field.max"
+                  class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
+                <select v-else v-model.number="formData[field.model]"
+                  class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
+                  <option v-for="opt in field.options" :key="opt.value" :value="opt.value">{{ t(opt.labelKey) || opt.fallback }}</option>
+                </select>
+              </div>
             </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minute') || 'Minute' }}</label>
-              <input type="number" v-model.number="formData.periodic_daily_minute" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-          </div>
-
-          <!-- N Days: days, hour, minute, second -->
-          <div v-if="formData.periodic_mode==='ndays'" class="grid grid-cols-4 gap-3">
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.days') || 'Days' }}</label>
-              <input type="number" v-model.number="formData.periodic_ndays_days" min="1"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.hour') || 'Hour' }}</label>
-              <input type="number" v-model.number="formData.periodic_ndays_hour" min="0" max="23"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minute') || 'Min' }}</label>
-              <input type="number" v-model.number="formData.periodic_ndays_minute" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.second') || 'Sec' }}</label>
-              <input type="number" v-model.number="formData.periodic_ndays_second" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-          </div>
-
-          <!-- Hourly: minute -->
-          <div v-if="formData.periodic_mode==='hourly'">
-            <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minute') || 'Minute of Hour' }}</label>
-            <input type="number" v-model.number="formData.periodic_hourly_minute" min="0" max="59"
-              class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-          </div>
-
-          <!-- N Hours: hours, minutes -->
-          <div v-if="formData.periodic_mode==='nhours'" class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.hours') || 'Hours' }}</label>
-              <input type="number" v-model.number="formData.periodic_nhours_hours" min="1"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minutes') || 'Minutes' }}</label>
-              <input type="number" v-model.number="formData.periodic_nhours_minutes" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-          </div>
-
-          <!-- N Minutes -->
-          <div v-if="formData.periodic_mode==='nminutes'">
-            <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minutes') || 'Minutes' }}</label>
-            <input type="number" v-model.number="formData.periodic_nminutes" min="1"
-              class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-          </div>
-
-          <!-- Weekly: weekday, hour, minute, second -->
-          <div v-if="formData.periodic_mode==='weekly'" class="grid grid-cols-4 gap-3">
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.weekday') || 'Weekday' }}</label>
-              <select v-model.number="formData.periodic_weekly_weekday"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-                <option :value="1">{{ t('tasks.monday') || 'Mon' }}</option>
-                <option :value="2">{{ t('tasks.tuesday') || 'Tue' }}</option>
-                <option :value="3">{{ t('tasks.wednesday') || 'Wed' }}</option>
-                <option :value="4">{{ t('tasks.thursday') || 'Thu' }}</option>
-                <option :value="5">{{ t('tasks.friday') || 'Fri' }}</option>
-                <option :value="6">{{ t('tasks.saturday') || 'Sat' }}</option>
-                <option :value="0">{{ t('tasks.sunday') || 'Sun' }}</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.hour') || 'Hour' }}</label>
-              <input type="number" v-model.number="formData.periodic_weekly_hour" min="0" max="23"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minute') || 'Min' }}</label>
-              <input type="number" v-model.number="formData.periodic_weekly_minute" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.second') || 'Sec' }}</label>
-              <input type="number" v-model.number="formData.periodic_weekly_second" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-          </div>
-
-          <!-- Monthly: day, hour, minute, second -->
-          <div v-if="formData.periodic_mode==='monthly'" class="grid grid-cols-4 gap-3">
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.dayOfMonth') || 'Day' }}</label>
-              <input type="number" v-model.number="formData.periodic_monthly_day" min="1" max="31"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.hour') || 'Hour' }}</label>
-              <input type="number" v-model.number="formData.periodic_monthly_hour" min="0" max="23"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.minute') || 'Min' }}</label>
-              <input type="number" v-model.number="formData.periodic_monthly_minute" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.second') || 'Sec' }}</label>
-              <input type="number" v-model.number="formData.periodic_monthly_second" min="0" max="59"
-                class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-            </div>
-          </div>
-
-          <!-- N Seconds -->
-          <div v-if="formData.periodic_mode==='nseconds'">
-            <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t('tasks.seconds') || 'Seconds' }}</label>
-            <input type="number" v-model.number="formData.periodic_nseconds" min="1"
-              class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-          </div>
+          </template>
         </div>
 
         <div v-if="formData.schedule_type==='interval'">
@@ -447,7 +437,7 @@ const TasksPage = {
             class="${UiClasses.input}">
           <p class="text-xs text-gray-400 mt-1">{{ t('tasks.cronHint') }}</p>
           <div class="mt-3 p-3 bg-gray-50 dark:bg-gray-750 rounded-lg">
-            <div class="text-xs font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.cronExamples') }}</div>
+            <div class="${UiClasses.label} mb-2">{{ t('tasks.cronExamples') }}</div>
             <div class="space-y-1">
               <div v-for="(ex,i) in cronExamples" :key="i" class="flex items-center justify-between text-xs">
                 <span class="text-gray-600 dark:text-gray-400">{{ ex.label }}</span>
@@ -506,12 +496,31 @@ const TasksPage = {
       loadingModels: false,
       formData: defaultForm(),
       busyTaskIds: {},
-      kindFilters: [],
-      cronExamples: [],
+      // Static descriptor table for the periodic editor (shared by the modal's
+      // option list and its v-for field groups).
+      periodicFieldGroups: PERIODIC_FIELD_GROUPS,
     };
   },
 
   computed: {
+    // Derived labels live in one place each: t() reads the reactive
+    // currentLanguage (I18nMixin), so these recompute on language change —
+    // no re-init/rebind arrays needed.
+    kindFilters() {
+      return [
+        {value:'all',label:this.t('tasks.all')},
+        {value:'ai',label:this.t('tasks.aiTask')},
+        {value:'script',label:this.t('tasks.scriptTask')},
+      ];
+    },
+    cronExamples() {
+      return [
+        { label: this.t('tasks.cronExample1'), value: '0 9 * * *' },
+        { label: this.t('tasks.cronExample2'), value: '0 18 * * 1-5' },
+        { label: this.t('tasks.cronExample3'), value: '*/5 * * * *' },
+        { label: this.t('tasks.cronExample4'), value: '0 9 * * 1' },
+      ];
+    },
     taskKindOptions() {
       return [
         { value: 'ai', label: 'AI', icon: 'bot' },
@@ -611,8 +620,6 @@ const TasksPage = {
   },
 
   mounted() {
-    this.initFilters();
-    this.initCronExamples();
     this.loadTasks();
     // Listen for real-time task events via WebSocket (debounced)
     this._onTaskEventStore = (eventType, payload) => {
@@ -635,29 +642,6 @@ const TasksPage = {
   },
 
   methods: {
-    // I18nMixin updates currentLanguage; only the derived labels differ here.
-    onLanguageChanged() {
-      this.initFilters();
-      this.initCronExamples();
-    },
-
-    initFilters() {
-      this.kindFilters = [
-        {value:'all',label:this.t('tasks.all')},
-        {value:'ai',label:this.t('tasks.aiTask')},
-        {value:'script',label:this.t('tasks.scriptTask')},
-      ];
-    },
-
-    initCronExamples() {
-      this.cronExamples = [
-        { label: this.t('tasks.cronExample1'), value: '0 9 * * *' },
-        { label: this.t('tasks.cronExample2'), value: '0 18 * * 1-5' },
-        { label: this.t('tasks.cronExample3'), value: '*/5 * * * *' },
-        { label: this.t('tasks.cronExample4'), value: '0 9 * * 1' },
-      ];
-    },
-
     getMinDateTime() {
       const d = new Date();
       d.setMinutes(d.getMinutes() - d.getTimezoneOffset());

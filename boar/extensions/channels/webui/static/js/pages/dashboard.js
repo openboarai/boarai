@@ -16,7 +16,7 @@ const DashboardPage = {
       <div class="${UiClasses.card} p-3 mb-6">
         <!-- The chip row used to be a single non-wrapping line: at 390px it
              overflowed the card by 65px and made the whole page pan. -->
-        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm text-gray-500 dark:text-gray-400">
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm ${UiClasses.statLabel}">
           <div class="flex items-center gap-2 shrink-0">
             <span class="w-2 h-2 rounded-full bg-mint-500"></span>
             <span class="font-medium text-gray-900 dark:text-white">{{ t('dashboard.running') }}</span>
@@ -46,100 +46,76 @@ const DashboardPage = {
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
 
         <!-- Tokens Card -->
-        <div class="${UiClasses.card} p-4">
-          <div class="flex items-center justify-between mb-3">
-            <span class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.tokenUsage') }}</span>
-            <div class="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
-              <i data-lucide="coins" class="w-4 h-4 text-primary"></i>
-            </div>
+        <stat-card :label="t('dashboard.tokenUsage')" :value="formatNumber(tokens.total)"
+                   icon="coins" icon-bg="bg-primary/10" icon-class="text-primary">
+          <div class="text-xs ${UiClasses.statLabel} mb-3">{{ t('dashboard.totalTokens') }}</div>
+          <div class="${UiClasses.statRow} text-xs mb-2">
+            <span class="${UiClasses.statLabel}">{{ t('dashboard.todayTokens') }}</span>
+            <span class="${UiClasses.statValue}">{{ formatNumber(tokens.today) }}</span>
           </div>
-          <div class="text-2xl font-bold text-gray-900 dark:text-white mb-1">{{ formatNumber(tokens.total) }}</div>
-          <div class="text-xs text-gray-500 dark:text-gray-400 mb-3">{{ t('dashboard.totalTokens') }}</div>
-          <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.todayTokens') }}</span>
-            <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ formatNumber(tokens.today) }}</span>
-          </div>
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.hitRate') }}</span>
+          <div class="${UiClasses.statRow} text-xs">
+            <span class="${UiClasses.statLabel}">{{ t('dashboard.hitRate') }}</span>
             <div class="flex items-center gap-2">
               <div class="w-14 h-1.5 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
                 <div class="h-full rounded-full transition-all"
                      :class="tokens.hit_rate > 70 ? 'bg-mint-500' : 'bg-sun-500'"
                      :style="{ width: (tokens.hit_rate || 0) + '%' }"></div>
               </div>
-              <span class="font-medium text-gray-900 dark:text-white tabular-nums w-9 text-right">{{ (tokens.hit_rate || 0).toFixed(0) }}%</span>
+              <span class="${UiClasses.statValue} w-9 text-right">{{ (tokens.hit_rate || 0).toFixed(0) }}%</span>
             </div>
           </div>
-        </div>
+        </stat-card>
 
         <!-- Sessions Card -->
-        <div class="${UiClasses.card} p-4">
-          <div class="flex items-center justify-between mb-3">
-            <span class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.sessions') }}</span>
-            <div class="w-8 h-8 rounded-lg bg-mint-500/10 flex items-center justify-center">
-              <i data-lucide="message-square" class="w-4 h-4 text-mint-600 dark:text-mint-300"></i>
-            </div>
-          </div>
-          <div class="text-2xl font-bold text-gray-900 dark:text-white mb-1">{{ sessions.total || 0 }}</div>
-          <div class="text-xs text-gray-500 dark:text-gray-400 mb-3">{{ t('dashboard.totalSessions') }}</div>
-          <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.active') }}</span>
+        <stat-card :label="t('dashboard.sessions')" :value="sessions.total || 0"
+                   icon="message-square" icon-bg="bg-mint-500/10" icon-class="text-mint-600 dark:text-mint-300">
+          <div class="text-xs ${UiClasses.statLabel} mb-3">{{ t('dashboard.totalSessions') }}</div>
+          <div class="${UiClasses.statRow} text-xs mb-2">
+            <span class="${UiClasses.statLabel}">{{ t('dashboard.active') }}</span>
             <span class="font-medium text-mint-600 dark:text-mint-400 tabular-nums">{{ sessions.active || 0 }}</span>
           </div>
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.today') }}</span>
-            <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ sessions.today || 0 }}</span>
+          <div class="${UiClasses.statRow} text-xs">
+            <span class="${UiClasses.statLabel}">{{ t('dashboard.today') }}</span>
+            <span class="${UiClasses.statValue}">{{ sessions.today || 0 }}</span>
           </div>
-        </div>
+        </stat-card>
 
         <!-- Extensions Card -->
-        <div class="${UiClasses.card} p-4">
-          <div class="flex items-center justify-between mb-3">
-            <span class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.extensions') }}</span>
-            <div class="w-8 h-8 rounded-lg bg-sun-500/10 flex items-center justify-center">
-              <i data-lucide="puzzle" class="w-4 h-4 text-sun-700 dark:text-sun-300"></i>
-            </div>
-          </div>
-          <div class="text-2xl font-bold text-gray-900 dark:text-white mb-1">{{ extensions.total || 0 }}</div>
-          <div class="text-xs text-gray-500 dark:text-gray-400 mb-3">{{ t('dashboard.totalExtensions') }}</div>
-          <div class="flex justify-between text-xs">
+        <stat-card :label="t('dashboard.extensions')" :value="extensions.total || 0"
+                   icon="puzzle" icon-bg="bg-sun-500/10" icon-class="text-sun-700 dark:text-sun-300">
+          <div class="text-xs ${UiClasses.statLabel} mb-3">{{ t('dashboard.totalExtensions') }}</div>
+          <div class="${UiClasses.statRow} text-xs">
             <span class="flex items-center gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-mint-500"></span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.running') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ extensions.running || 0 }}</span>
+              <span class="${UiClasses.statLabel}">{{ t('dashboard.running') }}</span>
+              <span class="${UiClasses.statValue}">{{ extensions.running || 0 }}</span>
             </span>
             <span class="flex items-center gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.error') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ extensions.error || 0 }}</span>
+              <span class="${UiClasses.statLabel}">{{ t('dashboard.error') }}</span>
+              <span class="${UiClasses.statValue}">{{ extensions.error || 0 }}</span>
             </span>
             <span class="flex items-center gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-gray-300 dark:bg-gray-600"></span>
-              <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.disabled') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ extensions.disabled || 0 }}</span>
+              <span class="${UiClasses.statLabel}">{{ t('dashboard.disabled') }}</span>
+              <span class="${UiClasses.statValue}">{{ extensions.disabled || 0 }}</span>
             </span>
           </div>
-        </div>
+        </stat-card>
 
         <!-- LLM Card -->
-        <div class="${UiClasses.card} p-4">
-          <div class="flex items-center justify-between mb-3">
-            <span class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.llm') }}</span>
-            <div class="w-8 h-8 rounded-lg bg-primary-500/10 flex items-center justify-center">
-              <i data-lucide="brain" class="w-4 h-4 text-primary-500"></i>
-            </div>
+        <stat-card :label="t('dashboard.llm')" :value="llmStatus.total_providers || 0"
+                   icon="brain" icon-bg="bg-primary-500/10" icon-class="text-primary-500">
+          <div class="text-xs ${UiClasses.statLabel} mb-3">{{ t('dashboard.providers') }}</div>
+          <div class="${UiClasses.statRow} text-xs mb-2">
+            <span class="${UiClasses.statLabel}">{{ t('dashboard.models') }}</span>
+            <span class="${UiClasses.statValue}">{{ (llmStatus.available_models || []).length }}</span>
           </div>
-          <div class="text-2xl font-bold text-gray-900 dark:text-white mb-1">{{ llmStatus.total_providers || 0 }}</div>
-          <div class="text-xs text-gray-500 dark:text-gray-400 mb-3">{{ t('dashboard.providers') }}</div>
-          <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.models') }}</span>
-            <span class="font-medium text-gray-900 dark:text-white tabular-nums">{{ (llmStatus.available_models || []).length }}</span>
+          <div class="${UiClasses.statRow} text-xs">
+            <span class="${UiClasses.statLabel}">{{ t('dashboard.defaultModel') }}</span>
+            <span class="${UiClasses.statValue} text-xs truncate max-w-[140px] text-right">{{ llmStatus.default_model || '-' }}</span>
           </div>
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.defaultModel') }}</span>
-            <span class="font-medium text-gray-900 dark:text-white text-xs truncate max-w-[140px] text-right">{{ llmStatus.default_model || '-' }}</span>
-          </div>
-        </div>
+        </stat-card>
       </div>
 
       <!-- Bottom Row -->
@@ -151,13 +127,13 @@ const DashboardPage = {
             <i data-lucide="activity" class="w-4 h-4 text-gray-500"></i>
             {{ t('dashboard.recentRequests') }}
           </h3>
-          <div v-if="recentRequests.length === 0" class="text-sm text-gray-500 dark:text-gray-400 text-center py-8">
+          <div v-if="recentRequests.length === 0" class="text-sm ${UiClasses.statLabel} text-center py-8">
             {{ t('dashboard.noRequests') }}
           </div>
           <div v-else class="overflow-x-auto">
             <table class="w-full text-xs">
               <thead>
-                <tr class="text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700">
+                <tr class="${UiClasses.statLabel} border-b border-gray-100 dark:border-gray-700">
                   <th class="text-left font-medium pb-2 pr-3">{{ t('dashboard.agent') }}</th>
                   <th class="text-left font-medium pb-2 pr-3">{{ t('dashboard.modelShort') }}</th>
                   <th class="text-left font-medium pb-2 pr-3">{{ t('dashboard.session') }}</th>
@@ -169,7 +145,7 @@ const DashboardPage = {
                 <tr v-for="(r, i) in recentRequests" :key="i"
                     class="border-b border-gray-50 dark:border-gray-700/50 hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors">
                   <td class="py-2 pr-3 text-gray-700 dark:text-gray-300">{{ r.agent || '-' }}</td>
-                  <td class="py-2 pr-3 text-gray-500 dark:text-gray-400 font-mono">{{ r.model ? r.model.split('/').pop() : '-' }}</td>
+                  <td class="py-2 pr-3 ${UiClasses.statLabel} font-mono">{{ r.model ? r.model.split('/').pop() : '-' }}</td>
                   <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 max-w-[180px] truncate"
                       :title="r.session_title || r.session_id">{{ r.session_title || r.session_id || '-' }}</td>
                   <td class="py-2 pr-3 text-right">

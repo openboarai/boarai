@@ -162,8 +162,7 @@
   }
 })();
 
-const { createApp, ref, reactive, computed, onMounted, onUnmounted } = Vue;
-// onUnmounted used by theme listener cleanup
+const { createApp, onMounted } = Vue;
 const { createRouter, createWebHashHistory } = VueRouter;
 
 // Define routes using separated page components
@@ -233,106 +232,10 @@ const router = createRouter({
 // Create main application
 const app = createApp({
   setup() {
-    const state = reactive({
-      error: null,
-      theme: 'light'
-    });
-    
-    const api = {
-      async getStatus() {
-        const r = await fetch('/api/status');
-        if (!r.ok) throw new Error(`Status ${r.status}`);
-        return r.json();
-      },
-      
-      async getMessages(sessionId, limit = 50, offset = 0) {
-        const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${limit}&offset=${offset}`);
-        if (!r.ok) throw new Error(`Messages ${r.status}`);
-        const body = await r.json();
-        return body.data || { messages: [], total: 0 };
-      },
-      
-      async sendMessage(sessionId, content, type = 'text') {
-        const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content, type }),
-        });
-        if (!r.ok) throw new Error(`Send message ${r.status}`);
-        const body = await r.json();
-        return body.data || body;
-      },
-      
-      async getExtensions() {
-        const r = await fetch('/api/extensions');
-        if (!r.ok) throw new Error(`Extensions ${r.status}`);
-        const body = await r.json();
-        return body.data || { extensions: [] };
-      },
-      
-      async toggleExtension(name, enabled) {
-        const path = enabled ? 'enable' : 'disable';
-        const r = await fetch(`/api/extensions/${encodeURIComponent(name)}/${path}`, { method: 'POST' });
-        if (!r.ok) throw new Error(`Toggle extension ${r.status}`);
-        const body = await r.json();
-        return body.data || body;
-      },
-      
-      async getConfig() {
-        const r = await fetch('/api/owner');
-        if (!r.ok) throw new Error(`Config ${r.status}`);
-        const body = await r.json();
-        return (body.data && body.data.settings) || {};
-      },
-      
-      async updateConfig(config) {
-        const r = await fetch('/api/owner', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(config),
-        });
-        if (!r.ok) throw new Error(`Update config ${r.status}`);
-        const body = await r.json();
-        return body.data || body;
-      }
-    };
-    
-    const syncThemeState = () => {
-      if (window.BoarTheme) {
-        state.theme = window.BoarTheme.getPreference();
-      } else {
-        state.theme = localStorage.getItem('boarai-theme') || 'light';
-      }
-    };
-
-    const setTheme = (theme) => {
-      if (window.BoarTheme) {
-        window.BoarTheme.set(theme);
-      } else {
-        localStorage.setItem('boarai-theme', theme);
-        document.documentElement.classList.toggle('dark', theme === 'dark');
-        document.documentElement.setAttribute('data-theme', theme);
-      }
-      state.theme = theme;
-    };
-
-    const toggleTheme = () => {
-      if (window.BoarTheme) {
-        const result = window.BoarTheme.toggle();
-        state.theme = result.preference;
-        return;
-      }
-      setTheme(state.theme === 'dark' ? 'light' : 'dark');
-    };
-
-    const onThemeChanged = (event) => {
-      if (event?.detail?.theme) {
-        state.theme = event.detail.theme;
-      } else {
-        syncThemeState();
-      }
-    };
-
+    // Theme state lives entirely in BoarTheme (theme.js): the DOM class,
+    // storage and the theme-changed event are its contract. The root only
+    // performs the one-time apply + homepage redirect; navbar/settings own
+    // their own toggles.
     const initialize = async () => {
       try {
         // Re-apply from BoarTheme (already applied early in theme.js)
@@ -340,7 +243,6 @@ const app = createApp({
           window.BoarTheme.apply(window.BoarTheme.getPreference());
           window.BoarTheme.applyColor(window.BoarTheme.getColor());
         }
-        syncThemeState();
 
         // Redirect to configured homepage only on root path (not when route hash is set)
         const homepage = localStorage.getItem('boarai-homepage') || 'dashboard';
@@ -348,26 +250,15 @@ const app = createApp({
           router.push({ name: homepage });
         }
       } catch (error) {
-        state.error = error.message;
         console.error('Failed to initialize application:', error);
       }
     };
 
     onMounted(() => {
       initialize();
-      window.addEventListener('theme-changed', onThemeChanged);
     });
 
-    onUnmounted(() => {
-      window.removeEventListener('theme-changed', onThemeChanged);
-    });
-    
-    return {
-      state,
-      api,
-      setTheme,
-      toggleTheme
-    };
+    return {};
   },
   
   computed: {
@@ -548,66 +439,6 @@ if (window.BoarAiStore) {
   app.use(window.BoarAiStore);
 }
 
-// Provide API
-app.provide('api', {
-  async getStatus() {
-    const r = await fetch('/api/status');
-    if (!r.ok) throw new Error(`Status ${r.status}`);
-    return r.json();
-  },
-  
-  async getMessages(sessionId, limit = 50, offset = 0) {
-    const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${limit}&offset=${offset}`);
-    if (!r.ok) throw new Error(`Messages ${r.status}`);
-    const body = await r.json();
-    return body.data || { messages: [], total: 0 };
-  },
-  
-  async sendMessage(sessionId, content, type = 'text') {
-    const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, type }),
-    });
-    if (!r.ok) throw new Error(`Send message ${r.status}`);
-    const body = await r.json();
-    return body.data || body;
-  },
-  
-  async getExtensions() {
-    const r = await fetch('/api/extensions');
-    if (!r.ok) throw new Error(`Extensions ${r.status}`);
-    const body = await r.json();
-    return body.data || { extensions: [] };
-  },
-  
-  async toggleExtension(name, enabled) {
-    const path = enabled ? 'enable' : 'disable';
-    const r = await fetch(`/api/extensions/${encodeURIComponent(name)}/${path}`, { method: 'POST' });
-    if (!r.ok) throw new Error(`Toggle extension ${r.status}`);
-    const body = await r.json();
-    return body.data || body;
-  },
-  
-  async getConfig() {
-    const r = await fetch('/api/owner');
-    if (!r.ok) throw new Error(`Config ${r.status}`);
-    const body = await r.json();
-    return (body.data && body.data.settings) || {};
-  },
-  
-  async updateConfig(config) {
-    const r = await fetch('/api/owner', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config),
-    });
-    if (!r.ok) throw new Error(`Update config ${r.status}`);
-    const body = await r.json();
-    return body.data || body;
-  }
-});
-
 // =========================================================================
 // Access gate
 // =========================================================================
@@ -688,8 +519,7 @@ async function initializeAndMount() {
   // Export for external access
   window.BoarAiApp = {
     app,
-    router,
-    api: app._context.provides.api
+    router
   };
 }
 
