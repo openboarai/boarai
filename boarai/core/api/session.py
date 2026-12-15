@@ -31,6 +31,9 @@ class SessionAPIHandler:
         self._event_bus = get_event_bus()
         self._ws_clients: Dict[str, set] = {}  # session_id -> set of ws clients
         self._all_ws_clients: set = set()  # All connected WS clients
+        # ws -> WSOutbox. Live streaming frames go through these so a slow
+        # reader cannot stall the run executor (aiohttp awaits drain).
+        self._ws_outboxes: Dict[Any, Any] = {}
         # One domain implementation for both channels (HTTP + WS). Session
         # defaults live in core.session.service so the message-channel host
         # stamps the same model/agent/workspace onto its own sessions.
@@ -936,41 +939,49 @@ class SessionAPIHandler:
 
     # ==================== WebSocket Handlers ====================
     # NOTE: The /ws route is served by UnifiedServer._handle_websocket, which
-    # registers clients here (_all_ws_clients) and starts the heartbeat below.
-    # The legacy per-handler handle_websocket() was removed (dead code).
+    # registers clients here (_attach_ws) and starts each connection's send
+    # queue. Liveness probing is aiohttp's own `heartbeat=` on the response
+    # object (per-connection); the old shared ping loop was removed because it
+    # walked every socket serially with a 2s timeout each.
 
-    def _start_heartbeat(self) -> None:
-        """Start background heartbeat task (runs once, shared across all connections)."""
-        if hasattr(self, '_heartbeat_started') and self._heartbeat_started:
-            return
-        self._heartbeat_started = True
-        spawn(self._heartbeat_loop())
+    def _attach_ws(self, ws) -> None:
+        """Register a connection and start its send queue."""
+        from boarai.core.api.ws_outbox import new_outbox
+
+        self._all_ws_clients.add(ws)
+        if ws not in self._ws_outboxes:
+            self._ws_outboxes[ws] = new_outbox(ws)
+
+    def _outbox_for(self, ws):
+        """The outbox for a connection, created on demand."""
+        box = self._ws_outboxes.get(ws)
+        if box is None:
+            from boarai.core.api.ws_outbox import new_outbox
+
+            box = new_outbox(ws)
+            self._ws_outboxes[ws] = box
+        return box
+
+    async def _reply(self, ws, message: Dict[str, Any]) -> None:
+        """Answer one request in-order; a dead socket must not raise here."""
+        try:
+            await self._outbox_for(ws).reply(message)
+        except Exception as e:  # noqa: BLE001 — the caller has no recovery path
+            logger.debug("WS reply dropped: %s", e)
 
     def _discard_ws_client(self, ws) -> None:
         """Unsubscribe a connection from the global pool and every session."""
         self._all_ws_clients.discard(ws)
+        self._ws_outboxes.pop(ws, None)
         for session_id in list(self._ws_clients.keys()):
             clients = self._ws_clients[session_id]
             clients.discard(ws)
             if not clients:
                 del self._ws_clients[session_id]
 
-    async def _heartbeat_loop(self) -> None:
-        """Periodically ping all WS connections to detect and clean up zombies."""
-        while True:
-            await asyncio.sleep(30)
-            if not self._all_ws_clients:
-                continue
-            dead = []
-            for ws in list(self._all_ws_clients):
-                try:
-                    await asyncio.wait_for(ws.ping(), timeout=2.0)
-                except Exception:
-                    dead.append(ws)
-            if dead:
-                for ws in dead:
-                    self._discard_ws_client(ws)
-                logger.debug(f"Heartbeat cleaned {len(dead)} zombie connection(s)")
+    def has_ws_audience(self, session_id: str) -> bool:
+        """Whether any connection is subscribed to a session."""
+        return bool(self._ws_clients.get(session_id))
 
     async def _process_ws_message(self, ws: web.WebSocketResponse, data: str) -> None:
         """Process incoming WebSocket message."""
@@ -986,7 +997,7 @@ class SessionAPIHandler:
                     if session_id not in self._ws_clients:
                         self._ws_clients[session_id] = set()
                     self._ws_clients[session_id].add(ws)
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.subscribe.response",
                         "status": "ok",
@@ -999,7 +1010,7 @@ class SessionAPIHandler:
                     self._ws_clients[session_id].discard(ws)
                     if not self._ws_clients[session_id]:
                         del self._ws_clients[session_id]
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.unsubscribe.response",
                         "status": "ok",
@@ -1015,7 +1026,7 @@ class SessionAPIHandler:
                 )
                 # Send response FIRST, then broadcast — this ensures the client
                 # always gets a reply even if broadcast encounters stale connections.
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.create.response",
                     "status": "ok",
@@ -1026,7 +1037,7 @@ class SessionAPIHandler:
             elif msg_type == "session.update":
                 session_id = payload.get("session_id")
                 if not session_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.update.response",
                         "status": "error",
@@ -1036,7 +1047,7 @@ class SessionAPIHandler:
 
                 session = await self._service.update_session(session_id, payload)
                 if not session:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.update.response",
                         "status": "error",
@@ -1044,7 +1055,7 @@ class SessionAPIHandler:
                     })
                     return
 
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.update.response",
                     "status": "ok",
@@ -1059,7 +1070,7 @@ class SessionAPIHandler:
             elif msg_type == "session.delete":
                 session_id = payload.get("session_id")
                 if not session_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.delete.response",
                         "status": "error",
@@ -1072,7 +1083,7 @@ class SessionAPIHandler:
                     distill=bool(payload.get("distill", False)),
                 )
                 if not deleted:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.delete.response",
                         "status": "error",
@@ -1081,7 +1092,7 @@ class SessionAPIHandler:
                     return
 
                 # Send response first, then broadcast — ensures client always gets a reply
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.delete.response",
                     "status": "ok",
@@ -1106,7 +1117,7 @@ class SessionAPIHandler:
                     search=search,
                     source=source,
                 )
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.list.response",
                     "status": "ok",
@@ -1116,7 +1127,7 @@ class SessionAPIHandler:
             elif msg_type == "session.get":
                 session_id = payload.get("session_id")
                 if not session_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.get.response",
                         "status": "error",
@@ -1132,7 +1143,7 @@ class SessionAPIHandler:
 
                 session = await self._session_manager.get_session(session_id)
                 if not session:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.get.response",
                         "status": "error",
@@ -1161,7 +1172,7 @@ class SessionAPIHandler:
                 else:
                     result = session.to_summary_dict()
 
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.get.response",
                     "status": "ok",
@@ -1174,7 +1185,7 @@ class SessionAPIHandler:
                 content = payload.get("content", "")
 
                 if not session_id or not content:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.response",
                         "status": "error",
@@ -1185,7 +1196,7 @@ class SessionAPIHandler:
                 # External clients must not forge system messages
                 # (prompt-injection surface), mirroring the HTTP endpoint.
                 if role not in ("user", "assistant"):
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.response",
                         "status": "error",
@@ -1195,7 +1206,7 @@ class SessionAPIHandler:
 
                 session = await self._session_manager.get_session(session_id)
                 if not session:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.response",
                         "status": "error",
@@ -1208,7 +1219,7 @@ class SessionAPIHandler:
                     session_id, role, content
                 )
                 if blocked:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.response",
                         "status": "error",
@@ -1248,7 +1259,7 @@ class SessionAPIHandler:
                         "changes": {"title": session.title},
                     })
 
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.message.response",
                     "status": "ok",
@@ -1267,7 +1278,7 @@ class SessionAPIHandler:
                 content = (payload.get("content") or "").strip()
 
                 if not session_id or not message_id or not content:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.update.response",
                         "status": "error",
@@ -1278,7 +1289,7 @@ class SessionAPIHandler:
 
                 session = await self._session_manager.get_session(session_id)
                 if not session:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.update.response",
                         "status": "error",
@@ -1292,7 +1303,7 @@ class SessionAPIHandler:
                     from boarai.core.session.run_manager import get_run_manager
 
                     if get_run_manager().get_active_run_for_session(session_id):
-                        await ws.send_json({
+                        await self._reply(ws, {
                             "id": msg_id,
                             "type": "session.message.update.response",
                             "status": "error",
@@ -1308,7 +1319,7 @@ class SessionAPIHandler:
                 # Only the latest user message can be edited
                 last_user = next((m for m in reversed(session.messages) if m.role == "user"), None)
                 if last_user is None or last_user.message_id != message_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.update.response",
                         "status": "error",
@@ -1323,7 +1334,7 @@ class SessionAPIHandler:
                 had_summary = bool(session.compressed_summary)
                 kept = session.truncate_messages(message_id)
                 if kept is None:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.message.update.response",
                         "status": "error",
@@ -1355,7 +1366,7 @@ class SessionAPIHandler:
                         "changes": {"title": session.title},
                     })
 
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.message.update.response",
                     "status": "ok",
@@ -1374,7 +1385,7 @@ class SessionAPIHandler:
                 model = payload.get("model")
 
                 if not session_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.create.response",
                         "status": "error",
@@ -1383,7 +1394,7 @@ class SessionAPIHandler:
                     return
                 # Allow a run with no text when attachments are present.
                 if not content and not payload.get("attachments"):
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.create.response",
                         "status": "error",
@@ -1393,7 +1404,7 @@ class SessionAPIHandler:
 
                 session = await self._session_manager.get_session(session_id)
                 if not session:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.create.response",
                         "status": "error",
@@ -1408,7 +1419,7 @@ class SessionAPIHandler:
                     try:
                         attachments = await validate_attachments(session_id, payload.get("attachments"))
                     except ValueError as e:
-                        await ws.send_json({
+                        await self._reply(ws, {
                             "id": msg_id,
                             "type": "session.run.create.response",
                             "status": "error",
@@ -1429,7 +1440,7 @@ class SessionAPIHandler:
                         None,
                     )
                     if msg is None:
-                        await ws.send_json({
+                        await self._reply(ws, {
                             "id": msg_id,
                             "type": "session.run.create.response",
                             "status": "error",
@@ -1451,7 +1462,7 @@ class SessionAPIHandler:
                         session_id, "user", content
                     )
                     if blocked:
-                        await ws.send_json({
+                        await self._reply(ws, {
                             "id": msg_id,
                             "type": "session.run.create.response",
                             "status": "error",
@@ -1494,7 +1505,7 @@ class SessionAPIHandler:
                                 await self.publish_command_turn(
                                     session_id, turn, raw_text, session.title,
                                 )
-                                await ws.send_json({
+                                await self._reply(ws, {
                                     "id": msg_id,
                                     "type": "session.run.create.response",
                                     "status": "ok",
@@ -1575,7 +1586,7 @@ class SessionAPIHandler:
 
                 # The browser must receive run_id before the background task can
                 # emit its first event.
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.run.create.response",
                     "status": "ok",
@@ -1586,7 +1597,7 @@ class SessionAPIHandler:
             elif msg_type == "session.run.get":
                 run_id = payload.get("run_id", "")
                 if not run_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.get.response",
                         "status": "error",
@@ -1596,7 +1607,7 @@ class SessionAPIHandler:
 
                 run = self._run_manager.get_run(run_id)
                 if not run:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.get.response",
                         "status": "error",
@@ -1604,7 +1615,7 @@ class SessionAPIHandler:
                     })
                     return
 
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.run.get.response",
                     "status": "ok",
@@ -1614,7 +1625,7 @@ class SessionAPIHandler:
             elif msg_type == "session.run.cancel":
                 run_id = payload.get("run_id", "")
                 if not run_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.cancel.response",
                         "status": "error",
@@ -1623,7 +1634,7 @@ class SessionAPIHandler:
                     return
 
                 cancelled = await self._run_manager.cancel_run(run_id)
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.run.cancel.response",
                     "status": "ok" if cancelled else "error",
@@ -1633,7 +1644,7 @@ class SessionAPIHandler:
             elif msg_type == "session.run.subscribe":
                 session_id = payload.get("session_id", "")
                 if not session_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.subscribe.response",
                         "status": "error",
@@ -1643,7 +1654,7 @@ class SessionAPIHandler:
 
                 active_run = self._run_manager.get_active_run_for_session(session_id)
                 if not active_run:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.run.subscribe.response",
                         "status": "ok",
@@ -1661,7 +1672,7 @@ class SessionAPIHandler:
                 # session.get/session.run.create already subscribe this socket to
                 # the session. RunManager broadcasts to that subscription, so a
                 # second per-run callback would duplicate every stream event.
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "session.run.subscribe.response",
                     "status": "ok",
@@ -1684,7 +1695,7 @@ class SessionAPIHandler:
                 run_id = payload.get("run_id", "")
                 approved = payload.get("approved", False)
                 if not run_id:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "tool.confirm.response",
                         "status": "error",
@@ -1696,7 +1707,7 @@ class SessionAPIHandler:
                 # arbitrary tool execution.
                 run = self._run_manager.get_run(run_id)
                 if run is None:
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "tool.confirm.response",
                         "status": "error",
@@ -1705,7 +1716,7 @@ class SessionAPIHandler:
                     return
                 run_session_id = run.get("session_id", "") if isinstance(run, dict) else ""
                 if run_session_id and ws not in self._ws_clients.get(run_session_id, set()):
-                    await ws.send_json({
+                    await self._reply(ws, {
                         "id": msg_id,
                         "type": "tool.confirm.response",
                         "status": "error",
@@ -1719,7 +1730,7 @@ class SessionAPIHandler:
                 resolved = self._run_manager.confirm_tool(
                     run_id, confirmation_id, approved, grant_scope=grant_scope
                 )
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": "tool.confirm.response",
                     "status": "ok" if resolved else "not_found",
@@ -1732,7 +1743,7 @@ class SessionAPIHandler:
                 })
 
             else:
-                await ws.send_json({
+                await self._reply(ws, {
                     "id": msg_id,
                     "type": f"{msg_type}.response",
                     "status": "error",
@@ -1740,14 +1751,14 @@ class SessionAPIHandler:
                 })
 
         except json.JSONDecodeError:
-            await ws.send_json({
+            await self._reply(ws, {
                 "id": msg_id if 'msg_id' in locals() else None,
                 "status": "error",
                 "payload": {"code": "INVALID_JSON", "message": "Invalid JSON"},
             })
         except Exception as e:
             logger.error(f"WebSocket message processing error: {e}")
-            await ws.send_json({
+            await self._reply(ws, {
                 "id": msg_id if 'msg_id' in locals() else None,
                 "status": "error",
                 "payload": {"code": "INTERNAL_ERROR", "message": str(e)},
@@ -1806,16 +1817,18 @@ class SessionAPIHandler:
             "timestamp": datetime.now().isoformat(),
         }
 
-        disconnected = set()
-        for ws in self._all_ws_clients:
-            try:
-                await asyncio.wait_for(ws.send_json(message), timeout=2.0)
-            except Exception:
-                disconnected.add(ws)
+        # Enqueue instead of writing: N clients must not serialise the caller
+        # behind N socket writes (one slow reader used to cost a 2s timeout).
+        for ws in list(self._all_ws_clients):
+            self._offer_to(ws, message)
 
-        # Clean up disconnected clients
-        for ws in disconnected:
-            self._discard_ws_client(ws)
+    def _offer_to(self, ws, message: Dict[str, Any]) -> bool:
+        """Queue one frame for a connection; never blocks."""
+        try:
+            return self._outbox_for(ws).offer(message)
+        except Exception as e:  # noqa: BLE001 — a dead socket must not raise
+            logger.debug("outbox offer failed: %s", e)
+            return False
 
     async def _safe_broadcast(self, event_type: str, payload: Dict[str, Any]) -> None:
         """Broadcast with exception safety — never blocks the caller."""
@@ -1835,16 +1848,8 @@ class SessionAPIHandler:
             "timestamp": datetime.now().isoformat(),
         }
 
-        disconnected = set()
-        for ws in self._ws_clients[session_id]:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                disconnected.add(ws)
-
-        # Clean up disconnected clients
-        for ws in disconnected:
-            self._discard_ws_client(ws)
+        for ws in list(self._ws_clients[session_id]):
+            self._offer_to(ws, message)
 
     async def _safe_broadcast_to_session(self, session_id: str, event_type: str, payload: Dict[str, Any]) -> None:
         """Broadcast to session subscribers with exception safety — never blocks the caller."""

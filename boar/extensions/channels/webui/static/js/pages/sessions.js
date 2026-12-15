@@ -78,6 +78,65 @@ function mdCachePut(content, html) {
   if (MD_CACHE.size === 0) MD_CACHE_BYTES = 0;
 }
 
+// ── Streaming prefix cache (per message) ────────────────────────────────────
+// A streaming row re-renders on every chunk. Parsing the whole growing answer
+// each time is O(n²) over the reply: a 19k-char answer cost ~7s of pure parse
+// work before it finished typing. Only the UNCLOSED tail can still change, so
+// the closed prefix is rendered once and reused, and each frame parses the
+// tail alone (measured: 7.1s -> 13ms for that 19k-char reply).
+//
+// Keyed by the message object, so a row keeps its cache across re-renders and
+// drops it when the list is replaced. Cursor `cut` is the offset of the last
+// closed block boundary (blank line outside any code fence).
+const MD_STREAM_CACHE = new WeakMap();
+
+/** Render the still-growing tail of a streaming answer, reusing closed blocks. */
+function mdRenderStreaming(message, text) {
+  let state = MD_STREAM_CACHE.get(message);
+  if (!state || state.cut > text.length || !text.startsWith(state.prefix)) {
+    state = { cut: 0, prefix: '', html: '', fence: false, prevBlank: false };
+    MD_STREAM_CACHE.set(message, state);
+  }
+
+  // Advance the closed-block boundary without rescanning what is already
+  // committed: only the new slice can close a block or toggle a fence.
+  // A blank line only ends a block OUTSIDE a fence — splitting inside one
+  // would close the <pre> early and turn the rest of the code into prose.
+  let cut = state.cut;
+  let fence = !!state.fence;
+  let prevBlank = state.prevBlank || false;
+  let i = cut;
+  while (i < text.length) {
+    const nl = text.indexOf('\n', i);
+    if (nl < 0) break;
+    const line = text.slice(i, nl);
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      fence = !fence;
+      prevBlank = false;
+    } else if (line.trim() === '') {
+      // Two adjacent blank lines (outside a fence) close the preceding block.
+      if (!fence && prevBlank) cut = nl + 1;
+      prevBlank = true;
+    } else {
+      prevBlank = false;
+    }
+    i = nl + 1;
+  }
+
+  if (cut > state.cut) {
+    const closed = text.slice(state.cut, cut);
+    state.html += mdParseToHtml(closed);
+    state.prefix = text.slice(0, cut);
+    state.cut = cut;
+  }
+  state.fence = fence;
+  state.prevBlank = prevBlank;
+
+  const tail = text.slice(cut);
+  return state.html + (tail ? mdParseToHtml(tail) : '');
+}
+
 // i18n label for the oversized-message fallback. `t` is the global declared by
 // i18n.js (same lookup mdCopyLabel uses); fall back to English when missing.
 function mdOversizedLabel(key, fallback) {
@@ -320,6 +379,22 @@ function mdRulesFor(lang) {
 
 function mdEscapeHtml(text) {
   return String(text).replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char]));
+}
+
+// Full parse + sanitize + code-block decoration for one markdown span.
+// Shared by the finished-render path and the streaming prefix/tail path so a
+// piece of text always yields the same HTML regardless of how it was sliced.
+function mdParseToHtml(text) {
+  if (!window.marked) return mdEscapeHtml(text).replace(/\n/g, '<br>');
+  if (!MD_MARKED_READY) {
+    window.marked.setOptions({ breaks: true, gfm: true });
+    MD_MARKED_READY = true;
+  }
+  const normalized = mdNormalizeTableDelimiters(text);
+  return mdEnhanceCodeBlocks(
+    sanitizeMarkdownHtml(window.marked.parse(normalized)),
+    true,
+  );
 }
 
 function mdDecodeEntities(html) {
@@ -1905,7 +1980,7 @@ const SessionsPage = {
                   </div>
                   <!-- Text: normal reply, or partial stream before failure (not the [Error] stamp) -->
                   <div v-if="message.content && !message._error" class="assistant-message-content">
-                    <div v-html="renderMarkdown(message.content, streamingFlags[index])"></div>
+                    <div v-html="renderMarkdown(message.content, streamingFlags[index], message)"></div>
                     <span v-if="streamingFlags[index]" class="assistant-stream-caret" aria-hidden="true"></span>
                   </div>
                   <div v-else-if="message.content && message._error && !isPersistedErrorStamp(message)"
@@ -4609,7 +4684,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
     },
 
-    renderMarkdown(content, isStreaming) {
+    renderMarkdown(content, isStreaming, message) {
       const text = String(content ?? '');
       // Finished messages are immutable HTML: serve from the LRU cache. Every
       // streaming chunk re-renders the whole message list, and without this
@@ -4627,29 +4702,13 @@ ${SESSION_TOOLBAR_SNIPPET}
         if (!isStreaming) mdCachePut(text, html);
         return html;
       }
-      if (window.marked) {
-        // Configure once: setOptions was previously called on every render.
-        if (!MD_MARKED_READY) {
-          window.marked.setOptions({
-            breaks: true,
-            gfm: true
-          });
-          MD_MARKED_READY = true;
-        }
-        const normalized = mdNormalizeTableDelimiters(text);
-        const html = mdEnhanceCodeBlocks(
-          sanitizeMarkdownHtml(window.marked.parse(normalized)),
-          !!isStreaming,
-        );
-        if (!isStreaming) mdCachePut(text, html);
-        return html;
+      // Streaming: reuse the closed prefix and parse only the pending tail.
+      if (isStreaming && message) {
+        return mdRenderStreaming(message, text);
       }
-      // Fallback remains text-only when the Markdown parser is unavailable.
-      return text
-        .replace(/[&<>"']/g, (char) => ({
-          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        })[char])
-        .replace(/\n/g, '<br>');
+      const html = mdParseToHtml(text);
+      if (!isStreaming) mdCachePut(text, html);
+      return html;
     },
 
     // Copy text reliably across browsers / contexts — delegates to the shared
@@ -5914,6 +5973,12 @@ ${SESSION_TOOLBAR_SNIPPET}
           params = { limit: this._messagePageSize };
         }
 
+        // Token stats are independent of the message window: issue them
+        // alongside the fetch instead of after it (one less serial RTT).
+        // Skipped for `older` pages — paging history must not touch the bar.
+        const statsPromise = older
+          ? null
+          : this.loadSessionStats(sessionId).catch(() => {});
         const result = await window.BoarAiStore.api.getMessages(sessionId, params);
         // Stale response: user switched session or delete cleared active
         if (seq !== this._loadMessagesSeq) return;
@@ -6028,9 +6093,13 @@ ${SESSION_TOOLBAR_SNIPPET}
           this.activeSession.messages = this.messages;
         }
         
-        // Authoritative session fields (thinking_mode / model / workspace)
+        // Authoritative session fields (thinking_mode / model / workspace).
+        // The message window already carries them (session.get merges the
+        // summary), so only fall back to a dedicated fetch when absent —
+        // that second round-trip used to run on every single load.
         try {
-          const sessionData = await window.BoarAiStore.api.getSession(sessionId, false);
+          const sessionData = result.session
+            || await window.BoarAiStore.api.getSession(sessionId, false);
           if (seq !== this._loadMessagesSeq || this.activeSession?.id !== sessionId) return;
           if (sessionData) {
             this._applySessionApprovalMode(sessionData);
@@ -6074,8 +6143,9 @@ ${SESSION_TOOLBAR_SNIPPET}
         if (this._hasMore) {
           this._loadAllOlderPages(sessionId, firstPaint || wasNearBottom).catch(() => {});
         }
-        // Load session token stats for info bar
-        await this.loadSessionStats(sessionId);
+        // Wait for the stats request started alongside the fetch (already
+        // pending; this only orders the info bar after the rows are painted).
+        if (statsPromise) await statsPromise;
       } catch (error) {
         // Expected during delete races / concurrent clients — do not toast
         const msg = String(error?.message || error || '');
@@ -8248,15 +8318,19 @@ ${SESSION_TOOLBAR_SNIPPET}
         // Paint disk history immediately — do NOT wait for WS first.
         // Waiting for subscribe before loadMessages left a blank pane for seconds
         // (or forever when running-guard skipped an empty local list).
+        // The socket wait starts NOW and runs alongside the first page fetch:
+        // it only gates the subscribe call below, not the paint.
+        const wsReady = (async () => {
+          if (!window.BoarAiStore?._waitForWsConnection) return;
+          try {
+            await window.BoarAiStore._waitForWsConnection(8000);
+          } catch (_) { /* fall through; subscribe may still HTTP-fail */ }
+        })();
         await this.loadMessages(sessionId, { force: true });
         if (sessionId !== this.activeSession?.id) return;
 
         // Wait for WS so session.run.subscribe is not silently dropped
-        if (window.BoarAiStore?._waitForWsConnection) {
-          try {
-            await window.BoarAiStore._waitForWsConnection(8000);
-          } catch (_) { /* fall through; subscribe may still HTTP-fail */ }
-        }
+        await wsReady;
         if (sessionId !== this.activeSession?.id) return;
 
         let info = null;

@@ -23,7 +23,15 @@ class TurnFinalizeMixin:
     """Terminal paths phase of RunExecutor (mixed in via multiple inheritance)."""
 
     async def _flush_stream_buffer(self, run: Run) -> None:
-        """Emit coalesced stream text before terminal events (ordering)."""
+        """Emit coalesced text/reasoning before terminal events (ordering)."""
+        flush = getattr(self._broadcaster, "flush_all", None)
+        if flush is not None:
+            try:
+                await flush(run.run_id)
+                return
+            except Exception:  # noqa: BLE001 - terminal path must not fail
+                logger.debug("stream buffer flush failed for run %s", run.run_id)
+        # Fallback sink (tests / lightweight hosts) may only expose the text half.
         flush = getattr(self._broadcaster, "flush_chunks", None)
         if flush is None:
             return

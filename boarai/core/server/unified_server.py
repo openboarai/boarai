@@ -827,13 +827,16 @@ class UnifiedServer:
 
     async def _handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
         """Handle WebSocket connection for all clients (WUI, CLI, etc.)."""
-        ws = web.WebSocketResponse(protocols=("boarai.v1",))
+        # Native heartbeat: aiohttp probes each connection independently, so a
+        # zombie peer costs that client only (the old shared ping loop walked
+        # every socket serially with a 2s timeout each).
+        ws = web.WebSocketResponse(protocols=("boarai.v1",), heartbeat=30)
         await ws.prepare(request)
         self._ws_clients.add(ws)
-        # Register with session API for broadcast support + zombie cleanup
+        # Register with session API for broadcast support + a per-connection
+        # send queue so broadcasts never await this socket.
         from boarai.core.api import get_session_api_handler
-        get_session_api_handler()._all_ws_clients.add(ws)
-        get_session_api_handler()._start_heartbeat()
+        get_session_api_handler()._attach_ws(ws)
         logger.info(f"WebSocket client connected. Total: {len(self._ws_clients)}")
 
         try:
@@ -844,10 +847,15 @@ class UnifiedServer:
                     logger.error(f"WebSocket error: {ws.exception()}")
         finally:
             self._ws_clients.discard(ws)
-            # Also drop the per-session subscriptions: a reload/tab close never
-            # sends session.unsubscribe, and a zombie left in _ws_clients made
-            # the next run event log "Cannot write to closing transport".
-            get_session_api_handler()._discard_ws_client(ws)
+            # Also drop the per-session subscriptions and stop the writer:
+            # a reload/tab close never sends session.unsubscribe, and a zombie
+            # left in _ws_clients made the next run event log "Cannot write to
+            # closing transport".
+            handler = get_session_api_handler()
+            box = handler._ws_outboxes.get(ws)
+            if box is not None:
+                await box.close()
+            handler._discard_ws_client(ws)
             logger.info(f"WebSocket client disconnected. Total: {len(self._ws_clients)}")
 
         return ws
@@ -990,15 +998,13 @@ class UnifiedServer:
         if not self._ws_clients:
             return
 
-        disconnected = set()
-        # Snapshot: clients may disconnect (discard) while we await send_json.
-        for ws in list(self._ws_clients):
-            try:
-                await ws.send_json(message)
-            except Exception:
-                disconnected.add(ws)
+        # Enqueue rather than write: one slow reader must not serialise this
+        # fan-out behind its socket (see core/api/ws_outbox).
+        from boarai.core.api import get_session_api_handler
 
-        self._ws_clients -= disconnected
+        handler = get_session_api_handler()
+        for ws in list(self._ws_clients):
+            handler._offer_to(ws, message)
 
     # =========================================================================
     # Server Lifecycle

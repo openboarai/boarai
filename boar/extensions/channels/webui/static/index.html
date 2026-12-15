@@ -31,17 +31,22 @@
        backdrop-filter fallbacks. Must stay after polish.css. -->
   <link rel="stylesheet" href="/static/css/glass.css">
   
-  <!-- Vue 3 (production build - local file) -->
-  <script src="/static/js/vue.global.prod.js"></script>
-  
+  <!-- Vue 3 (production build - local file).
+       Every script below is deferred: parse no longer blocks on ~600KB of JS,
+       and `defer` still executes them in document order before DOMContentLoaded
+       (the app boots from that event).
+       auth.js and theme.js stay synchronous on purpose — theme.js must apply
+       the resolved theme BEFORE first paint or the page flashes light. -->
+  <script src="/static/js/vue.global.prod.js" defer></script>
+
   <!-- Vue Router 4 (local file) -->
-  <script src="/static/js/vue-router.global.js"></script>
-  
+  <script src="/static/js/vue-router.global.js" defer></script>
+
   <!-- Lucide Icons -->
-  <script src="/static/js/lucide.js"></script>
-  
+  <script src="/static/js/lucide.js" defer></script>
+
   <!-- Marked.js for Markdown rendering -->
-  <script src="/static/js/marked.min.js"></script>
+  <script src="/static/js/marked.min.js" defer></script>
   
   <!-- Internationalization (i18n) - loaded below with cache busting -->
   
@@ -83,21 +88,21 @@
   <div id="app"></div>
   
   <!-- State Management -->
-  <script src="/static/js/i18n.js"></script>
-  <script src="/static/js/store.js"></script>
+  <script src="/static/js/i18n.js" defer></script>
+  <script src="/static/js/store.js" defer></script>
   
   <!-- Components -->
-  <script src="/static/js/components/navbar.js"></script>
-  <script src="/static/js/components/statusbar.js"></script>
-  <script src="/static/js/components/notification.js"></script>
-  <script src="/static/js/components/deps-install-panel.js"></script>
-  <script src="/static/js/components/loading.js"></script>
-  <script src="/static/js/components/empty-state.js"></script>
-  <script src="/static/js/components/confirm-dialog.js"></script>
-  <script src="/static/js/components/chart.js"></script>
-  <script src="/static/js/components/ui.js"></script>
-  <script src="/static/js/components/extension-settings.js"></script>
-  <script src="/static/js/components/file-explorer.js"></script>
+  <script src="/static/js/components/navbar.js" defer></script>
+  <script src="/static/js/components/statusbar.js" defer></script>
+  <script src="/static/js/components/notification.js" defer></script>
+  <script src="/static/js/components/deps-install-panel.js" defer></script>
+  <script src="/static/js/components/loading.js" defer></script>
+  <script src="/static/js/components/empty-state.js" defer></script>
+  <script src="/static/js/components/confirm-dialog.js" defer></script>
+  <script src="/static/js/components/chart.js" defer></script>
+  <script src="/static/js/components/ui.js" defer></script>
+  <script src="/static/js/components/extension-settings.js" defer></script>
+  <script src="/static/js/components/file-explorer.js" defer></script>
 
   <!-- Page Components.
        Dashboard / unlock / setup load eagerly: dashboard is the landing route
@@ -108,11 +113,11 @@
        injected on first navigation by `loadPage()` in app.js — 764KB of
        template code a dashboard-only visit never needs. Keep this list in
        sync with PAGE_SCRIPTS in app.js. -->
-  <script src="/static/js/pages/dashboard.js"></script>
-  <script src="/static/js/pages/unlock.js"></script>
-  <script src="/static/js/pages/setup.js"></script>
+  <script src="/static/js/pages/dashboard.js" defer></script>
+  <script src="/static/js/pages/unlock.js" defer></script>
+  <script src="/static/js/pages/setup.js" defer></script>
 
   <!-- Main Application -->
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/app.js" defer></script>
 </body>
 </html>

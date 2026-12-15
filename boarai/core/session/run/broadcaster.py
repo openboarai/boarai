@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from boarai.core.event import EventType, publish_event
 
@@ -15,14 +15,107 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Stream-text coalescing bounds (C4). Per-delta WS frames cost a JSON
-# serialize + socket write each; batching at display rate cuts frame count
-# ~10x without a perceptible typing delay. Either bound flushes: the char
-# cap keeps fast bursts bounded, the time cap keeps slow drips live. Both
-# are evaluated on chunk arrival, so a window opened by a slice that is then
-# never followed — a stalled provider, a connection closed without a done
-# chunk — is drained by a per-run timer instead (see _arm_chunk_timer).
+# serialize + a deflate pass + a socket write each; batching at display rate
+# cuts frame count ~3x at 30 tok/s and ~13x on fast providers without a
+# perceptible typing delay. Either bound flushes: the char cap keeps fast
+# bursts bounded, the time cap keeps slow drips live. Both are evaluated on
+# chunk arrival, so a window opened by a slice that is then never followed —
+# a stalled provider, a connection closed without a done chunk — is drained
+# by a per-run timer instead.
 CHUNK_COALESCE_SECONDS = 0.04
 CHUNK_COALESCE_CHARS = 512
+
+
+class _StreamBuffer:
+    """Per-run text coalescer shared by the answer and the reasoning stream.
+
+    Reasoning deltas used to be broadcast one frame each: a model that thinks
+    for 1000 tokens produced 1000 frames of ~130 B of envelope around a few
+    bytes of text. Running them through the same window as the visible answer
+    removes ~65% of the frames on a 30 tok/s stream and the same share of the
+    per-frame serialize/deflate work.
+    """
+
+    def __init__(self, seconds: float, max_chars: int) -> None:
+        self._seconds = seconds
+        self._max_chars = max_chars
+        self._buf: Dict[str, Dict[str, Any]] = {}
+        self._timer: Dict[str, "asyncio.Task[None]"] = {}
+
+    # -- lifecycle ---------------------------------------------------------
+    def drop(self, run_id: str) -> None:
+        """Forget a run's buffer and pending timer."""
+        self._buf.pop(run_id, None)
+        self._cancel_timer(run_id)
+
+    def _cancel_timer(self, run_id: str) -> None:
+        """Unregister and cancel a run's pending window timer."""
+        timer = self._timer.pop(run_id, None)
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+
+    def arm(self, run_id: str, drain: Callable[[str], Awaitable[None]]) -> None:
+        """Guarantee an open window drains with no further arrivals."""
+        if run_id in self._timer:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No running loop: the arrival bounds and the terminal flush in
+            # every finalize path still drain the buffer.
+            return
+        self._timer[run_id] = loop.create_task(self._drain_after(run_id, drain))
+
+    async def _drain_after(
+        self, run_id: str, drain: Callable[[str], Awaitable[None]]
+    ) -> None:
+        try:
+            await asyncio.sleep(self._seconds)
+            await drain(run_id)
+        finally:
+            # Identity-guarded: a newer window for the same run may already
+            # own the slot, and popping it would leave that timer untracked.
+            if self._timer.get(run_id) is asyncio.current_task():
+                self._timer.pop(run_id, None)
+
+    # -- buffering ---------------------------------------------------------
+    def get(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """The open buffer for a run, if any."""
+        return self._buf.get(run_id)
+
+    def open(
+        self,
+        run_id: str,
+        *,
+        message_id: str,
+        seq: int,
+        session_id: str,
+    ) -> Dict[str, Any]:
+        """Start a fresh buffer bound to one turn's message id."""
+        buf = {
+            "parts": [],
+            "chars": 0,
+            "started": time.monotonic(),
+            "message_id": message_id or "",
+            "seq": seq,
+            "session_id": session_id,
+        }
+        self._buf[run_id] = buf
+        return buf
+
+    def append(self, buf: Dict[str, Any], content: str) -> bool:
+        """Buffer one slice; True when a flush bound is already exceeded."""
+        buf["parts"].append(content)
+        buf["chars"] += len(content)
+        return (
+            buf["chars"] >= self._max_chars
+            or time.monotonic() - buf["started"] >= self._seconds
+        )
+
+    def take(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """Pop a run's buffer and cancel its timer (flush in progress)."""
+        self._cancel_timer(run_id)
+        return self._buf.pop(run_id, None)
 
 
 class RunBroadcaster:
@@ -31,42 +124,32 @@ class RunBroadcaster:
     def __init__(self, registry: "RunRegistry") -> None:
         self._registry = registry
         self._ws_callbacks: Dict[str, List[Callable]] = {}
-        self._chunk_buf: Dict[str, Dict[str, Any]] = {}
-        self._chunk_timer: Dict[str, "asyncio.Task[None]"] = {}
+        self._chunks = _StreamBuffer(CHUNK_COALESCE_SECONDS, CHUNK_COALESCE_CHARS)
+        self._thinking = _StreamBuffer(CHUNK_COALESCE_SECONDS, CHUNK_COALESCE_CHARS)
         registry.set_on_run_removed(self.drop_run)
 
     def drop_run(self, run_id: str) -> None:
         self._ws_callbacks.pop(run_id, None)
-        self._chunk_buf.pop(run_id, None)
-        self._cancel_chunk_timer(run_id)
+        self._chunks.drop(run_id)
+        self._thinking.drop(run_id)
 
-    def _cancel_chunk_timer(self, run_id: str) -> None:
-        """Unregister and cancel a run's pending coalescing timer."""
-        timer = self._chunk_timer.pop(run_id, None)
-        if timer is not None and timer is not asyncio.current_task():
-            timer.cancel()
+    @staticmethod
+    async def _publish_if_subscribed(
+        bus_type: "EventType", event_data: Dict[str, Any]
+    ) -> None:
+        """Publish on the bus only when something actually consumes the type.
 
-    def _arm_chunk_timer(self, run_id: str) -> None:
-        """Guarantee an open coalescing window drains with no further chunks."""
-        if run_id in self._chunk_timer:
-            return
+        run.chunk / thinking.delta have no subscribers; the bus would still
+        take its lock and append 1000 history entries per answer for nothing.
+        """
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            # No running loop: the arrival bounds and the terminal flush in
-            # every finalize path still drain the buffer.
-            return
-        self._chunk_timer[run_id] = loop.create_task(self._drain_after_window(run_id))
+            from boarai.core.event import get_event_bus
 
-    async def _drain_after_window(self, run_id: str) -> None:
-        try:
-            await asyncio.sleep(CHUNK_COALESCE_SECONDS)
-            await self.flush_chunks(run_id)
-        finally:
-            # Identity-guarded: a newer window for the same run may already
-            # own the slot, and popping it would leave that timer untracked.
-            if self._chunk_timer.get(run_id) is asyncio.current_task():
-                self._chunk_timer.pop(run_id, None)
+            if not get_event_bus().get_subscribers(bus_type):
+                return
+        except Exception:  # noqa: BLE001 — never drop a frame over this probe
+            pass
+        await publish_event(bus_type, event_data, "run_manager")
 
     def register_ws_callback(self, run_id: str, callback: Callable) -> bool:
         if self._registry.get(run_id) is None:
@@ -98,38 +181,33 @@ class RunBroadcaster:
         self, run: "Run", content: str, message_id: str = "", seq: int = 0
     ) -> None:
         """Buffer stream text; emit one coalesced frame per bound or flush."""
-        buf = self._chunk_buf.get(run.run_id)
+        run_id = run.run_id
+        # The reasoning window must close before visible text starts, or the
+        # two interleave inside the same bubble on the client.
+        await self.flush_thinking(run_id)
+        buf = self._chunks.get(run_id)
         # A buffer still bound to a previous turn's message_id must be flushed
-        # before a new message id arrives. Keeping the stale binding would
+        # before a new message id arrives. Keeping stale binding would
         # route the new turn's text under the old bubble: the frontend appends
         # it there (live concatenation) while the persisted turn lands as its
         # own message — the same narration shows twice mid-run.
         if buf is not None and message_id and buf["message_id"] != message_id:
-            await self.flush_chunks(run.run_id)
+            await self.flush_chunks(run_id)
             buf = None
         if buf is None:
-            buf = {
-                "parts": [],
-                "chars": 0,
-                "started": time.monotonic(),
-                "message_id": message_id or "",
-                "seq": seq,
-                "session_id": run.session_id,
-            }
-            self._chunk_buf[run.run_id] = buf
-            self._arm_chunk_timer(run.run_id)
-        buf["parts"].append(content)
-        buf["chars"] += len(content)
-        if (
-            buf["chars"] >= CHUNK_COALESCE_CHARS
-            or time.monotonic() - buf["started"] >= CHUNK_COALESCE_SECONDS
-        ):
-            await self.flush_chunks(run.run_id)
+            buf = self._chunks.open(
+                run_id,
+                message_id=message_id,
+                seq=seq,
+                session_id=run.session_id,
+            )
+            self._chunks.arm(run_id, self.flush_chunks)
+        if self._chunks.append(buf, content):
+            await self.flush_chunks(run_id)
 
     async def flush_chunks(self, run_id: str) -> None:
         """Emit the buffered stream text for one run as a single frame."""
-        self._cancel_chunk_timer(run_id)
-        buf = self._chunk_buf.pop(run_id, None)
+        buf = self._chunks.take(run_id)
         if not buf or not buf["parts"]:
             return
         content = "".join(buf["parts"])
@@ -141,7 +219,7 @@ class RunBroadcaster:
             "session_id": buf["session_id"],
             "seq": buf["seq"],
         }
-        await publish_event(EventType.RUN_CHUNK, event_data, "run_manager")
+        await self._publish_if_subscribed(EventType.RUN_CHUNK, event_data)
         await self.broadcast_to_ws(
             run_id,
             {
@@ -151,6 +229,36 @@ class RunBroadcaster:
                 "seq": buf["seq"],
             },
         )
+
+    async def flush_thinking(self, run_id: str) -> None:
+        """Emit the buffered reasoning text for one run as a single frame."""
+        buf = self._thinking.take(run_id)
+        if not buf or not buf["parts"]:
+            return
+        content = "".join(buf["parts"])
+        event_data = {
+            "run_id": run_id,
+            "type": "thinking",
+            "content": content,
+            "message_id": buf["message_id"],
+            "session_id": buf["session_id"],
+            "seq": buf["seq"],
+        }
+        await self._publish_if_subscribed(EventType.THINKING_DELTA, event_data)
+        await self.broadcast_to_ws(
+            run_id,
+            {
+                "type": "thinking",
+                "content": content,
+                "message_id": buf["message_id"],
+                "seq": buf["seq"],
+            },
+        )
+
+    async def flush_all(self, run_id: str) -> None:
+        """Drain both coalescing windows for a run (terminal ordering)."""
+        await self.flush_thinking(run_id)
+        await self.flush_chunks(run_id)
 
     async def _emit(
         self,
@@ -162,28 +270,32 @@ class RunBroadcaster:
         ws_extra: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Common fan-out spine: flush buffered text, then bus + WS."""
-        await self.flush_chunks(run_id)
-        await publish_event(bus_type, event_data, source)
+        await self.flush_all(run_id)
+        await self._publish_if_subscribed(bus_type, event_data)
         ws_payload = {**event_data, **(ws_extra or {})}
         await self.broadcast_to_ws(run_id, ws_payload)
 
     async def broadcast_thinking(
         self, run: "Run", thinking: str, message_id: str = "", seq: int = 0
     ) -> None:
+        """Buffer reasoning text; emit one coalesced frame per bound or flush."""
         if not thinking:
             return
-        await self._emit(
-            run.run_id,
-            EventType.THINKING_DELTA,
-            {
-                "run_id": run.run_id,
-                "type": "thinking",
-                "content": thinking,
-                "message_id": message_id or "",
-                "session_id": run.session_id,
-                "seq": seq,
-            },
-        )
+        run_id = run.run_id
+        buf = self._thinking.get(run_id)
+        if buf is not None and message_id and buf["message_id"] != message_id:
+            await self.flush_thinking(run_id)
+            buf = None
+        if buf is None:
+            buf = self._thinking.open(
+                run_id,
+                message_id=message_id,
+                seq=seq,
+                session_id=run.session_id,
+            )
+            self._thinking.arm(run_id, self.flush_thinking)
+        if self._thinking.append(buf, thinking):
+            await self.flush_thinking(run_id)
 
     async def broadcast_usage(self, run: "Run", agg: Dict[str, Any]) -> None:
         """Push a live cumulative usage snapshot for the run."""
@@ -288,7 +400,8 @@ class RunBroadcaster:
         message_id: str = "",
         seq: int = 0,
     ) -> None:
-        await self.flush_chunks(run.run_id)
+        """Fan-out one tool lifecycle frame to the bus and connected clients."""
+        await self.flush_all(run.run_id)
         tool_info = []
         for tc in tool_calls:
             func = tc.get("function", {}) or {}
@@ -411,10 +524,10 @@ class RunBroadcaster:
             disconnected = set()
             for ws in list(clients):
                 try:
-                    await ws.send_json(message)
+                    handler._offer_to(ws, message)
                 except Exception as send_err:
                     logger.warning(
-                        "WS send failed for run %s event %s: %s",
+                        "WS enqueue failed for run %s event %s: %s",
                         run_id,
                         event_type,
                         send_err,

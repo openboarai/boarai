@@ -117,7 +117,6 @@ const BoarAiStore = {
   _wsReconnectTimer: null,
   _msgIdCounter: 0,
   _pendingRequests: {},
-  _runCallbacks: {},  // run_id -> { onChunk, onDone, onError }
   _onTaskEvent: null,   // (eventType, payload) => void — registered by tasks page
   // Sessions that should receive live run.* events (session.get / run.create auto-subscribe on server)
   _subscribedSessionIds: new Set(),
@@ -325,21 +324,6 @@ const BoarAiStore = {
               stream: msg.payload.stream || 'stdout',
               delta: msg.payload.delta || '',
             }, runId);
-          }
-          
-          // Also dispatch to per-run callbacks for backward compat
-          if (runId && this._runCallbacks[runId]) {
-            const cb = this._runCallbacks[runId];
-            const eventType = msg.type.replace('run.', '');
-            if (eventType === 'chunk') {
-              cb.onChunk(msg.payload.content || '');
-            } else if (eventType === 'done') {
-              cb.onDone(msg.payload.content || '');
-              delete this._runCallbacks[runId];
-            } else if (eventType === 'error') {
-              cb.onError(msg.payload.error || 'Run error');
-              delete this._runCallbacks[runId];
-            }
           }
           return;
         }
@@ -996,6 +980,56 @@ const BoarAiStore = {
     
     // ==================== Messages API (via WebSocket) ====================
     async getMessages(sessionId, params = {}) {
+      // Both channels must return the same shape: the WS body is
+      // `{session summary} + {message window}`, the HTTP body is the window
+      // only. Normalising here keeps the single caller path channel-agnostic.
+      const normalize = (result) => ({
+        session_id: sessionId,
+        messages: (result.messages || []).map((m, index) => ({
+          message_id: m.message_id || m.id || m.tool_call_id || `msg_${sessionId}_${index}_${m.timestamp || m.role}`,
+          role: m.role,
+          content: m.content,
+          timestamp: m.timestamp,
+          // seq<=0 means "legacy/no seq" — normalize to null (consistent
+          // with the `> 0` guards in _earliestSeq/_maxSeqOf/seqMatch).
+          seq: (m.seq > 0 ? m.seq : null),
+          tool_calls: m.tool_calls || null,
+          tool_call_id: m.tool_call_id || null,
+          thinking: m.thinking || null,
+          metadata: m.metadata || {},
+          tool_name: m.metadata?.tool_name || null,
+          command: m.metadata?.command || null,
+          chat_command: m.metadata?.chat_command || null,
+          is_error: !!(m.metadata?.is_error),
+          tool_result: m.metadata?.tool_result || null,
+          error_kind: m.metadata?.error_kind || null,
+          error_reason: m.metadata?.error_reason || null,
+        })),
+        total: result.total ?? (result.messages || []).length,
+        limit: params.limit || 50,
+        offset: params.offset || 0,
+        has_more: !!result.has_more,
+        watermark_seq: result.watermark_seq ?? null,
+        // The WS session.get body merges to_summary_dict() into the message
+        // window, so the caller gets the authoritative session fields for
+        // free. Surfacing them here removes a second round-trip per load.
+        session: (result.model !== undefined ||
+                  result.thinking_mode !== undefined ||
+                  result.workspace_path !== undefined ||
+                  result.security_overrides !== undefined ||
+                  result.compression_count !== undefined)
+          ? {
+              model: result.model,
+              thinking_mode: result.thinking_mode,
+              workspace_path: result.workspace_path,
+              security_overrides: result.security_overrides,
+              compression_count: result.compression_count,
+              compact_boundary_seq: result.compact_boundary_seq,
+              title: result.title,
+            }
+          : null,
+      });
+
       try {
         BoarAiStore._trackSessionSubscription(sessionId);
         const result = await BoarAiStore._sendWsMessage('session.get', {
@@ -1006,34 +1040,7 @@ const BoarAiStore = {
           ...(params.since_seq != null && { since_seq: params.since_seq }),
           ...(params.before_seq != null && { before_seq: params.before_seq }),
         });
-        return {
-            session_id: sessionId,
-            messages: (result.messages || []).map((m, index) => ({
-                message_id: m.message_id || m.id || m.tool_call_id || `msg_${sessionId}_${index}_${m.timestamp || m.role}`,
-                role: m.role,
-                content: m.content,
-                timestamp: m.timestamp,
-                // seq<=0 means "legacy/no seq" — normalize to null (consistent
-                // with the `> 0` guards in _earliestSeq/_maxSeqOf/seqMatch).
-                seq: (m.seq > 0 ? m.seq : null),
-                tool_calls: m.tool_calls || null,
-                tool_call_id: m.tool_call_id || null,
-                thinking: m.thinking || null,
-                metadata: m.metadata || {},
-                tool_name: m.metadata?.tool_name || null,
-                command: m.metadata?.command || null,
-                chat_command: m.metadata?.chat_command || null,
-                is_error: !!(m.metadata?.is_error),
-                tool_result: m.metadata?.tool_result || null,
-                error_kind: m.metadata?.error_kind || null,
-                error_reason: m.metadata?.error_reason || null,
-            })),
-            total: result.total ?? (result.messages || []).length,
-          limit: params.limit || 50,
-          offset: params.offset || 0,
-          has_more: !!result.has_more,
-          watermark_seq: result.watermark_seq ?? null,
-        };
+        return normalize(result);
       } catch (error) {
         console.error('WS getMessages failed, falling back to HTTP:', error);
         const queryParams = new URLSearchParams({
@@ -1046,7 +1053,7 @@ const BoarAiStore = {
         const response = await fetch(`/api/sessions/${sessionId}/messages?${queryParams}`);
         const result = await response.json();
         if (!result.success) throw new Error(result.error?.message || 'Failed to get messages');
-        return result.data;
+        return normalize(result.data);
       }
     },
     
