@@ -165,6 +165,107 @@
 const { createApp, onMounted } = Vue;
 const { createRouter, createWebHashHistory } = VueRouter;
 
+// ---------------------------------------------------------------------------
+// Lazy page loading
+//
+// The five heavy pages (sessions 431KB, settings 147KB, data 87KB, tasks 53KB,
+// extensions 23KB) used to be synchronous <script> tags on every load, so
+// 764KB of page code parsed before first paint even if you only looked at the
+// dashboard. They are now injected on first navigation and cached after that.
+//
+// Dashboard, unlock and setup stay eager on purpose: dashboard is the landing
+// route, and unlock/setup can be the very first screen a user ever sees, so a
+// network round-trip there would delay the access gate itself.
+// ---------------------------------------------------------------------------
+const PAGE_SCRIPTS = {
+  sessions: '/static/js/pages/sessions.js',
+  tasks: '/static/js/pages/tasks.js',
+  extensions: '/static/js/pages/extensions.js',
+  data: '/static/js/pages/data.js',
+  settings: '/static/js/pages/settings.js',
+};
+
+// Global that each lazy page assigns once its file has executed.
+const PAGE_GLOBALS = {
+  sessions: 'SessionsPage',
+  tasks: 'TasksPage',
+  extensions: 'ExtensionsPage',
+  data: 'DataPage',
+  settings: 'SettingsPage',
+};
+
+const _pageLoads = new Map();
+
+/**
+ * Load one page bundle once. Returns the component constructor.
+ *
+ * Pages are classic scripts that declare a top-level `const XxxPage`, so the
+ * only way to observe completion is to poll for that global after `onload`.
+ * They also must stay classic scripts: they share helpers with app.js.
+ */
+function loadPage(name) {
+  if (_pageLoads.has(name)) return _pageLoads.get(name);
+
+  const promise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[data-page="${name}"]`);
+    const done = () => {
+      const sym = PAGE_GLOBALS[name];
+      const component = window[sym];
+      if (component) return resolve(component);
+      reject(new Error(`${sym} missing after loading ${name}`));
+    };
+
+    if (existing) {
+      if (existing.dataset.loaded === '1') return done();
+      existing.addEventListener('load', done, { once: true });
+      existing.addEventListener('error', () => reject(new Error(`failed: ${name}`)), { once: true });
+      return undefined;
+    }
+
+    const el = document.createElement('script');
+    el.src = PAGE_SCRIPTS[name];
+    el.async = false; // preserve execution order with any sibling page script
+    el.dataset.page = name;
+    el.addEventListener('load', () => { el.dataset.loaded = '1'; done(); }, { once: true });
+    el.addEventListener('error', () => reject(new Error(`failed: ${name}`)), { once: true });
+    document.body.appendChild(el);
+    return undefined;
+  });
+
+  // A failed load must not be cached forever, or the tab stays broken.
+  promise.catch(() => _pageLoads.delete(name));
+  _pageLoads.set(name, promise);
+  return promise;
+}
+
+/** Router component factory: load once, then instantiate synchronously. */
+function lazyPage(name) {
+  return () => loadPage(name);
+}
+
+/**
+ * Warm the lazy pages once the shell is idle.
+ *
+ * Lazy loading trades first paint for a blank moment on first navigation; a
+ * prefetch after mount hides that cost without delaying the initial render.
+ * Skipped on Save-Data / 2g-quality connections, where bytes matter more than
+ * the latency of a tab that may never be opened.
+ */
+function prefetchPages() {
+  const conn = navigator.connection;
+  if (conn && (conn.saveData || /^(slow-)?2g$/.test(conn.effectiveType || ''))) return;
+
+  const run = () => Object.keys(PAGE_SCRIPTS).forEach((name) => {
+    loadPage(name).catch(() => {});
+  });
+
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(run, { timeout: 3000 });
+  } else {
+    setTimeout(run, 1500);
+  }
+}
+
 // Define routes using separated page components
 const routes = [
   { 
@@ -179,32 +280,32 @@ const routes = [
   { 
     path: '/sessions', 
     name: 'sessions',
-    component: SessionsPage
+    component: lazyPage('sessions')
   },
   { 
     path: '/sessions/:id', 
     name: 'sessions-detail',
-    component: SessionsPage
+    component: lazyPage('sessions')
   },
   { 
     path: '/tasks', 
     name: 'tasks',
-    component: TasksPage
+    component: lazyPage('tasks')
   },
   { 
     path: '/extensions', 
     name: 'extensions',
-    component: ExtensionsPage
+    component: lazyPage('extensions')
   },
   { 
     path: '/data', 
     name: 'data',
-    component: DataPage
+    component: lazyPage('data')
   },
   { 
     path: '/settings', 
     name: 'settings',
-    component: SettingsPage
+    component: lazyPage('settings')
   },
   {
     // Access-gate entry. `bare` renders it without the app chrome (no navbar,
@@ -255,7 +356,7 @@ const app = createApp({
     };
 
     onMounted(() => {
-      initialize();
+      initialize().then(prefetchPages);
     });
 
     return {};
@@ -270,7 +371,7 @@ const app = createApp({
   },
 
   template: `
-    <div class="min-h-screen bg-white dark:bg-gray-950 transition-colors duration-200">
+    <div class="app-canvas min-h-screen transition-colors duration-200">
       <!-- Navbar (hidden on full-screen routes) -->
       <navbar-component v-if="!isBare"></navbar-component>
 
@@ -346,7 +447,6 @@ app.component('loading-overlay-component', LoadingOverlayComponent);
 app.component('empty-state-component', EmptyStateComponent);
 app.component('confirm-dialog-component', ConfirmDialogComponent);
 app.component('line-chart', LineChartComponent);
-app.component('bar-chart', BarChartComponent);
 app.component('donut-chart', DonutChartComponent);
 app.component('sparkline', SparklineComponent);
 
@@ -355,7 +455,7 @@ const BottomNavComponent = {
   name: 'BottomNav',
   
   template: `
-    <nav class="md:hidden fixed bottom-statusbar left-0 right-0 bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 z-[1030]">
+    <nav class="glass-chrome md:hidden fixed bottom-statusbar left-0 right-0 border-t z-[1030]">
       <!-- Six tabs must fit a 320-360px phone without clipping: every item is
            an equal flex child (flex-1 + min-w-0) with a 10px label that can
            truncate, instead of fixed px-3 paddings that summed to 377px. -->

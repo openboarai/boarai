@@ -10,7 +10,7 @@ const DashboardPage = {
   name: 'DashboardPage',
 
   template: `
-    <div class="max-w-7xl mx-auto px-4 py-6 animate-fade-in">
+    <div class="page-shell animate-fade-in">
 
       <!-- Status Bar -->
       <div class="${UiClasses.card} p-3 mb-6">
@@ -42,8 +42,9 @@ const DashboardPage = {
         </div>
       </div>
 
-      <!-- 4 Stat Cards -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <!-- 4 Stat Cards: 2x2 on phones (a single column wastes half the
+           viewport), 4 across from 1024px. -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
 
         <!-- Tokens Card -->
         <stat-card :label="t('dashboard.tokenUsage')" :value="formatNumber(tokens.total)"
@@ -54,9 +55,9 @@ const DashboardPage = {
             <span class="${UiClasses.statValue}">{{ formatNumber(tokens.today) }}</span>
           </div>
           <div class="${UiClasses.statRow} text-xs">
-            <span class="${UiClasses.statLabel}">{{ t('dashboard.hitRate') }}</span>
-            <div class="flex items-center gap-2">
-              <div class="w-14 h-1.5 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
+            <span class="${UiClasses.statLabel} whitespace-nowrap">{{ t('dashboard.hitRate') }}</span>
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="w-10 sm:w-14 h-1.5 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
                 <div class="h-full rounded-full transition-all"
                      :class="tokens.hit_rate > 70 ? 'bg-mint-500' : 'bg-sun-500'"
                      :style="{ width: (tokens.hit_rate || 0) + '%' }"></div>
@@ -84,7 +85,10 @@ const DashboardPage = {
         <stat-card :label="t('dashboard.extensions')" :value="extensions.total || 0"
                    icon="puzzle" icon-bg="bg-sun-500/10" icon-class="text-sun-700 dark:text-sun-300">
           <div class="text-xs ${UiClasses.statLabel} mb-3">{{ t('dashboard.totalExtensions') }}</div>
-          <div class="${UiClasses.statRow} text-xs">
+          <!-- Wraps instead of squeezing: on a 2-up phone card the three
+               status chips are wider than the card, and nowrap turned every
+               label into one character per line. -->
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <span class="flex items-center gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-mint-500"></span>
               <span class="${UiClasses.statLabel}">{{ t('dashboard.running') }}</span>
@@ -130,33 +134,31 @@ const DashboardPage = {
           <div v-if="recentRequests.length === 0" class="text-sm ${UiClasses.statLabel} text-center py-8">
             {{ t('dashboard.noRequests') }}
           </div>
-          <div v-else class="overflow-x-auto">
-            <table class="w-full text-xs">
+          <div v-else class="data-table-scroll" style="--table-min: 620px">
+            <table class="data-table">
               <thead>
-                <tr class="${UiClasses.statLabel} border-b border-gray-100 dark:border-gray-700">
-                  <th class="text-left font-medium pb-2 pr-3">{{ t('dashboard.agent') }}</th>
-                  <th class="text-left font-medium pb-2 pr-3">{{ t('dashboard.modelShort') }}</th>
-                  <th class="text-left font-medium pb-2 pr-3">{{ t('dashboard.session') }}</th>
-                  <th class="text-right font-medium pb-2 pr-3">{{ t('dashboard.hitRate') }}</th>
-                  <th class="text-right font-medium pb-2">{{ t('dashboard.tokens') }}</th>
+                <tr>
+                  <th>{{ t('dashboard.agent') }}</th>
+                  <th>{{ t('dashboard.modelShort') }}</th>
+                  <th>{{ t('dashboard.session') }}</th>
+                  <th class="text-right">{{ t('dashboard.hitRate') }}</th>
+                  <th class="text-right">{{ t('dashboard.tokens') }}</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(r, i) in recentRequests" :key="i"
-                    class="border-b border-gray-50 dark:border-gray-700/50 hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors">
-                  <td class="py-2 pr-3 text-gray-700 dark:text-gray-300">{{ r.agent || '-' }}</td>
-                  <td class="py-2 pr-3 ${UiClasses.statLabel} font-mono">{{ r.model ? r.model.split('/').pop() : '-' }}</td>
-                  <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 max-w-[180px] truncate"
+                <tr v-for="(r, i) in recentRequests" :key="i">
+                  <td class="text-gray-700 dark:text-gray-300">{{ r.agent || '-' }}</td>
+                  <td class="text-gray-500 dark:text-gray-400 font-mono">{{ r.model ? r.model.split('/').pop() : '-' }}</td>
+                  <td class="max-w-[180px] truncate"
                       :title="r.session_title || r.session_id">{{ r.session_title || r.session_id || '-' }}</td>
-                  <td class="py-2 pr-3 text-right">
+                  <td class="text-right">
                     <span v-if="r.hit_rate == null" class="text-gray-400 dark:text-gray-500">-</span>
-                    <span v-else class="inline-flex items-center gap-1"
-                          :class="r.hit_rate > 70 ? 'text-mint-600 dark:text-mint-400' : 'text-sun-600 dark:text-sun-400'">
+                    <span v-else class="pill" :class="r.hit_rate > 70 ? 'pill-success' : 'pill-warn'">
                       <i :data-lucide="r.hit_rate > 70 ? 'check-circle' : 'alert-circle'" class="w-3 h-3"></i>
                       {{ r.hit_rate.toFixed(0) }}%
                     </span>
                   </td>
-                  <td class="py-2 text-right font-mono tabular-nums text-gray-700 dark:text-gray-300"
+                  <td class="text-right font-mono text-gray-700 dark:text-gray-300"
                       :title="r.estimated ? t('dashboard.estimatedHint') : ''">{{ r.estimated ? '≈' : '' }}{{ formatNumber(r.input_tokens) }}</td>
                 </tr>
               </tbody>
@@ -179,13 +181,21 @@ const DashboardPage = {
 
   mounted() {
     this.loadAll();
-    this._refreshTimer = setInterval(() => this.loadAll(), 10000);
+    this._refreshTimer = setInterval(() => {
+      // A background tab cannot be seen; polling it burns requests and
+      // battery for nothing. The next visible tick refreshes immediately.
+      if (document.hidden) return;
+      this.loadAll();
+    }, 10000);
+    this._onVisibility = () => { if (!document.hidden) this.loadAll(); };
+    document.addEventListener('visibilitychange', this._onVisibility);
   },
 
   // Icons hydrate automatically via app.js MutationObserver.
 
   beforeUnmount() {
     if (this._refreshTimer) clearInterval(this._refreshTimer);
+    document.removeEventListener('visibilitychange', this._onVisibility);
   },
 
   methods: {
@@ -263,3 +273,7 @@ const DashboardPage = {
     },
   },
 };
+
+// Exposed for app.js lazyPage(): a classic script's top-level `const` is
+// module-scoped to the script and never becomes a window property.
+window.DashboardPage = DashboardPage;

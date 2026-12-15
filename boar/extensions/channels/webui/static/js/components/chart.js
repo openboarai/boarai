@@ -159,7 +159,7 @@ const LineChartComponent = {
 
   computed: {
     resolvedColor() {
-      return this.color || (window.UiKit ? window.UiKit.primaryHex() : '#d6336c');
+      return this.color || (window.UiKit ? window.UiKit.primaryHex() : '#2563eb');
     },
 
     pad() {
@@ -286,137 +286,6 @@ const LineChartComponent = {
   }
 };
 
-/**
- * Bar Chart Component
- * 
- * Displays data as vertical bars.
- */
-const BarChartComponent = {
-  name: 'BarChartComponent',
-  
-  props: {
-    data: {
-      type: Array,
-      required: true,
-      // Array of { label: string, value: number, color?: string }
-    },
-    height: {
-      type: Number,
-      default: 200
-    },
-    color: {
-      type: String,
-      default: ''
-    },
-    showLabels: {
-      type: Boolean,
-      default: true
-    },
-    showValues: {
-      type: Boolean,
-      default: false
-    }
-  },
-
-  template: `
-    <div class="w-full">
-      <svg :viewBox="'0 0 ' + width + ' ' + height" class="w-full" :style="{ height: height + 'px' }">
-        <!-- Bars -->
-        <g v-for="bar in bars" :key="'bar-' + bar.key">
-          <rect :x="bar.x"
-                :y="bar.y"
-                :width="bar.width"
-                :height="bar.height"
-                :fill="bar.color || resolvedColor"
-                rx="4"
-                class="transition-all duration-200 hover:opacity-80" />
-          
-          <!-- Value label -->
-          <text v-if="showValues"
-                :x="bar.x + bar.width / 2"
-                :y="bar.y - 5"
-                text-anchor="middle"
-                class="text-[10px] fill-gray-600 dark:fill-gray-400 font-medium">
-            {{ bar.value }}
-          </text>
-        </g>
-        
-        <!-- Labels -->
-        <g v-if="showLabels">
-          <text v-for="bar in bars" :key="'label-' + bar.key"
-                :x="bar.x + bar.width / 2"
-                :y="height - 5"
-                text-anchor="middle"
-                class="text-[10px] fill-gray-500">
-            {{ bar.label }}
-          </text>
-        </g>
-      </svg>
-    </div>
-  `,
-  
-  data() {
-    return {
-      width: 300,
-      padding: 20
-    };
-  },
-  
-  computed: {
-    resolvedColor() {
-      return this.color || (window.UiKit ? window.UiKit.primaryHex() : '#d6336c');
-    },
-
-    chartWidth() {
-      return this.width - (this.padding * 2);
-    },
-    
-    chartHeight() {
-      return this.height - (this.padding * 2) - (this.showLabels ? 20 : 0) - (this.showValues ? 20 : 0);
-    },
-    
-    maxValue() {
-      if (this.data.length === 0) return 100;
-      return Math.max(...this.data.map(d => d.value), 1);
-    },
-    
-    barWidth() {
-      if (this.data.length === 0) return 0;
-      return (this.chartWidth / this.data.length) * 0.7;
-    },
-    
-    barGap() {
-      if (this.data.length === 0) return 0;
-      return (this.chartWidth / this.data.length) * 0.3;
-    },
-    
-    bars() {
-      const keyCounts = new Map();
-      return this.data.map((d, i) => {
-        const barHeight = (d.value / this.maxValue) * this.chartHeight;
-        const baseKey = String(d.id ?? d.key ?? d.label ?? i);
-        const occurrence = keyCounts.get(baseKey) || 0;
-        keyCounts.set(baseKey, occurrence + 1);
-        return {
-          key: occurrence === 0 ? baseKey : `${baseKey}-${occurrence}`,
-          label: d.label,
-          value: d.value,
-          color: d.color,
-          x: this.padding + (i * (this.barWidth + this.barGap)) + (this.barGap / 2),
-          y: this.padding + (this.showValues ? 20 : 0) + (this.chartHeight - barHeight),
-          width: this.barWidth,
-          height: barHeight
-        };
-      });
-    }
-  }
-};
-
-/**
- * Donut Chart Component
- * 
- * Displays data as a donut/pie chart.
- */
 const DonutChartComponent = {
   name: 'DonutChartComponent',
   
@@ -590,7 +459,7 @@ const SparklineComponent = {
   
   computed: {
     resolvedColor() {
-      return this.color || (window.UiKit ? window.UiKit.primaryHex() : '#d6336c');
+      return this.color || (window.UiKit ? window.UiKit.primaryHex() : '#2563eb');
     },
 
     points() {
@@ -616,6 +485,5 @@ const SparklineComponent = {
 
 // Export to global scope
 window.LineChartComponent = LineChartComponent;
-window.BarChartComponent = BarChartComponent;
 window.DonutChartComponent = DonutChartComponent;
 window.SparklineComponent = SparklineComponent;

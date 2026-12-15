@@ -38,17 +38,21 @@
   // is a COMPLETE class-token string so the Tailwind prebuild keeps detecting
   // it — never assemble tokens by concatenation.
   const UiClasses = {
-    card: 'bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700',
-    input: 'w-full px-3 py-2.5 text-sm bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-colors',
-    inputCompact: 'px-3 py-2 text-sm bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50',
-    inputSm: 'w-full px-2.5 py-1.5 text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary',
+    // Material lives in glass.css. These are the four strings that account for
+    // most of the UI's surface area (card 27x, statLabel 94x, statValue 15x,
+    // input 16x), so pointing them at semantic classes is how a theme change
+    // avoids touching 2,000 template attributes.
+    card: 'glass-card',
+    input: 'w-full px-3 py-2.5 text-sm glass-field text-gray-800 dark:text-gray-100 focus:outline-none transition-colors',
+    inputCompact: 'px-3 py-2 text-sm glass-field text-gray-700 dark:text-gray-200 focus:outline-none',
+    inputSm: 'w-full px-2.5 py-1.5 text-xs glass-field text-gray-800 dark:text-gray-100 focus:outline-none',
     label: 'block text-xs font-medium text-gray-700 dark:text-gray-300',
     badge: 'inline-flex items-center px-2 py-0.5 rounded text-xs font-medium',
     badgeSm: 'inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded',
     // Compact toolbar pill (sessions toolbar triggers, inline meta chips).
     toolbarPill: 'session-toolbar-pill flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700/50 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600/50 transition-colors whitespace-nowrap',
     // Popover surface anchored above its trigger; add min-w / positioning.
-    popover: 'absolute left-0 bottom-full mb-1 z-50 py-1 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg',
+    popover: 'glass-overlay absolute left-0 bottom-full mb-1 z-50 py-1',
     // Append items-center / items-start per row shape — alignment must not be
     // baked in (Tailwind source order would override the caller's variant).
     popoverItem: 'w-full px-3 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors flex gap-1.5',
@@ -59,13 +63,11 @@
     // Right-panel / card section heading.
     sectionHeader: 'flex items-center gap-1.5 text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider text-xs font-semibold',
     panelBody: 'space-y-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg p-3',
-    // Label/value statistics rows.
+    // Label/value statistics rows. Labels never wrap: a 2-up phone card is
+    // narrow enough that "命中率" would otherwise stack one character per line.
     statRow: 'flex justify-between items-center gap-3',
-    statLabel: 'text-gray-500 dark:text-gray-400',
-    statValue: 'font-medium text-gray-900 dark:text-white tabular-nums',
-    // Small secondary / confirm action buttons.
-    btnSecondary: 'px-3 py-1.5 text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors',
-    btnDanger: 'px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors',
+    statLabel: 'kpi-label whitespace-nowrap',
+    statValue: 'font-medium text-gray-900 dark:text-white tabular-nums whitespace-nowrap',
   };
   global.UiClasses = UiClasses;
 
@@ -658,8 +660,8 @@
       <section class="${UiClasses.card} p-4 relative overflow-hidden">
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0">
-            <div class="text-xs font-medium text-gray-500 dark:text-gray-400 truncate">{{ label }}</div>
-            <div class="mt-1.5 text-2xl font-bold text-gray-900 dark:text-white leading-none">
+            <div class="kpi-label truncate">{{ label }}</div>
+            <div class="kpi-value mt-1.5">
               <slot name="value">{{ value }}</slot>
             </div>
           </div>
@@ -770,13 +772,13 @@
     primaryHex() {
       try {
         const rgb = getComputedStyle(document.documentElement).getPropertyValue('--primary-rgb').trim();
-        // Variable is a space-separated triplet: "214 51 108"
+        // Variable is a space-separated triplet: "37 99 235"
         const parts = (rgb || '').split(/\s+/).map((s) => parseInt(s, 10));
         if (parts.length === 3 && parts.every((n) => !isNaN(n))) {
           return '#' + parts.map((n) => n.toString(16).padStart(2, '0')).join('');
         }
       } catch (e) { /* fall through */ }
-      return '#d6336c'; // blossom default
+      return '#2563eb'; // ice-blue default
     },
 
     /** Copy text to clipboard synchronously inside a click gesture: the async

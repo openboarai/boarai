@@ -41,43 +41,89 @@ module.exports = {
           900: 'rgb(var(--primary-900) / <alpha-value>)',
           950: 'rgb(var(--primary-950) / <alpha-value>)',
         },
+        // Cool slate ramp. `150`/`750` are project-specific steps a few
+        // panels already use; they must stay declared or those utilities
+        // stop being emitted.
         gray: {
-          50: '#f7f8fa', 100: '#f0f2f5', 200: '#e4e7ec',
-          300: '#d0d5dd', 400: '#98a2b3', 500: '#667085',
-          600: '#475467', 700: '#344054', 750: '#1d2939',
-          800: '#1d2939', 900: '#101828', 950: '#0c111d',
+          50: 'rgb(var(--gray-50) / <alpha-value>)',
+          100: 'rgb(var(--gray-100) / <alpha-value>)',
+          150: 'rgb(var(--gray-150) / <alpha-value>)',
+          200: 'rgb(var(--gray-200) / <alpha-value>)',
+          300: 'rgb(var(--gray-300) / <alpha-value>)',
+          400: 'rgb(var(--gray-400) / <alpha-value>)',
+          500: 'rgb(var(--gray-500) / <alpha-value>)',
+          600: 'rgb(var(--gray-600) / <alpha-value>)',
+          700: 'rgb(var(--gray-700) / <alpha-value>)',
+          750: 'rgb(var(--gray-750) / <alpha-value>)',
+          800: 'rgb(var(--gray-800) / <alpha-value>)',
+          900: 'rgb(var(--gray-900) / <alpha-value>)',
+          950: 'rgb(var(--gray-950) / <alpha-value>)',
         },
         mint: {
-          DEFAULT: '#2dd4a8', soft: '#e8faf3', dark: '#087252',
-          50: '#e8faf3', 100: '#d0f5e7', 200: '#a3edda',
-          300: '#71dfc0', 400: '#45d3ab', 500: '#2dd4a8',
-          600: '#18b88c', 700: '#0b8f68', 800: '#087252',
-          900: '#075b43', 950: '#033d2c',
+          DEFAULT: 'rgb(var(--mint-500) / <alpha-value>)',
+          soft: 'rgb(var(--mint-50) / <alpha-value>)',
+          dark: 'rgb(var(--mint-700) / <alpha-value>)',
+          50: 'rgb(var(--mint-50) / <alpha-value>)',
+          100: 'rgb(var(--mint-100) / <alpha-value>)',
+          200: 'rgb(var(--mint-200) / <alpha-value>)',
+          300: 'rgb(var(--mint-300) / <alpha-value>)',
+          400: 'rgb(var(--mint-400) / <alpha-value>)',
+          500: 'rgb(var(--mint-500) / <alpha-value>)',
+          600: 'rgb(var(--mint-600) / <alpha-value>)',
+          700: 'rgb(var(--mint-700) / <alpha-value>)',
+          800: 'rgb(var(--mint-800) / <alpha-value>)',
+          900: 'rgb(var(--mint-900) / <alpha-value>)',
+          950: 'rgb(var(--mint-950) / <alpha-value>)',
         },
         sun: {
-          DEFAULT: '#ffd43b', soft: '#fff7d6', dark: '#765700',
-          50: '#fffdf0', 100: '#fff7d6', 200: '#ffeda3',
-          300: '#ffe066', 400: '#ffd43b', 500: '#f5c518',
-          600: '#d6a400', 700: '#a87b00', 800: '#765700',
-          900: '#4e3900', 950: '#2e2300',
+          DEFAULT: 'rgb(var(--sun-500) / <alpha-value>)',
+          soft: 'rgb(var(--sun-50) / <alpha-value>)',
+          dark: 'rgb(var(--sun-700) / <alpha-value>)',
+          50: 'rgb(var(--sun-50) / <alpha-value>)',
+          100: 'rgb(var(--sun-100) / <alpha-value>)',
+          200: 'rgb(var(--sun-200) / <alpha-value>)',
+          300: 'rgb(var(--sun-300) / <alpha-value>)',
+          400: 'rgb(var(--sun-400) / <alpha-value>)',
+          500: 'rgb(var(--sun-500) / <alpha-value>)',
+          600: 'rgb(var(--sun-600) / <alpha-value>)',
+          700: 'rgb(var(--sun-700) / <alpha-value>)',
+          800: 'rgb(var(--sun-800) / <alpha-value>)',
+          900: 'rgb(var(--sun-900) / <alpha-value>)',
+          950: 'rgb(var(--sun-950) / <alpha-value>)',
         },
         error: {
-          DEFAULT: '#e5484d', light: '#f87277', dark: '#c92a32',
+          DEFAULT: 'rgb(var(--error-600) / <alpha-value>)',
+          light: 'rgb(var(--error-400) / <alpha-value>)',
+          dark: 'rgb(var(--error-700) / <alpha-value>)',
         },
-        surface: {
-          DEFAULT: '#ffffff', light: '#f7f8fa', dark: '#f0f2f5', darker: '#e4e7ec',
-        },
+        // `white` deliberately stays Tailwind's literal #fff: templates use
+        // bg-white only as the light half of a `bg-white dark:bg-gray-XXX`
+        // pair, plus a few translucent overlays (bg-white/10) that must stay
+        // white on top of a coloured surface. Card surfaces that need to
+        // follow the theme use .glass-card / .surface-content instead.
       },
       fontFamily: {
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'sans-serif'],
         mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace'],
       },
+      // `navbar` also drives h-navbar / pt-navbar. Keep it equal to
+      // --navbar-height in variables.css: the CSS var wins for hand-written
+      // rules, this one for utilities, and a mismatch offsets every page.
       spacing: {
-        navbar: '60px',
+        navbar: '52px',
         statusbar: '40px',
+      },
+      // Semantic radii. These must be declared here or the `rounded-card` /
+      // `rounded-control` / `rounded-pill` utilities silently never emit —
+      // the class survives in the template but renders square corners.
+      borderRadius: {
+        card: 'var(--radius-card)',
+        control: 'var(--radius-control)',
+        pill: 'var(--radius-pill)',
       },
       backdropBlur: {
         xs: '2px',
+        glass: '14px',
       },
       animation: {
         'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',

@@ -9,8 +9,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="description" content="BoarAi WebUI - Web interface for BoarAi AI Agent Framework">
   <!-- Mobile browser chrome follows the canvas colours (light / dark). -->
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#101828" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F3F7FB" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0B1220" media="(prefers-color-scheme: dark)">
   <title>BoarAi WebUI</title>
 
   <script src="/static/js/auth.js"></script>
@@ -27,6 +27,9 @@
   <link rel="stylesheet" href="/static/css/polish.css">
   <!-- TailwindCSS (precompiled from tailwind.config; replaces Play CDN JIT) -->
   <link rel="stylesheet" href="/static/css/tailwind.css">
+  <!-- Material layer LAST: owns glass surfaces, radii, pills and the
+       backdrop-filter fallbacks. Must stay after polish.css. -->
+  <link rel="stylesheet" href="/static/css/glass.css">
   
   <!-- Vue 3 (production build - local file) -->
   <script src="/static/js/vue.global.prod.js"></script>
@@ -96,13 +99,16 @@
   <script src="/static/js/components/extension-settings.js"></script>
   <script src="/static/js/components/file-explorer.js"></script>
 
-  <!-- Page Components -->
+  <!-- Page Components.
+       Dashboard / unlock / setup load eagerly: dashboard is the landing route
+       and unlock/setup can be the very first screen a user sees, so neither
+       may wait on a network round-trip.
+
+       The five heavy pages (sessions/tasks/extensions/data/settings) are
+       injected on first navigation by `loadPage()` in app.js — 764KB of
+       template code a dashboard-only visit never needs. Keep this list in
+       sync with PAGE_SCRIPTS in app.js. -->
   <script src="/static/js/pages/dashboard.js"></script>
-  <script src="/static/js/pages/sessions.js"></script>
-  <script src="/static/js/pages/tasks.js"></script>
-  <script src="/static/js/pages/extensions.js"></script>
-  <script src="/static/js/pages/data.js"></script>
-  <script src="/static/js/pages/settings.js"></script>
   <script src="/static/js/pages/unlock.js"></script>
   <script src="/static/js/pages/setup.js"></script>
 

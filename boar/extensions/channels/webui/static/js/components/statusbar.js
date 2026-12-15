@@ -11,7 +11,7 @@ const StatusbarComponent = {
   name: 'Statusbar',
   
   template: `
-    <footer class="fixed bottom-0 left-0 right-0 h-statusbar bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 flex items-center px-3 md:px-4 text-xs text-gray-500 dark:text-gray-400 z-[1030]">
+    <footer class="glass-chrome fixed bottom-0 left-0 right-0 h-statusbar border-t flex items-center px-3 md:px-4 text-xs text-gray-500 dark:text-gray-400 z-[1030]">
       <!-- Connection status. On phones the bar is only 28px tall and keeps a
            single readout (latency) plus this colour dot, so the "WS /
            CONNECTED" wording is desktop-only. -->
@@ -201,6 +201,7 @@ const StatusbarComponent = {
     
     startUptimeTimer() {
       this.uptimeInterval = setInterval(() => {
+        if (document.hidden) return;
         this.tickUptime();
       }, 1000);
     },
@@ -227,6 +228,9 @@ const StatusbarComponent = {
     
     startStatsTimer() {
       this.statsInterval = setInterval(() => {
+        // Skip background tabs: the readout is invisible there, and a hidden
+        // tab polling every 30s is pure waste (and wakes the radio on mobile).
+        if (document.hidden) return;
         this.updateStats();
       }, 30000);
     },

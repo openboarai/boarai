@@ -1,0 +1,281 @@
+/* BoarAi glassmorphism layer — the ONLY file that owns material.
+ *
+ * Three rules keep this cheap enough to run on a laptop and a phone:
+ *
+ * 1. `backdrop-filter` is allowed on exactly two kinds of surface:
+ *      .glass-chrome  — navigation bar, status bar, bottom nav (thin, fixed)
+ *      .glass-overlay — drawers, modals, popovers (transient)
+ *    NEVER on message lists, code blocks, tables or KPI cards. A blurred
+ *    element is re-composited on every paint, and a streaming message that
+ *    repaints 30x/second under a blurred ancestor is what makes "pretty"
+ *    glass UIs feel broken.
+ *
+ * 2. Depth comes from light BEHIND the panes (--bg-ambient-glow) plus a 1px
+ *    highlight border, not from stacking blurs.
+ *
+ * 3. Every fallback is declared here, because Tailwind 3.4 cannot emit
+ *    `@supports not (...)` or `prefers-reduced-transparency`. Where blurring
+ *    is unavailable the glass simply becomes a more opaque solid — the page
+ *    must stay legible with zero blur.
+ *
+ * Loaded LAST so it wins over polish.css.
+ */
+
+/* ── Page shell ─────────────────────────────────────────────────────────
+ * One horizontal rhythm for every scrollable page. Uses --content-max-width
+ * so the cap is a token, not a stray max-w-7xl per template. */
+.page-shell {
+  width: 100%;
+  max-width: var(--content-max-width);
+  margin-inline: auto;
+  padding-inline: 24px;
+  padding-block: 24px;
+}
+
+@media (max-width: 767.98px) {
+  .page-shell {
+    padding-inline: 16px;
+    padding-block: 16px;
+  }
+}
+
+/* ── Navbar tabs: labels collapse on tablets ────────────────────────────
+ * Six labelled tabs + language + theme + notifications do not fit between
+ * 768px and 1023px; the icon keeps the tab reachable and `title` keeps it
+ * identifiable. Desktop (>=1024px) shows labels again. */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .navbar-tabs .navbar-tab-label {
+    display: none;
+  }
+
+  .navbar-tabs a {
+    padding-inline: 10px;
+  }
+}
+
+/* ── Active nav item ────────────────────────────────────────────────────
+ * Filled, not tinted: it must read as "you are here" from across the room.
+ * Uses --primary-fill/--on-primary-fill rather than the accent pair, because
+ * the accent brightens in dark mode and white-on-#60A5FA is 2.5:1. */
+#app .navbar-tabs .navbar-tab-active {
+  background-color: var(--primary-fill);
+  color: var(--on-primary-fill);
+  box-shadow: 0 2px 5px rgb(var(--primary-rgb) / 0.24);
+}
+
+#app .navbar-tabs .navbar-tab-active:hover {
+  background-color: color-mix(in srgb, var(--primary-fill) 88%, var(--text-primary));
+  color: var(--on-primary-fill);
+}
+
+/* ── Canvas ────────────────────────────────────────────────────────────── */
+.app-canvas {
+  background-color: var(--bg-canvas);
+  background-image: var(--bg-ambient-glow);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  color: var(--text-primary);
+}
+
+/* Tailwind's preflight/utility layer can out-specify a single class, and the
+ * ambient glow is the one thing that must never be lost: it is where the
+ * depth of the whole glass system comes from. */
+#app > .app-canvas {
+  background-color: var(--bg-canvas);
+  background-image: var(--bg-ambient-glow);
+}
+
+/* ── Chrome: the only blurred surfaces in the shell ────────────────────── */
+.glass-chrome {
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  backdrop-filter: var(--blur-glass);
+  border-color: var(--border-glass);
+  box-shadow: var(--shadow-glass);
+}
+
+/* ── Overlays: same material, heavier shadow (they float) ──────────────── */
+.glass-overlay {
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  backdrop-filter: var(--blur-glass);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-glass);
+  /* A blurred layer must own its own stacking context, or descendants that
+   * opt into compositing can escape the blur. */
+  isolation: isolate;
+}
+
+/* ── Cards: frosted LOOK, no blur (cheap) ───────────────────────────────
+ * 0.92 alpha still reads as "glass" over the ambient glow while keeping
+ * full text contrast; the 1px highlight border sells the edge. */
+.glass-card {
+  background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-glass);
+}
+
+/* ── Content panes: hard opaque, no border tricks ───────────────────────
+ * Anything that scrolls long content (messages, tables, editors) uses this.
+ * Opaque = no per-frame recomposite during streaming. */
+.surface-content {
+  background: var(--surface-solid);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+}
+
+.surface-content-flat {
+  background: var(--surface-solid);
+  border: 1px solid var(--border-hairline);
+}
+
+/* ── KPI figures ────────────────────────────────────────────────────────
+ * tabular-nums keeps a ticking number from reflowing its neighbours. */
+.kpi-value {
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.kpi-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* ── Data table ─────────────────────────────────────────────────────────
+ * Hairline row dividers + a tinted hover instead of full borders: scans
+ * faster at high density and costs no extra paint.
+ * `--table-min` + horizontal scroll keeps phones from wrapping cells. */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  white-space: nowrap;
+}
+
+.data-table td {
+  font-size: 13px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.data-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+/* First column stays readable while the rest scrolls on a narrow screen. */
+.data-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.data-table-scroll .data-table {
+  min-width: var(--table-min, 640px);
+}
+
+.data-table th:first-child,
+.data-table td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface-solid);
+}
+
+/* ── Pills / badges ─────────────────────────────────────────────────────
+ * Semantic status colours, always as a tinted fill + darker text so they
+ * stay legible at 12px on both themes. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.pill-success {
+  color: var(--accent-mint-text);
+  background: color-mix(in srgb, var(--accent-mint) 14%, transparent);
+}
+
+.pill-warn {
+  color: var(--accent-yellow-text);
+  background: color-mix(in srgb, var(--accent-yellow) 16%, transparent);
+}
+
+.pill-danger {
+  color: var(--error-color-dark);
+  background: color-mix(in srgb, var(--error-color) 12%, transparent);
+}
+
+.pill-neutral {
+  color: var(--text-secondary);
+  background: var(--surface-hover);
+}
+
+.pill-accent {
+  color: var(--primary-color);
+  background: var(--accent-soft);
+}
+
+/* ── Form fields ────────────────────────────────────────────────────────*/
+.glass-field {
+  background: var(--surface-solid-muted);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.glass-field:focus {
+  outline: none;
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ── Fallbacks ──────────────────────────────────────────────────────────
+ * (a) no backdrop-filter  → glass becomes near-opaque, still clean.
+ * (b) reduced transparency → same, plus no animated sheen.
+ * Both are declared after the rules they override. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-chrome,
+  .glass-overlay {
+    background: color-mix(in srgb, var(--surface-solid) 94%, transparent);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-chrome,
+  .glass-overlay,
+  .glass-card {
+    background: var(--surface-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Users who ask for less motion get no shimmer / sheen anywhere. */
+@media (prefers-reduced-motion: reduce) {
+  .running-session::before {
+    animation: none;
+  }
+}

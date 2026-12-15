@@ -1526,7 +1526,7 @@ const SessionsPage = {
                  to the in-view round). Mouse wheel rotates; clicking jumps. -->
             <div v-show="wheelHover"
                  @wheel.prevent="rotateWheel"
-                 class="session-round-picker absolute right-7 top-1/2 w-[268px] overflow-hidden"
+                 class="glass-overlay session-round-picker absolute right-7 top-1/2 w-[268px] overflow-hidden"
                  :style="wheelPickerStyle()">
               <div class="session-round-picker-head">
                 <span>{{ t('sessions.roundsLabel') || 'Rounds' }}</span>
@@ -2879,10 +2879,11 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (this.isMobile) {
         return [
           'fixed',
-          // Start below the 60px top bar: the old inset-y-0 drawer covered the
-          // bar and its own header (collapse + "New session") was painted
-          // underneath it, invisible and untappable.
-          'top-[60px]',
+          // Start below the top bar (52px): the old inset-y-0 drawer covered
+          // the bar and its own header (collapse + "New session") was painted
+          // underneath it, invisible and untappable. polish.css also pins this
+          // to var(--navbar-height); keep the two in step.
+          'top-[52px]',
           'bottom-0',
           'left-0',
           'transform',
@@ -8735,3 +8736,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
   }
 };
+
+// Exposed for app.js lazyPage(): a classic script's top-level `const` is
+// module-scoped to the script and never becomes a window property.
+window.SessionsPage = SessionsPage;

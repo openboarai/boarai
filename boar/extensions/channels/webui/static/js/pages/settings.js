@@ -391,14 +391,14 @@ const SettingsPage = {
                   <option value="system">{{ t('common.system') }}</option>
                 </select>
               </div>
-              <div class="flex items-center justify-between rounded-xl bg-primary/5 border border-primary/100 px-4 py-3">
+              <div class="flex items-center justify-between rounded-control bg-primary/5 px-4 py-3">
                 <div>
-                  <div class="text-sm font-semibold text-primary">{{ t('settings.brandTheme') || 'Blossom collaboration' }}</div>
-                  <div class="text-xs text-gray-600 dark:text-gray-400 mt-0.5">{{ t('settings.brandThemeHint') || 'Blossom-pink actions, sunny highlights, and mint status colors.' }}</div>
+                  <div class="text-sm font-semibold text-primary">{{ t('settings.brandTheme') || 'Ice-blue glass' }}</div>
+                  <div class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.brandThemeHint') }}</div>
                 </div>
-                <div class="flex items-center gap-2" aria-hidden="true">
+                <div class="flex items-center gap-1.5" aria-hidden="true">
                   <span class="w-5 h-5 rounded-md bg-primary shadow-sm"></span>
-                  <span class="w-5 h-5 rounded-md bg-sun"></span>
+                  <span class="w-5 h-5 rounded-md bg-primary-300"></span>
                   <span class="w-5 h-5 rounded-md bg-mint"></span>
                 </div>
               </div>
@@ -2702,3 +2702,7 @@ const SettingsPage = {
     },
   }
 };
+
+// Exposed for app.js lazyPage(): a classic script's top-level `const` is
+// module-scoped to the script and never becomes a window property.
+window.SettingsPage = SettingsPage;

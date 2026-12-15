@@ -161,11 +161,14 @@ body {
   outline-offset: 2px;
 }
 
-/* Default smooth interaction transitions (no global 0ms hack). */
+/* Default smooth interaction transitions (no global 0ms hack).
+ * Only paint-cheap colour properties are animated. Deliberately absent:
+ * backdrop-filter, transform, width/height — animating any of them on a
+ * blurred surface forces a full re-rasterisation every frame. */
 * {
   transition-property: background-color, border-color, color, box-shadow;
   transition-duration: 150ms;
-  transition-timing-function: ease;
+  transition-timing-function: ease-out;
 }
 
 /* Slightly longer during theme/color switches for a smooth crossfade. */
@@ -189,22 +192,10 @@ body {
    sessions.js after sanitization; code keeps a dark canvas in both themes
    with GitHub-Dark token colours. */
 .markdown-body {
-  --md-border: #e4e7ec;
-  --md-border-strong: #d0d5dd;
-  --md-head: #182230;
-  --md-muted: #667085;
-  --md-surface: #f7f8fa;
+  /* --md-* come from variables.css so prose follows the theme. */
   font-size: 0.875rem;
   line-height: 1.7;
   word-wrap: break-word;
-}
-
-.dark .markdown-body {
-  --md-border: #30363d;
-  --md-border-strong: #3d444d;
-  --md-head: #f0f6fc;
-  --md-muted: #9ca3af;
-  --md-surface: #161b22;
 }
 
 .markdown-body > :first-child {
@@ -374,14 +365,14 @@ body {
   background-color: rgb(var(--primary-rgb) / 0.08);
   border: 1px solid rgb(var(--primary-rgb) / 0.2);
   border-radius: 5px;
-  color: #ad3e68;
+  color: rgb(var(--primary-700));
   font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
 }
 
 .dark .markdown-body code {
   background-color: rgb(var(--primary-rgb) / 0.16);
   border-color: rgb(var(--primary-rgb) / 0.32);
-  color: #ffa3c2;
+  color: rgb(var(--primary-400));
 }
 
 /* Inline-code tint must not leak into code blocks: this reset needs one more
@@ -599,8 +590,8 @@ body {
 }
 
 .dark .render-window-bar {
-  border-color: #3d444d;
-  color: #9ca3af;
+  border-color: var(--md-border-strong);
+  color: var(--md-muted);
 }
 
 /* Syntax tokens (GitHub Dark palette). */

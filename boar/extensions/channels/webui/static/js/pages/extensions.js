@@ -430,3 +430,7 @@ const ExtensionsPage = {
     }
   }
 };
+
+// Exposed for app.js lazyPage(): a classic script's top-level `const` is
+// module-scoped to the script and never becomes a window property.
+window.ExtensionsPage = ExtensionsPage;

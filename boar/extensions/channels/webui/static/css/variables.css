@@ -1,196 +1,303 @@
-/* BoarAi collaborative SaaS design tokens */
+/* BoarAi design tokens — minimalist glassmorphism, cool ice-blue.
+ *
+ * ONE source of truth for colour. Tailwind's palette (tailwind.config.js)
+ * reads these variables through rgb(var(--x) / <alpha-value>), so the whole
+ * UI retints from this file without touching a single template class.
+ *
+ * Why two naming families coexist:
+ *   --primary / --gray / --mint / --sun  → consumed by Tailwind utilities
+ *   --ui-* / --glass-*                   → consumed by hand-written CSS
+ *                                          (polish.css, glass.css)
+ * Both are declared here so a theme switch is a single edit.
+ */
 :root {
-  /* Blossom pink is the single action and selection color, matched to the brand
-   * mark (peach-pink boar). RGB triplets are required by Tailwind's
-   * rgb(var(--primary-rgb) / <alpha>) declarations. */
-  --primary-rgb: 214 51 108;
+  /* ── Brand: ice blue ────────────────────────────────────────────────────
+   * RGB triplets are required by Tailwind's rgb(var(--primary-rgb) / <a>)
+   * form. --primary-rgb is read at runtime by UiKit.primaryHex() for charts,
+   * so changing it retints canvases too. */
+  --primary-rgb: 37 99 235;
   --primary-color: rgb(var(--primary-rgb));
-  --primary-color-light: #f279a6;
-  --primary-color-dark: #ad3e68;
-  --primary-soft: #fff1f6;
+  --primary-color-dark: #1d4ed8;
+  --primary-soft: #eff6ff;
+  /* Text/glyph colour on top of a primary-filled surface. */
+  --on-primary: #ffffff;
+  /* Fill for an ACTIVE nav item / primary button. Separate from
+   * --primary-color because the accent brightens in dark mode (it must read
+   * as text there), and white-on-#60A5FA is only 2.5:1 — unreadable. */
+  --primary-fill: rgb(var(--primary-600));
+  --on-primary-fill: #ffffff;
 
-  --primary-50: 255 241 246;
-  --primary-100: 255 224 236;
-  --primary-200: 255 194 214;
-  --primary-300: 255 163 194;
-  --primary-400: 242 121 166;
-  --primary-500: 224 85 155;
-  --primary-600: 214 51 108;
-  --primary-700: 173 62 104;
-  --primary-800: 145 48 90;
-  --primary-900: 110 38 70;
-  --primary-950: 74 21 48;
+  --primary-50: 239 246 255;
+  --primary-100: 219 234 254;
+  --primary-200: 191 219 254;
+  --primary-300: 147 197 253;
+  --primary-400: 96 165 250;
+  --primary-500: 59 130 246;
+  --primary-600: 37 99 235;
+  --primary-700: 29 78 216;
+  --primary-800: 30 64 175;
+  --primary-900: 30 58 138;
+  --primary-950: 23 37 84;
 
-  /* Saturated accents are decorative highlights; darker variants carry text. */
-  --accent-yellow: #ffd43b;
-  --accent-yellow-soft: #fff7d6;
-  --accent-yellow-text: #765700;
-  --accent-mint: #2dd4a8;
-  --mint-rgb: 45 212 168;
-  --accent-mint-soft: #e8faf3;
-  --accent-mint-text: #087252;
+  /* ── Neutral ramp: cool slate ───────────────────────────────────────────
+   * Replaces the warm grey Tailwind shipped with. Tailwind's `gray` family
+   * resolves here, so every bg-gray-*/text-gray-*/border-gray-* utility in
+   * the templates is retinted at once. Dark mode keeps using a DIFFERENT
+   * shade number per surface (bg-gray-50 dark:bg-gray-700), so a single
+   * ramp only has to be luminance-correct, not role-aware. */
+  --gray-50: 246 249 253;
+  --gray-100: 237 242 249;
+  --gray-150: 231 237 246;
+  --gray-200: 222 230 240;
+  --gray-300: 203 214 228;
+  --gray-400: 148 163 184;
+  --gray-500: 100 116 139;
+  --gray-600: 71 85 105;
+  --gray-700: 51 65 85;
+  --gray-750: 39 51 68;
+  --gray-800: 30 41 59;
+  --gray-900: 15 23 42;
+  --gray-950: 8 14 26;
 
-  --error-color: #e5484d;
-  --error-color-light: #f87277;
-  --error-color-dark: #c92a32;
+  /* ── Semantic accents ───────────────────────────────────────────────────
+   * Kept as RGB triplets so Tailwind can build bg-mint-500/10 style utilities
+   * AND plain rgb() consumers read the same value. */
+  --mint-50: 236 253 245;
+  --mint-100: 209 250 229;
+  --mint-200: 167 243 208;
+  --mint-300: 110 231 183;
+  --mint-400: 52 211 153;
+  --mint-500: 16 185 129;
+  --mint-600: 5 150 105;
+  --mint-700: 4 120 87;
+  --mint-800: 6 95 70;
+  --mint-900: 6 78 59;
+  --mint-950: 2 44 34;
+  --accent-mint: rgb(var(--mint-500));
+  --accent-mint-soft: rgb(var(--mint-50));
+  --accent-mint-text: rgb(var(--mint-700));
 
-  --text-primary: #182230;
-  --text-secondary: #667085;
-  --text-disabled: #98a2b3;
-  --text-hint: #98a2b3;
+  --sun-50: 255 251 235;
+  --sun-100: 254 243 199;
+  --sun-200: 253 230 138;
+  --sun-300: 252 211 77;
+  --sun-400: 251 191 36;
+  --sun-500: 245 158 11;
+  --sun-600: 217 119 6;
+  --sun-700: 180 83 9;
+  --sun-800: 146 64 14;
+  --sun-900: 120 53 15;
+  --sun-950: 69 26 3;
+  --accent-yellow: rgb(var(--sun-500));
+  --accent-yellow-soft: rgb(var(--sun-50));
+  --accent-yellow-text: rgb(var(--sun-800));
+  --error-400: 251 113 133;
+  --error-600: 225 29 72;
+  --error-700: 190 18 60;
+  --error-color: rgb(var(--error-600));
+  --error-color-light: rgb(var(--error-400));
+  --error-color-dark: rgb(var(--error-700));
 
-  --background-color: #ffffff;
-  --background-color-light: #ffffff;
-  --background-color-dark: #f7f8fa;
-  --background-color-darker: #f0f2f5;
+  /* ── Text ─────────────────────────────────────────────────────────────── */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-disabled: #94a3b8;
+  --text-hint: #94a3b8;
 
-  --surface-color: #ffffff;
-  --surface-color-light: #f7f8fa;
-  --surface-color-dark: #f0f2f5;
+  /* ── Canvas & surfaces ────────────────────────────────────────────────── */
+  --bg-canvas: #f3f7fb;
+  /* Two soft radial washes painted on the canvas: thebreathing" depth of a
+   * glass UI comes from light behind the panes, not from blurring them. */
+  --bg-ambient-glow:
+    radial-gradient(circle at 12% 8%, rgb(147 197 253 / 0.26), transparent 42%),
+    radial-gradient(circle at 88% 14%, rgb(103 232 249 / 0.18), transparent 44%);
 
-  --border-color: #e4e7ec;
-  --border-color-light: #f0f2f5;
-  --border-color-dark: #d0d5dd;
+  --surface-glass: rgb(255 255 255 / 0.72);
+  --surface-glass-subtle: rgb(255 255 255 / 0.54);
+  --surface-solid: #ffffff;
+  --surface-solid-muted: #f6f9fd;
+  --surface-hover: rgb(37 99 235 / 0.05);
+  /* Tinted fill behind an active nav item, icon chip or focused control. */
+  --accent-soft: rgb(37 99 235 / 0.10);
 
-  --shadow-color: rgb(16 24 40 / 0.08);
-  --shadow-color-light: rgb(16 24 40 / 0.04);
-  --shadow-color-dark: rgb(16 24 40 / 0.14);
+  /* Glass material: blur amount + saturation lift. `backdrop-filter` reads
+   * this, so the strength lives here and the fallback in glass.css. */
+  --blur-glass: blur(14px) saturate(130%);
 
-  --font-family-primary: 'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-  --font-family-secondary: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  --background-color: var(--surface-solid);
+  --background-color-light: var(--surface-solid);
+  --background-color-dark: var(--surface-solid-muted);
+  --background-color-darker: #eef3fa;
 
-  --font-size-xs: 12px;
-  --font-size-sm: 13px;
-  --font-size-base: 14px;
-  --font-size-md: 16px;
-  --font-size-lg: 18px;
-  --font-size-xl: 20px;
-  --font-size-2xl: 24px;
-  --font-size-3xl: 30px;
+  --surface-color: var(--surface-solid);
+  --surface-color-light: var(--surface-solid-muted);
+  --surface-color-dark: #eef3fa;
 
-  --font-weight-light: 300;
-  --font-weight-normal: 400;
-  --font-weight-medium: 500;
-  --font-weight-semibold: 600;
-  --font-weight-bold: 700;
+  /* Legacy --ui-* aliases: polish.css consumes these, kept as the single
+   * bridge between hand-written CSS and the token set above. */
+  --ui-canvas: var(--bg-canvas);
+  --ui-surface: var(--surface-solid);
+  --ui-surface-muted: var(--surface-solid-muted);
+  --ui-border: var(--border-color);
+  --ui-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  --ui-shadow-raised:
+    0 12px 32px -6px rgb(15 23 42 / 0.10),
+    0 2px 6px rgb(15 23 42 / 0.04);
 
-  --line-height-tight: 1.25;
-  --line-height-normal: 1.5;
-  --line-height-relaxed: 1.75;
+  /* ── Borders ──────────────────────────────────────────────────────────── */
+  --border-color: #e2e8f0;
+  --border-color-light: #eef2f8;
+  --border-color-dark: #cbd5e1;
+  /* 1px translucent highlight that keeps a glass edge crisp on light bg. */
+  --border-glass: rgb(255 255 255 / 0.85);
+  --border-hairline: rgb(15 23 42 / 0.07);
 
-  --spacing-xs: 4px;
-  --spacing-sm: 8px;
-  --spacing-md: 16px;
-  --spacing-lg: 24px;
-  --spacing-xl: 32px;
-  --spacing-2xl: 48px;
+  /* ── Shadows ──────────────────────────────────────────────────────────── */
+  --shadow-color: rgb(15 23 42 / 0.08);
+  --shadow-color-light: rgb(15 23 42 / 0.04);
+  --shadow-color-dark: rgb(15 23 42 / 0.14);
+  --shadow-glass:
+    0 8px 28px -6px rgb(15 23 42 / 0.06),
+    0 1px 2px rgb(15 23 42 / 0.04);
 
-  --border-radius-sm: 6px;
+  /* ── Radii ────────────────────────────────────────────────────────────── */
+  --radius-card: 16px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
   --border-radius-md: 8px;
-  --border-radius-lg: 10px;
-  --border-radius-xl: 12px;
-  --border-radius-full: 9999px;
 
-  --transition-fast: 0.1s ease;
-  --transition-normal: 0.16s ease;
-  --transition-slow: 0.24s ease;
+  /* ── Chrome geometry ──────────────────────────────────────────────────── */
+  --navbar-height: 52px;
+  --statusbar-height: 40px;
+  --sidebar-width: 280px;
+  --content-max-width: 1440px;
+  --session-column: clamp(680px, 94%, 1560px);
 
-  --z-index-dropdown: 1000;
-  --z-index-sticky: 1020;
-  --z-index-fixed: 1030;
-  --z-index-modal-backdrop: 1040;
-  --z-index-modal: 1050;
-  --z-index-popover: 1060;
+  /* ── Motion: 150-200ms ease-out only. Glass repaints are expensive; large
+   * areas must never animate. ─────────────────────────────────────────── */
+  --transition-fast: 0.15s ease-out;
+
+  /* ── Type ─────────────────────────────────────────────────────────────── */
+  --font-family-primary: 'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  --font-size-sm: 13px;
+
+  /* ── Layering ─────────────────────────────────────────────────────────── */
   --z-index-tooltip: 1070;
 
-  --navbar-height: 60px;
-  --navbar-background: #ffffff;
-  --navbar-border-color: var(--border-color);
-  --navbar-shadow: 0 1px 2px var(--shadow-color-light);
+  /* ── Scrollbars ───────────────────────────────────────────────────────── */
+  --scroll-thumb: rgb(100 116 139 / 0.32);
+  --scroll-thumb-hover: rgb(100 116 139 / 0.55);
 
-  --statusbar-height: 40px;
-  --statusbar-background: var(--surface-color);
-  --statusbar-border-color: var(--border-color);
+  /* ── Mobile chrome (authoritative below 767.98px, see polish.css) ─────── */
+  --mobile-statusbar-h: calc(28px + env(safe-area-inset-bottom, 0px));
+  --mobile-nav-h: 57px;
+  --mobile-bottom-chrome: calc(var(--mobile-statusbar-h) + var(--mobile-nav-h));
 
-  --sidebar-width: 280px;
-  --sidebar-background: var(--surface-color);
-  --sidebar-border-color: var(--border-color);
-
-  --content-padding: 24px;
-  --content-max-width: 1400px;
-
-  --card-background: var(--surface-color);
-  --card-border-color: var(--border-color);
-  --card-shadow: 0 1px 2px var(--shadow-color-light);
-  --card-border-radius: var(--border-radius-xl);
-
-  --button-primary-background: var(--primary-color);
-  --button-primary-color: #ffffff;
-  --button-primary-hover-background: var(--primary-color-dark);
-  --button-secondary-background: #ffffff;
-  --button-secondary-color: var(--text-primary);
-  --button-secondary-border-color: var(--border-color);
-  --button-secondary-hover-background: var(--primary-soft);
-
-  --input-background: var(--surface-color);
-  --input-border-color: var(--border-color);
-  --input-focus-border-color: var(--primary-color);
-  --input-focus-shadow: 0 0 0 3px rgb(var(--primary-rgb) / 0.12);
-
-  --scrollbar-width: 0px;
-  --scrollbar-track-color: transparent;
-  --scrollbar-thumb-color: transparent;
-  --scrollbar-thumb-hover-color: transparent;
-
-  /* Shared thin-scrollbar thumb (see .scroll-thin in polish.css). */
-  --scroll-thumb: rgb(100 100 100 / 0.35);
-  --scroll-thumb-hover: rgb(100 100 100 / 0.55);
+  /* ── Markdown surface (consumed by main.css typesetting rules) ────────── */
+  --md-surface: var(--surface-solid-muted);
+  --md-border: var(--border-color);
+  --md-border-strong: var(--border-color-dark);
+  --md-head: var(--text-primary);
+  --md-muted: var(--text-secondary);
 }
 
+/* Dark theme: deep navy canvas, frosted panels, ice-blue accents.
+ *
+ * IMPORTANT — why the gray ramp is NOT redefined here:
+ * Templates express dark mode by picking a DIFFERENT shade number, not by
+ * redefining a shade. `bg-gray-50 dark:bg-gray-700` means "light page, dark
+ * panel"; `text-gray-700 dark:text-gray-300` means "dark ink, light ink".
+ * The ramp therefore stays one monotonic light→dark scale in BOTH themes;
+ * only the surfaces/accents that CARRY role (canvas, glass, borders, brand)
+ * are overridden below. Redefining --gray-* here would invert text and
+ * surfaces (159 uses of dark:text-gray-300 would go dark-on-dark).
+ */
 html.dark {
   color-scheme: dark;
-  --primary-soft: #3d1226;
-  --accent-yellow-soft: #3c320f;
-  --accent-yellow-text: #ffe066;
-  --accent-mint-soft: #103d32;
-  --accent-mint-text: #71dfc0;
 
-  --text-primary: #f2f4f7;
-  --text-secondary: #98a2b3;
-  --text-disabled: #667085;
-  --text-hint: #98a2b3;
+  --primary-rgb: 96 165 250;
+  --primary-color: rgb(var(--primary-rgb));
+  --primary-color-dark: #3b82f6;
+  --primary-soft: #16243c;
+  /* Dark accent brightens to #60a5fa so it reads on navy. A filled surface
+   * keeps the deeper 600 so white text stays at 4.7:1 instead of 2.5:1. */
+  --primary-fill: rgb(37 99 235);
+  --on-primary-fill: #ffffff;
 
-  --background-color: #0c111d;
-  --background-color-light: #101828;
-  --background-color-dark: #0c111d;
-  --background-color-darker: #080d16;
+  /* Dark accents brighten one step (a 600-tinted chip needs more luminance
+   * against a navy canvas), same convention the templates already assume. */
+  --accent-mint: rgb(var(--mint-400));
+  --accent-mint-soft: #0d3b30;
+  --accent-mint-text: rgb(var(--mint-300));
+  --accent-yellow: rgb(var(--sun-400));
+  --accent-yellow-soft: #3a2c0c;
+  --accent-yellow-text: rgb(var(--sun-300));
+  --error-color: rgb(var(--error-400));
+  --error-color-light: rgb(var(--error-400));
+  --error-color-dark: rgb(var(--error-400));
 
-  --surface-color: #101828;
-  --surface-color-light: #1d2939;
-  --surface-color-dark: #0c111d;
+  --text-primary: #e9eff8;
+  --text-secondary: #9db0c9;
+  --text-disabled: #64748b;
+  --text-hint: #64748b;
 
-  --border-color: #344054;
-  --border-color-light: #1d2939;
-  --border-color-dark: #475467;
+  --bg-canvas: #0b1220;
+  --bg-ambient-glow:
+    radial-gradient(circle at 12% 6%, rgb(37 99 235 / 0.18), transparent 44%),
+    radial-gradient(circle at 90% 12%, rgb(14 116 144 / 0.14), transparent 46%);
 
-  --shadow-color: rgb(0 0 0 / 0.28);
-  --shadow-color-light: rgb(0 0 0 / 0.16);
-  --shadow-color-dark: rgb(0 0 0 / 0.4);
+  --surface-glass: rgb(23 35 54 / 0.72);
+  --surface-glass-subtle: rgb(23 35 54 / 0.54);
+  --surface-solid: #131f33;
+  --surface-solid-muted: #172337;
+  --surface-hover: rgb(96 165 250 / 0.08);
+  --accent-soft: rgb(96 165 250 / 0.14);
+  --blur-glass: blur(14px) saturate(125%);
 
-  --navbar-background: #101828;
-  --statusbar-background: #101828;
-  --sidebar-background: #101828;
-  --card-background: #101828;
-  --input-background: #1d2939;
+  --background-color: var(--surface-solid);
+  --background-color-light: var(--surface-solid-muted);
+  --background-color-dark: #0b1220;
+  --background-color-darker: #080e1a;
 
-  --scroll-thumb: rgb(255 255 255 / 0.25);
-  --scroll-thumb-hover: rgb(255 255 255 / 0.4);
+  --surface-color: var(--surface-solid);
+  --surface-color-light: var(--surface-solid-muted);
+  --surface-color-dark: #0b1220;
+
+  --ui-canvas: var(--bg-canvas);
+  --ui-surface: var(--surface-solid);
+  --ui-surface-muted: var(--surface-solid-muted);
+  --ui-border: #27364d;
+  --ui-shadow: 0 1px 2px rgb(0 0 0 / 0.20);
+  --ui-shadow-raised:
+    0 16px 40px -8px rgb(0 0 0 / 0.44),
+    0 2px 8px rgb(0 0 0 / 0.24);
+
+  --border-color: #27364d;
+  --border-color-light: #1e2b40;
+  --border-color-dark: #35486a;
+  --border-glass: rgb(255 255 255 / 0.10);
+  --border-hairline: rgb(255 255 255 / 0.08);
+
+  --shadow-color: rgb(0 0 0 / 0.30);
+  --shadow-color-light: rgb(0 0 0 / 0.18);
+  --shadow-color-dark: rgb(0 0 0 / 0.44);
+  --shadow-glass:
+    0 8px 28px -6px rgb(0 0 0 / 0.36),
+    0 1px 2px rgb(0 0 0 / 0.24);
+
+  --scroll-thumb: rgb(148 163 184 / 0.28);
+  --scroll-thumb-hover: rgb(148 163 184 / 0.48);
+
+  --md-surface: var(--surface-solid-muted);
+  --md-border: var(--border-color);
+  --md-border-strong: var(--border-color-dark);
+  --md-head: var(--text-primary);
+  --md-muted: var(--text-secondary);
 }
 
 /* Mobile padding only; chrome geometry is owned by polish.css. */
 @media (max-width: 767.98px) {
   :root {
     --sidebar-width: 100%;
-    --content-padding: 16px;
   }
 }

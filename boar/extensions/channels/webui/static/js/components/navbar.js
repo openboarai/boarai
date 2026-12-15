@@ -11,8 +11,8 @@ const NavbarComponent = {
   name: 'Navbar',
   
   template: `
-    <nav class="fixed top-0 left-0 right-0 h-navbar bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 flex items-center px-4 md:px-6 z-[1030] shadow-sm transition-all duration-200"
-         :class="{ 'shadow-md': isScrolled }">
+    <nav class="glass-chrome fixed top-0 left-0 right-0 h-navbar border-b flex items-center px-4 md:px-6 z-[1030] transition-all duration-200"
+         :class="{ 'is-scrolled': isScrolled }">
       
       <!-- Logo (matches favicon: peach-pink boar head with warm drop shadow) -->
       <div class="flex items-center gap-2 cursor-pointer select-none group" @click="goToHome">
@@ -49,20 +49,25 @@ const NavbarComponent = {
         <span class="text-gray-500 dark:text-gray-400 text-sm hidden sm:inline">|</span>
       </div>
       
-      <!-- Navigation Tabs (Desktop) -->
-      <div class="hidden md:flex items-center justify-center gap-1 flex-1">
+      <!-- Navigation Tabs (desktop / tablet).
+           Between 768 and 1023px six labelled tabs plus the right-hand
+           controls overrun the bar, so the label is hidden and the icon
+           carries the tab with a title tooltip (the icon alone is 40px). -->
+      <div class="navbar-tabs hidden md:flex items-center justify-center gap-1 flex-1 min-w-0">
         <router-link
           v-for="tab in tabs"
           :key="tab.name"
           :to="tab.path"
-          class="relative flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200 whitespace-nowrap"
+          :title="tab.label"
+          :aria-label="tab.label"
+          class="relative flex items-center gap-1.5 px-3 py-1.5 rounded-control text-sm font-medium transition-all duration-200 whitespace-nowrap"
           :class="currentTab === tab.name 
-            ? 'bg-primary text-white shadow-sm shadow-primary/30 hover:bg-primary-dark' 
+            ? 'navbar-tab-active' 
             : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-primary/10 dark:hover:bg-primary/20'"
           @click="handleTabClick(tab)"
         >
           <i :data-lucide="tab.icon" class="w-4 h-4"></i>
-          <span>{{ tab.label }}</span>
+          <span class="navbar-tab-label">{{ tab.label }}</span>
           <!-- Update badge: a newer release is known. The badge ITSELF is the
                jump-to-About target; clicking the Settings tab elsewhere
                behaves exactly as before. -->

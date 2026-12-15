@@ -758,7 +758,7 @@ const DataPage = {
 
   computed: {
     chartColor() {
-      return window.UiKit ? window.UiKit.primaryHex() : '#d6336c';
+      return window.UiKit ? window.UiKit.primaryHex() : '#2563eb';
     },
     statRanges() {
       return [
@@ -829,7 +829,7 @@ const DataPage = {
       return weeks;
     },
     providerDonutData() {
-      const palette = ['#d6336c','#2dd4a8','#ffd43b','#0b8f68','#e5484d','#f279a6','#a87b00','#475467'];
+      const palette = ['#2563eb','#0891b2','#10b981','#6366f1','#f59e0b','#64748b','#0ea5e9','#8b5cf6'];
       return (this.stats.per_provider || []).slice(0, 8).map((p, i) => ({
         label: p.provider,
         value: p.input,
@@ -1715,3 +1715,7 @@ const DataPage = {
     },
   }
 };
+
+// Exposed for app.js lazyPage(): a classic script's top-level `const` is
+// module-scoped to the script and never becomes a window property.
+window.DataPage = DataPage;

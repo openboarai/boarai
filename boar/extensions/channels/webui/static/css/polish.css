@@ -1,31 +1,6 @@
-/* Bright collaborative SaaS visual system. */
-:root {
-  --ui-canvas: #ffffff;
-  --ui-surface: #ffffff;
-  --ui-surface-muted: #f7f8fa;
-  --ui-border: #e4e7ec;
-  --ui-shadow: 0 1px 2px rgb(16 24 40 / 0.04);
-  --ui-shadow-raised: 0 12px 32px rgb(16 24 40 / 0.12), 0 2px 6px rgb(16 24 40 / 0.05);
-
-  /* Conversation column width. Fluid, so it follows the pane instead of
-     pinning the messages to a fixed strip: 94% of the message pane, floored
-     so a narrow pane never squeezes the bubbles below a readable measure and
-     capped so an ultrawide monitor cannot stretch a line of prose across the
-     whole screen. The percentage resolves against each consuming element's
-     own containing block, which is the message pane (or the stack inside it)
-     for every rule using this variable, so they all agree. */
-  --session-column: clamp(680px, 94%, 1560px);
-}
-
-html.dark {
-  --ui-canvas: #0c111d;
-  --ui-surface: #101828;
-  --ui-surface-muted: #1d2939;
-  --ui-border: #344054;
-  --ui-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
-  --ui-shadow-raised: 0 16px 40px rgb(0 0 0 / 0.36), 0 2px 8px rgb(0 0 0 / 0.2);
-}
-
+/* Session workspace surfaces. All material tokens live in variables.css and
+ * the classes in glass.css; this file only wires them onto structural
+ * selectors. */
 body {
   color: var(--text-primary);
   /* Single source: the variables.css stack (was a second literal stack here
@@ -34,31 +9,28 @@ body {
   letter-spacing: -0.008em;
 }
 
-#app > div.min-h-screen {
-  background: var(--ui-canvas);
-}
+/* The shell canvas (background + ambient glow) is owned by `.app-canvas` in
+ * glass.css. Nothing here may set a background on the root div: a rule with
+ * higher specificity silently beat the glow and flattened the page. */
 
+/* The bar's material (translucent fill + blur + edge) comes from
+ * .glass-chrome in glass.css. Only geometry/edge shadow is set here: an
+ * opaque background would defeat the glass and hide the canvas glow. */
 #app nav.fixed.top-0 {
-  background: var(--ui-surface);
-  border-color: var(--ui-border);
-  box-shadow: 0 1px 2px rgb(16 24 40 / 0.035);
+  border-color: var(--border-glass);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.035);
 }
 
 #app nav.fixed.top-0 a[aria-current="page"] {
-  background: var(--primary-color);
+  /* Filled active tab. Uses --primary-fill (a deeper 600) instead of the
+   * brightened dark-mode accent, which left white text at 2.5:1. */
+  background: var(--primary-fill);
+  color: var(--on-primary-fill);
   box-shadow: 0 2px 5px rgb(var(--primary-rgb) / 0.18);
 }
 
 #app main {
   background: transparent;
-}
-
-#app main .bg-white.rounded-xl.border,
-#app main .bg-white.rounded-2xl.border,
-#app main .rounded-xl.border.bg-white,
-#app main .rounded-2xl.border.bg-white {
-  border-color: var(--ui-border);
-  box-shadow: var(--ui-shadow);
 }
 
 #app main button.bg-primary.text-white {
@@ -84,14 +56,17 @@ body {
   box-shadow: 0 0 0 3px rgb(var(--primary-rgb) / 0.12);
 }
 
+/* Status strip: material from .glass-chrome, geometry here. */
 #app footer.fixed.bottom-0 {
-  background: var(--ui-surface);
-  border-color: var(--ui-border);
+  border-color: var(--border-glass);
 }
 
-/* Session workspace */
+/* Session workspace.
+ * The message column shows the canvas glow (transparent, never blurred);
+ * the sidebar, header strip and composer are opaque because they carry
+ * scrolling text and must not pay per-frame compositing. */
 .sessions-viewport {
-  background: var(--ui-canvas);
+  background: transparent;
 }
 
 .session-sidebar {
@@ -122,7 +97,7 @@ body {
 .session-messages {
   display: flex;
   flex-direction: column;
-  background: var(--ui-canvas);
+  background: transparent;
   scroll-padding-block: 24px;
 }
 
@@ -239,7 +214,7 @@ body {
   flex: 0 0 36px;
   place-items: center;
   border-radius: 10px;
-  color: #ffffff;
+  color: var(--on-primary);
   background: var(--primary-color);
   box-shadow: 0 1px 3px rgb(var(--primary-rgb) / 0.2);
 }
@@ -305,13 +280,13 @@ html.dark .session-assistant-name {
 
 .session-skill-card--rejected,
 .session-skill-card--restored {
-  background: color-mix(in srgb, #d97706 7%, transparent);
-  border-color: color-mix(in srgb, #d97706 22%, transparent);
+  background: color-mix(in srgb, var(--accent-yellow) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent-yellow) 24%, transparent);
 }
 
 .session-skill-card--rejected i,
 .session-skill-card--restored i {
-  color: #d97706;
+  color: var(--accent-yellow-text);
 }
 
 .session-run-activity {
@@ -359,14 +334,9 @@ html.dark .session-assistant-name {
 }
 
 /* Round hover picker: compact card instead of a fanned blur disc. */
+/* Material (glass fill, blur, border, radius, shadow) comes from
+ * .glass-overlay in glass.css; this rule only adds the picker's motion. */
 .session-round-picker {
-  border: 1px solid color-mix(in srgb, var(--ui-border) 90%, transparent);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--ui-surface) 96%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow:
-    0 18px 42px rgb(15 23 42 / 0.16),
-    0 2px 8px rgb(15 23 42 / 0.06);
   /* Card glides up/down with the hovered dash (inline transform is dynamic). */
   transition: transform 160ms ease-out;
 }
@@ -428,7 +398,7 @@ html.dark .session-assistant-name {
 
 .session-round-picker-item.is-active .session-round-picker-index {
   background: var(--primary-color);
-  color: #fff;
+  color: var(--on-primary);
   box-shadow: 0 2px 6px rgb(var(--primary-rgb) / 0.35);
 }
 
@@ -723,11 +693,11 @@ html.dark .session-assistant-name {
  *   1023.98px — drawer/panel form factor + touch affordances
  *    767.98px — vertical chrome heights (status bar / bottom nav / safe area)
  *
- * Geometry note: the real navbar height is 60px and the status bar 40px,
- * generated by the Tailwind `spacing` entries in index.html. The CSS variables
- * --navbar-height / --statusbar-height are NOT authoritative on mobile (they
- * are 60/40 at :root and must stay that way for the desktop formulas). The
- * phone overrides below are the single source for the bottom chrome.
+ * Geometry note: the top bar height is --navbar-height (52px, mirrored by the
+ * Tailwind `spacing.navbar` entry so h-navbar/pt-navbar agree) and the status
+ * bar is --statusbar-height (40px). Both are read from variables.css — never
+ * hardcode the number here, or the drawer and the viewport math drift apart.
+ * The phone overrides below are the single source for the bottom chrome.
  * ------------------------------------------------------------------------- */
 @media (max-width: 1023.98px) {
   /* Session list drawer: keep the top bar usable and paint ABOVE the fixed
@@ -736,9 +706,9 @@ html.dark .session-assistant-name {
      hidden behind the top bar and the last rows sat under the bottom nav. */
   #app .session-sidebar {
     z-index: 1035;
-    /* Belt and braces: sidebarClasses() also adds top-[60px]/bottom-0, but the
+    /* Belt and braces: sidebarClasses() also adds top-[52px]/bottom-0, but the
        geometry must not depend on Tailwind generating those arbitrary values. */
-    top: 60px;
+    top: var(--navbar-height);
     bottom: 0;
   }
 
@@ -799,12 +769,8 @@ html.dark .session-assistant-name {
 }
 
 @media (max-width: 767.98px) {
-  :root {
-    /* Single contract for the bottom chrome. */
-    --mobile-statusbar-h: calc(28px + env(safe-area-inset-bottom, 0px));
-    --mobile-nav-h: 57px; /* h-14 (56px) + 1px top border */
-    --mobile-bottom-chrome: calc(var(--mobile-statusbar-h) + var(--mobile-nav-h));
-  }
+  /* The bottom-chrome contract (--mobile-statusbar-h / --mobile-nav-h /
+   * --mobile-bottom-chrome) is declared once in variables.css. */
 
   /* The status bar keeps only the latency readout (see statusbar.js) and
      shrinks to 28px; the safe-area padding lives inside its own height so the
@@ -828,9 +794,9 @@ html.dark .session-assistant-name {
   }
 
   /* 100dvh (not 100vh) so the URL bar does not push the composer off-screen;
-     subtract the real chrome (60px top bar + status strip + bottom nav). */
+     subtract the real chrome (top bar + status strip + bottom nav). */
   main .sessions-viewport {
-    height: calc(100dvh - 60px - var(--mobile-bottom-chrome));
+    height: calc(100dvh - var(--navbar-height) - var(--mobile-bottom-chrome));
   }
 
   /* 100vh min-heights would still let the document scroll by the toolbar
