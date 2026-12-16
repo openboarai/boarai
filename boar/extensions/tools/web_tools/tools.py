@@ -63,6 +63,7 @@ from boar.extensions.tools.web_tools.fetch_chain import (
 from boarai.core.extension.tool import ToolParameter, tool
 
 logger = logging.getLogger(__name__)
+browser_api = None
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -880,7 +881,7 @@ async def web_fetch(ctx, url: str = "", max_chars: int = DEFAULT_MAX_CHARS,
     if cached is not None:
         return _window_result(url, cached.get("title") or url, cached["text"],
                               max_chars, offset, cached=True)
-    title, text, error, tier = await fetch_url_chain(url)
+    title, text, error, tier = await fetch_url_chain(url, browser_api)
     if error is not None:
         return error
     stored = (text or "")[:MAX_STORED_CHARS]

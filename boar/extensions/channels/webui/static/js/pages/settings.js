@@ -466,6 +466,53 @@ const SettingsPage = {
                 </div>
                 <toggle-switch :model-value="true" disabled size="lg"></toggle-switch>
               </div>
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <div class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.extensionMirror') }}</div>
+                  <div class="text-xs ${UiClasses.statLabel}">{{ t('settings.extensionMirrorDesc') }}</div>
+                </div>
+                <toggle-switch :model-value="mirrorEnabled === true" :disabled="mirrorBusy || mirrorEnabled === null"
+                               @update:model-value="syncMirror" size="lg"></toggle-switch>
+              </div>
+            </div>
+          </card-section>
+          <card-section icon="globe" :title="t('browser.title')" body-class="p-4 space-y-4">
+            <p class="text-xs ${UiClasses.statLabel}">{{ t('browser.hint') }}</p>
+            <div role="status" aria-live="polite" class="text-sm break-words">
+              <strong>{{ t('browser.' + browserState.stage) }}</strong>
+              <span v-if="browserState.platform"> · {{ browserState.platform }} · Playwright {{ browserState.package || t('browser.missing') }}
+                <span v-if="browserState.browser"> · {{ browserState.browser }}</span>
+                · {{ t('browser.active') }} {{ browserState.active }}
+              </span>
+              <p v-if="browserError || browserState.detail" class="text-red-500">{{ browserError || browserState.detail }}</p>
+            </div>
+            <template v-if="browserForm">
+              <div v-for="key in ['enabled','headless','render','persistent']" :key="key" class="flex items-center justify-between gap-4">
+                <div>
+                  <div class="text-sm font-medium">{{ t('browser.' + key) }}</div>
+                  <div v-if="key === 'persistent'" class="text-xs ${UiClasses.statLabel}">{{ t('browser.privacy') }}</div>
+                </div>
+                <toggle-switch :aria-label="t('browser.' + key)" v-model="browserForm[key]" :disabled="browserBusy" size="lg"></toggle-switch>
+              </div>
+              <label class="block text-sm">{{ t('browser.source') }}
+                <select v-model="browserForm.source" :disabled="browserBusy" class="${UiClasses.input} mt-1">
+                  <option value="chromium">Chromium · Playwright</option>
+                  <option value="chrome">Google Chrome</option>
+                  <option value="msedge">Microsoft Edge</option>
+                </select>
+              </label>
+              <details>
+                <summary class="text-sm cursor-pointer">{{ t('browser.advanced') }}</summary>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
+                  <label v-for="key in ['limit','idle','timeout']" :key="key" class="text-xs">{{ t('browser.' + key) }}
+                    <input type="number" v-model.number="browserForm[key]" :disabled="browserBusy" class="${UiClasses.input} mt-1">
+                  </label>
+                </div>
+              </details>
+            </template>
+            <div class="flex flex-wrap gap-2">
+              <base-button v-for="action in (browserForm ? ['save','status','install','test','clear'] : ['status'])"
+                :key="action" size="sm" :disabled="browserBusy" @click="browserAction(action)">{{ t('browser.' + action) }}</base-button>
             </div>
           </card-section>
         </div>
@@ -1091,6 +1138,10 @@ const SettingsPage = {
       // device visiting this instance should see the same title).
       siteTitle: '',
       siteTitleSaving: false,
+      browserForm: null, browserState: { stage: 'idleState' }, browserError: '',
+      browserRequest: false, browserTimer: null, browserDisposed: false, browserSaved: '',
+      mirrorEnabled: null,
+      mirrorBusy: false,
       // Security config state
       compressionThreshold: 70,
       defaultWorkspaceMode: 'session_dir',
@@ -1240,6 +1291,8 @@ const SettingsPage = {
   },
   
   beforeUnmount() {
+    this.browserDisposed = true;
+    clearTimeout(this.browserTimer);
     document.removeEventListener('click', this._onCapDocClick);
     if (window.BoarAiStore && window.BoarAiStore.onUpdateEvent) {
       window.BoarAiStore.onUpdateEvent = null;
@@ -1247,6 +1300,7 @@ const SettingsPage = {
   },
   
   computed: {
+    browserBusy() { return this.browserRequest || !!this.browserState.busy; },
     tabs() {
       return ['providers', 'appearance', 'sessions', 'general', 'security', 'advanced', 'about']
         .map(id => ({ id, label: this.t('settings.' + id) }));
@@ -1402,6 +1456,7 @@ const SettingsPage = {
       this.loadingTabs[tab] = true;
       try {
         if (tab === 'providers') await this.loadProviders();
+        if (tab === 'general') await Promise.all([this.syncMirror(), this.browserAction('status')]);
         if (tab === 'appearance') await this.loadSiteTitle();
         if (tab === 'sessions') await this.loadCompressionThreshold();
         if (tab === 'security') {
@@ -2089,6 +2144,72 @@ const SettingsPage = {
     },
 
     // ==================== Page title (webui extension config) ====================
+
+    async browserAction(action) {
+      if (this.browserRequest) return;
+      clearTimeout(this.browserTimer);
+      this.browserRequest = true;
+      this.browserError = '';
+      const request = async (path, method, body) => {
+        const r = await fetch('/api/extensions/browser_runtime' + path, {
+          method, headers: { 'Content-Type': 'application/json' },
+          body: body && JSON.stringify(body),
+        });
+        const j = await r.json();
+        if (!r.ok || !j.success || j.data?.ok === false)
+          throw Error(j.error?.message || j.data?.message || this.t('browser.unavailable'));
+        return j.data;
+      };
+      try {
+        if (!this.browserForm) {
+          const data = await request('', 'GET');
+          if (!data.settings?.loaded) throw Error(this.t('browser.unavailable'));
+          this.browserForm = { ...data.settings.values };
+          this.browserSaved = JSON.stringify(this.browserForm);
+        }
+        if (action === 'clear' && !window.confirm(this.t('browser.confirm'))) return;
+        if (['install', 'test', 'save'].includes(action) && JSON.stringify(this.browserForm) !== this.browserSaved) {
+          for (const [key, min, max] of [['limit',1,8],['idle',30,3600],['timeout',5,60]]) {
+            const v = this.browserForm[key];
+            if (!Number.isInteger(v) || v < min || v > max) throw Error(this.t('browser.' + key));
+          }
+          if (this.browserState.active && !window.confirm(this.t('browser.restart'))) return;
+          await request('/settings', 'PUT', { values: this.browserForm });
+          this.browserSaved = JSON.stringify(this.browserForm);
+        }
+        const result = await request('/actions/' + (action === 'save' ? 'status' : action), 'POST', {});
+        const state = result.view?.[0]?.data;
+        if (!state) throw Error(this.t('browser.unavailable'));
+        this.browserState = state;
+        if (action === 'save') window.BoarAiStore?.actions?.success(this.t('browser.saved'));
+        if (state.busy && !this.browserDisposed)
+          this.browserTimer = setTimeout(() => this.browserAction('status'), 1500);
+      } catch (err) {
+        this.browserError = err.message;
+        this.browserState = { stage: 'failed' };
+      } finally {
+        this.browserRequest = false;
+      }
+    },
+    async syncMirror(enabled) {
+      if (this.mirrorBusy) return;
+      this.mirrorBusy = true;
+      try {
+        const res = await fetch('/api/settings/extension-mirror', enabled === undefined ? {} : {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled }),
+        });
+        if (!res.ok) throw new Error(res.statusText);
+        const data = await res.json();
+        if (typeof data.enabled !== 'boolean') throw new Error('Invalid mirror setting');
+        this.mirrorEnabled = data.enabled;
+      } catch {
+        window.BoarAiStore?.actions?.error(this.t('settings.mirrorError'));
+      } finally {
+        this.mirrorBusy = false;
+      }
+    },
 
     async loadSiteTitle() {
       try {

@@ -13,12 +13,14 @@ method name through this registry.
 """
 
 import asyncio
+from contextvars import ContextVar
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SERVICE_TIMEOUT = 5.0
+service_caller = ContextVar("service_caller", default=None)
 
 
 class ServiceError(Exception):

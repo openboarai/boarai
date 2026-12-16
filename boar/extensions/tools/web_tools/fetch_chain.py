@@ -1,7 +1,7 @@
 """Single-shot anti-bot fetch for ``web_fetch`` (v3, 2026-12-09).
 
-One direct request plus a quality gate; the Jina Reader relay (opt-in via
-``BOARAI_ALLOW_WEB_READER_RELAY=1``) is the only fallback for JS/PDF, and its
+Direct request, optional local rendering for JS, then Jina Reader (opt-in via
+``BOARAI_ALLOW_WEB_READER_RELAY=1``) is the final fallback for JS/PDF, and its
 output passes the same gate. Content under THIN_CHARS is a fallback stub: the
 fetch fails with the stub as evidence, never as cached content (JSON exempt).
 """
@@ -360,11 +360,11 @@ async def _tier_reader(url: str) -> TierResult:
     return TierResult(True, title=title or url, text=text)
 
 
-async def fetch_url_chain(url: str) -> Tuple[
+async def fetch_url_chain(url: str, browser_api=None) -> Tuple[
         Optional[str], Optional[str], Optional[Dict[str, str]], str]:
-    """Run the fetch: direct attempt, then reader relay fallback.
+    """Run the fetch: direct attempt, optional browser, then reader relay.
 
-    Returns ``(title, text, error, tier)``; tier is direct/reader/none.
+    Returns ``(title, text, error, tier)``; tier is direct/browser/reader/none.
     """
     try:
         await validate_fetch_url(url)
@@ -376,6 +376,18 @@ async def fetch_url_chain(url: str) -> Tuple[
     err = direct.error or {"error": "unknown"}
     if direct.terminal or err.get("blocked") == "true":
         return None, None, err, "none"
+    if browser_api and err.get("reason") in ("thin_or_interstitial", "javascript_required", "empty"):
+        try:
+            status = await browser_api.call_service("browser_runtime", "status")
+            if status["enabled"] and status["render"]:
+                rendered = await browser_api.call_service(
+                    "browser_runtime", "fetch", {"url": url}, timeout=45)
+                if rendered.get("ok"):
+                    clean = _evaluate_response(url, 200, "text/plain", rendered["text"])
+                    if clean.ok:
+                        return rendered.get("title"), clean.text, None, "browser"
+        except Exception as exc:
+            logger.debug("Browser unavailable: %s", type(exc).__name__)
     relay = await _tier_reader(url)
     if relay.ok:
         return relay.title, relay.text, None, "reader"

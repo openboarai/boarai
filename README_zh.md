@@ -154,6 +154,8 @@ python main.py         # 源码检出
 | [在线更新](docs/update_zh.md) / [Update](docs/update.md) | [内核文件](docs/fs_zh.md) / [FS](docs/fs.md) | [Shell 后端](docs/shell_zh.md) / [Shell](docs/shell.md) |
 | [进程](docs/process_zh.md) / [Process](docs/process.md) | [依赖](docs/dependency_zh.md) / [Dependency](docs/dependency.md) | [后台整理](docs/curator_zh.md) / [Curator](docs/curator.md) |
 
+[共享浏览器环境与扩展调用](docs/browser_zh.md) / [Browser runtime](docs/browser.md)
+
 开发规范（代码放置、依赖边界、事件/双通道登记链、编码风格、测试约定）见仓库根 [`CODE_STANDARDS_zh.md`](CODE_STANDARDS_zh.md)（[English](CODE_STANDARDS.md)）。
 
 ## 许可证

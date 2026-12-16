@@ -299,6 +299,9 @@ class UnifiedServer:
         from boarai.core.api.owner import handle_get_owner, handle_put_owner, handle_get_session_settings, handle_put_session_settings
         self._app.router.add_get("/api/owner", handle_get_owner)
         self._app.router.add_put("/api/owner", handle_put_owner)
+        from boarai.core.api.owner import handle_extension_mirror
+        self._app.router.add_get("/api/settings/extension-mirror", handle_extension_mirror)
+        self._app.router.add_put("/api/settings/extension-mirror", handle_extension_mirror)
         self._app.router.add_get("/api/settings/session", handle_get_session_settings)
         self._app.router.add_put("/api/settings/session", handle_put_session_settings)
 

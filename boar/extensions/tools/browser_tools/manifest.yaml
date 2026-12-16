@@ -1,0 +1,4 @@
+name: browser_tools
+version: 1.0.0
+extension_type: tool
+description: Interactive browser tools for the current chat. Requires browser_runtime.

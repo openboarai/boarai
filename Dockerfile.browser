@@ -1,0 +1,16 @@
+# Optional image. Build with docker build -f Dockerfile.browser -t boarai:browser .
+FROM python:3.12-slim-bookworm
+ENV PYTHONUNBUFFERED=1 BOARAI_DATA_DIR=/data TIKTOKEN_CACHE_DIR=/data/.tiktoken \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/playwright TZ=CST-8
+WORKDIR /opt/boarai
+COPY requirements.txt ./
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk \
+    && pip install --no-cache-dir -r requirements.txt 'playwright>=1.58,<2' \
+    && python -m playwright install --with-deps chromium \
+    && useradd --create-home --uid 10001 boarai \
+    && install -d -o boarai -g boarai /data
+COPY main.py MANIFEST.in pyproject.toml README.md ./
+COPY boarai ./boarai
+COPY boar ./boar
+USER boarai
+CMD ["python", "main.py"]

@@ -135,6 +135,31 @@ async def _write_session_settings_to_config(settings: dict) -> None:
         raise
 
 
+async def handle_extension_mirror(request: web.Request) -> web.Response:
+    """Read or change the index used by extension auto-install."""
+    from boarai.core.config import get_config_parser
+
+    cp = get_config_parser()
+    if not cp or not cp.config:
+        raise web.HTTPServiceUnavailable()
+    config = cp.config
+    if request.method == "PUT":
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest() from None
+        if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+            raise web.HTTPBadRequest()
+        previous = config.plugin.pip_use_china_mirror
+        config.plugin.pip_use_china_mirror = body["enabled"]
+        try:
+            await cp.save(config, _get_config_path())
+        except Exception:
+            config.plugin.pip_use_china_mirror = previous
+            raise
+    return web.json_response({"enabled": config.plugin.pip_use_china_mirror is True})
+
+
 async def handle_get_session_settings(request: web.Request) -> web.Response:
     """GET /api/settings/session — Read session settings."""
     try:

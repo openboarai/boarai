@@ -44,8 +44,10 @@ class ExtensionAPI:
         static_base: Optional[Path] = None,
         trusted: bool = False,
         extension: Any = None,
+        dependency_installer: Any = None,
     ) -> None:
         """Initialize the API facade."""
+        self._dependency_installer = dependency_installer
         self._id = extension_id
         self._event_bus = event_bus
         self._hooks = hook_registry
@@ -79,6 +81,12 @@ class ExtensionAPI:
     def extension_id(self) -> str:
         """Get this extension's id (namespacing root)."""
         return self._id
+
+    async def install_optional_dependencies(self, requirements: List[str]) -> None:
+        """Install on explicit request using the owning loader's policy and lock."""
+        if self._dependency_installer is None:
+            raise RuntimeError("Dependency installer unavailable")
+        await self._dependency_installer(requirements)
 
     def data_dir(self) -> Optional[Path]:
         """Get this extension's private data directory."""
@@ -422,10 +430,20 @@ class ExtensionAPI:
     async def call_service(self, extension_id: str, method: str,
                            params: Any = None, timeout: float = 5.0) -> Any:
         """Call a service method on another extension."""
-        from .service_registry import ServiceError, ServiceNotFoundError
-        return await self._services.call(
-            extension_id, method, params, timeout=timeout,
-        )
+        from .contribution.service_registry import service_caller
+        token = service_caller.set(self._id)
+        try:
+            return await self._services.call(
+                extension_id, method, params, timeout=timeout,
+            )
+        finally:
+            service_caller.reset(token)
+
+    @property
+    def service_caller(self) -> Optional[str]:
+        """Calling extension within a service handler, independent of params."""
+        from .contribution.service_registry import service_caller
+        return service_caller.get()
 
     # --- Introspection (for the extension itself) ---
 

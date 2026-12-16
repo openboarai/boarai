@@ -5254,7 +5254,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       return 'mb-3';
     },
 
-    // The assistant and standalone tools share a column. Phones need all of it.
+    // The assistant and standalone tools span the message column; user bubbles
+    // retain their content-sized cap so long replies use the same reading area.
     msgWidthClass(msg) {
       // Skill records have no bubble: they are meta rows like the timestamp
       // line and must span the full row, otherwise the shrink-to-fit right
@@ -5265,7 +5266,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // the textarea's intrinsic ~180px (cramped footer, vertical button text).
       if (msg.role === 'user' && this.editingMessageId === msg.id) return 'w-full max-w-[85%] min-w-0';
       if (msg.role === 'user') return 'max-w-[80%]';
-      if (msg.role === 'tool' || msg.role === 'assistant') return 'min-w-0 md:max-w-[75%]';
+      if (msg.role === 'tool' || msg.role === 'assistant') return 'w-full min-w-0';
       return 'flex-1 min-w-0';
     },
 

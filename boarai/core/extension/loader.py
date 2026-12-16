@@ -592,6 +592,11 @@ class ExtensionLoader:
         # polluting the shared interpreter environment.
         if not self._in_virtualenv():
             cmd.append("--user")
+        from boarai.core.config import get_config_parser
+        parser = get_config_parser()
+        plugin = getattr(getattr(parser, "config", None), "plugin", None)
+        if getattr(plugin, "pip_use_china_mirror", True) is True:
+            cmd.extend(["--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"])
         cmd.extend(missing)
 
         popen_kwargs: Dict[str, Any] = {
@@ -1202,8 +1207,14 @@ class ExtensionLoader:
             data_dir = None
         static_base = extension_path / "static" if (extension_path / "static").exists() else None
 
+        async def install_optional(requirements):
+            from dataclasses import replace
+            async with self._deps_install_lock:
+                await self._install_pip_deps(replace(manifest, pip_dependencies=requirements))
+
         return ExtensionAPI(
             manifest.name,
+            dependency_installer=install_optional,
             event_bus=self._event_bus,
             hook_registry=get_hook_registry(),
             route_registry=get_route_registry(),

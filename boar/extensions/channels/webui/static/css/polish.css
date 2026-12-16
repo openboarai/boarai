@@ -166,7 +166,8 @@ body {
 .session-messages { --reply-inset: 16px; }
 .session-assistant-message,
 .session-tool-standalone {
-  max-width: min(100%, 92ch);
+  width: 100%;
+  min-width: 0;
 }
 .session-assistant-message,
 .session-tool-standalone,
@@ -179,7 +180,6 @@ body {
   align-items: center;
   gap: 10px;
   width: 100%;
-  max-width: 75%;
 }
 
 .session-assistant-avatar {

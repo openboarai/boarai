@@ -100,6 +100,7 @@ class PluginConfig:
     """When True, an extension whose declared hooks never bind (unknown point)
     fails to load instead of loading with a silent no-op hook."""
     pip_auto_install: str = "system"
+    pip_use_china_mirror: bool = True
     """Auto-install policy for extension pip dependencies (supply-chain guard).
 
     - "off": never auto-install; a missing dependency fails the load with a
@@ -186,6 +187,7 @@ class PathGuardConfig:
     # Prompted under "ask", waived under "allow", denied under "deny".
     forbidden_read_paths: List[str] = field(default_factory=lambda: [
         ".boarai/credentials",
+        "**/extensions/data/browser_runtime/profiles/",
         "~/.ssh/", "~/.aws/", "~/.kube/", "~/.docker/",
         "~/.gitconfig", "~/.npmrc",
         "**/*.key", "**/id_rsa", "**/id_ed25519",
@@ -205,6 +207,7 @@ class PathGuardConfig:
         "~/.ssh/", "~/.aws/", "~/.kube/", "~/.docker/",
         "**/.env", "**/.env.*",
         ".boarai/sessions/", ".boarai/agents/",
+        "**/extensions/data/browser_runtime/profiles/",
         "**/.git-credentials", "~/.netrc", "**/.pypirc",
         "**/auth.json",
     ])
@@ -274,6 +277,7 @@ class ShellSafetyConfig:
         r"Remove-Item\s+(?=[^;|&]*(?:~|\$HOME|%USERPROFILE%|\$env:USERPROFILE))(?=[^;|&]*(?:-Recurse|-r\b|-ri\b|-ra\b))",
         # Credential injection via redirect (recoverable: delete the line)
         r"(?:>>?|1>|2>)\s*~/\.(?:ssh|aws|kube|docker)/",
+        r"extensions[/\\]data[/\\]browser_runtime[/\\]profiles(?:[/\\]|\b)",
         # Credential reads (pure read — exfiltration risk, user decides).
         # `[^;&|]*` tolerates flags between the verb and the path.
         r"(?:^|[\s;|&])(?:cat|type|Get-Content|gc)\s+[^;&|]*~/\.(?:ssh|aws|kube|docker)/",

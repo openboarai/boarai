@@ -154,6 +154,8 @@ Each file covers exactly one kernel subsystem (English / 中文):
 | [Online update](docs/update.md) / [更新](docs/update_zh.md) | [Kernel fs](docs/fs.md) / [文件](docs/fs_zh.md) | [Shell backends](docs/shell.md) / [Shell](docs/shell_zh.md) |
 | [Process](docs/process.md) / [进程](docs/process_zh.md) | [Dependencies](docs/dependency.md) / [依赖](docs/dependency_zh.md) | [Curation](docs/curator.md) / [整理](docs/curator_zh.md) |
 
+[Shared browser runtime](docs/browser.md) / [浏览器环境](docs/browser_zh.md)
+
 Development rules (code placement, dependency boundaries, event/dual-channel registration chains, coding style, testing) live in [`CODE_STANDARDS.md`](CODE_STANDARDS.md) ([中文](CODE_STANDARDS_zh.md)) at the repository root.
 
 ## License

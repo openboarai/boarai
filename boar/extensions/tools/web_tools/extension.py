@@ -25,6 +25,7 @@ class WebToolsExtension(ExtensionBase):
     async def initialize(self, api=None) -> None:
         # Import triggers @tool decorator self-registration
         from boar.extensions.tools.web_tools import tools  # noqa: F811
+        tools.browser_api = api
         # Apply the configured engines (one full SERP link per engine, in
         # priority order; falls back to the defaults when the setting is
         # absent). The legacy `search_engines` string stays accepted.
@@ -51,4 +52,6 @@ class WebToolsExtension(ExtensionBase):
         pass
 
     async def cleanup(self) -> None:
-        pass
+        from boar.extensions.tools.web_tools import tools
+        if tools.browser_api is self.api:
+            tools.browser_api = None
