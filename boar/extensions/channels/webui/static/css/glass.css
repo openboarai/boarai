@@ -28,14 +28,12 @@
   width: 100%;
   max-width: var(--content-max-width);
   margin-inline: auto;
-  padding-inline: 24px;
-  padding-block: 24px;
+  padding: 24px;
 }
 
 @media (max-width: 767.98px) {
   .page-shell {
-    padding-inline: 16px;
-    padding-block: 16px;
+    padding: 16px;
   }
 }
 
@@ -53,23 +51,16 @@
   }
 }
 
-/* ── Active nav item ────────────────────────────────────────────────────
- * Filled, not tinted: it must read as "you are here" from across the room.
- * Uses --primary-fill/--on-primary-fill rather than the accent pair, because
- * the accent brightens in dark mode and white-on-#60A5FA is 2.5:1. */
-#app .navbar-tabs .navbar-tab-active {
-  background-color: var(--primary-fill);
-  color: var(--on-primary-fill);
-  box-shadow: 0 2px 5px rgb(var(--primary-rgb) / 0.24);
-}
-
+#app .navbar-tabs .navbar-tab-active,
 #app .navbar-tabs .navbar-tab-active:hover {
-  background-color: color-mix(in srgb, var(--primary-fill) 88%, var(--text-primary));
-  color: var(--on-primary-fill);
+  background: var(--accent-soft);
+  color: var(--primary-color-dark);
+  box-shadow: none;
 }
+html.dark #app .navbar-tabs .navbar-tab-active { color: var(--primary-color); }
 
 /* ── Canvas ────────────────────────────────────────────────────────────── */
-.app-canvas {
+#app > .app-canvas {
   background-color: var(--bg-canvas);
   background-image: var(--bg-ambient-glow);
   background-repeat: no-repeat;
@@ -77,20 +68,16 @@
   color: var(--text-primary);
 }
 
-/* Tailwind's preflight/utility layer can out-specify a single class, and the
- * ambient glow is the one thing that must never be lost: it is where the
- * depth of the whole glass system comes from. */
-#app > .app-canvas {
-  background-color: var(--bg-canvas);
-  background-image: var(--bg-ambient-glow);
-}
-
 /* ── Chrome: the only blurred surfaces in the shell ────────────────────── */
 .glass-chrome {
   background: var(--surface-glass);
   -webkit-backdrop-filter: var(--blur-glass);
   backdrop-filter: var(--blur-glass);
-  border-color: var(--border-glass);
+  /* A pure-white highlight (--border-glass) vanishes against the light canvas
+     and left the top/bottom bars without a visible seam. Use the same divider
+     token the sidebar/header use (--ui-border) so all chrome edges match;
+     overlays keep --border-glass (they float on colour). */
+  border-color: var(--ui-border);
   box-shadow: var(--shadow-glass);
 }
 
@@ -107,14 +94,13 @@
   isolation: isolate;
 }
 
-/* ── Cards: frosted LOOK, no blur (cheap) ───────────────────────────────
- * 0.92 alpha still reads as "glass" over the ambient glow while keeping
- * full text contrast; the 1px highlight border sells the edge. */
-.glass-card {
-  background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
-  border: 1px solid var(--border-glass);
+/* Low specificity lets state borders (failed / installing) and hover
+ * shadows override the defaults without !important. */
+:where(.glass-card) {
+  background: color-mix(in srgb, var(--surface-solid) 96%, transparent);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-glass);
+  box-shadow: var(--ui-shadow);
 }
 
 /* ── Content panes: hard opaque, no border tricks ───────────────────────
@@ -278,4 +264,67 @@
   .running-session::before {
     animation: none;
   }
+}
+
+.data-table th.text-right { text-align: right; }
+.request-model { max-width: 16rem; }
+.overview-heading, .trends figcaption, .trend-axis {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+}
+.overview-heading { margin-bottom:16px; font-size:14px; }
+.overview-heading h1 { font-size:22px; font-weight:700; letter-spacing:-.025em; margin-right:auto; }
+.overview-heading [role=alert] { color:var(--error-color); }
+.work-link { color:var(--primary-color-dark); font-weight:500; }
+.dark .work-link { color:var(--primary-color); }
+.work-link:hover { text-decoration:underline; }
+button.work-link { margin-left:auto; padding:4px 8px; }
+.trends {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 32px;
+  padding:16px 20px; margin-bottom:20px; font-variant-numeric:tabular-nums;
+}
+.trend-controls { grid-column:1/-1; display:flex; gap:4px; }
+.trend-controls button { border-radius:7px; padding:6px 12px; font-size:13px; font-weight:500; }
+.trend-controls button:hover { background:var(--surface-hover); }
+.trend-controls [aria-pressed=true] { background:var(--accent-soft); color:var(--primary-color-dark); }
+.dark .trend-controls [aria-pressed=true] { color:var(--primary-color); }
+.trends figcaption { font-size:14px; font-weight:600; }
+.trends strong { font-size:15px; }
+.trend-bars {
+  display:flex; gap:clamp(2px,.6vw,9px); height:76px; margin:10px 0 5px;
+  background:repeating-linear-gradient(to top,var(--surface-hover) 0 1px,transparent 1px 25%);
+}
+.trend-bars div { flex:1; display:flex; align-items:end; justify-content:center; }
+.trend-bars div:hover { background:var(--accent-soft); }
+.trend-bars span {
+  width:100%; max-width:36px; min-height:2px; border-radius:4px 4px 0 0;
+  background:var(--primary-color);
+}
+.trend-bars.rate span { background:var(--accent-mint); }
+.trend-axis { font-size:12px; color:var(--text-secondary); }
+.chat-filter { padding:10px 12px 0; }
+.chat-filter input {
+  background:var(--surface-solid-muted); width:100%; border-radius:9px;
+  padding:8px 12px; color:var(--text-primary);
+}
+#app .session-toolbar + .session-composer { border-top:0; padding-block:6px 12px; }
+@media(min-width:1024px) {
+  .settings-layout { display:grid; grid-template-columns:144px minmax(0,1fr); gap:20px; align-items:start; }
+  .settings-layout > :first-child nav { flex-direction:column; align-items:stretch; width:100%; background:transparent; }
+  .settings-layout > :first-child nav button { padding:11px 14px; }
+  .settings-layout .provider-rail { width:19%; }
+  .settings-layout .model-rail { width:27%; }
+  .sessions-viewport .session-toolbar.border-t { padding-block:6px; }
+}
+@media(max-width:359.98px) {
+  .overview-metrics .model-summary { flex-direction:column; align-items:start; gap:2px; }
+  .model-summary .truncate { max-width:100%; }
+}
+@media(max-width:700px) {
+  .trends { grid-template-columns:minmax(0,1fr); padding:14px; }
+  .overview-metrics > section { padding:12px; }
+  .overview-metrics .kpi-value { font-size:23px; }
+  .overview-metrics .kpi-label { white-space:normal; }
+  .overview-metrics .kpi-label.truncate { overflow-wrap:anywhere; }
+  .trend-bars { height:58px; }
+  .overview-heading { flex-wrap:wrap; }
 }

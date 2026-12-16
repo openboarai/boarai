@@ -253,7 +253,7 @@ The only valid `contributes` kinds: `tools / routes / hooks / hook_points / serv
 
 ## 14. Task wrap-up (mandatory after every change)
 
-1. Append the day's change record to the workspace `.codebuddy/memory/YYYY-MM-DD.md` (append-only: what changed / why / how verified / impact and conventions) — the directory holds a continuous record; this is an established convention.
+1. Write the change record to the workspace `修改日志/YYYY-MM-DD/HHMMSS-topic.md` (one new file per change: what changed / why / how verified / impact and conventions) — one dated subfolder per day, files named by a 24-hour timestamp.
 2. Update the agent project memory files and their `MEMORY.md` index (memory stores only facts not derivable from code: user preferences, design-decision rationale, external pointers).
 3. When adding events / endpoints / hooks, complete the registration chains per §4, §5 and §8 (EventType + serve forwarding + store.js; REST + WS; CORE_HOOK_POINTS + trigger site).
 4. Pure read-only tasks are exempt; touching any repo file makes all of the above mandatory.

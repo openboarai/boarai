@@ -23,7 +23,7 @@ const DataPage = {
   name: 'DataPage',
   
   template: `
-    <div class="max-w-7xl mx-auto px-4 py-6 animate-fade-in flex flex-col flex-1 min-h-0">
+    <div class="page-shell animate-fade-in flex flex-col flex-1 min-h-0">
       <!-- Secondary Navigation -->
       <div class="mb-6">
         <tab-bar :model-value="activeTab" :tabs="tabs"
@@ -42,23 +42,25 @@ const DataPage = {
                 {{ t('common.saved') || 'Saved' }}
               </span>
             </template>
-            <textarea v-model="userContent" rows="12"
+            <textarea v-model="userContent" :disabled="ownerLoading || ownerLoadError" rows="12"
                         class="w-full px-3 py-2 text-sm font-mono bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all resize-y"
                         :placeholder="t('data.userContentHint') || 'Your profile content (saved to .boarai/user/user.md)'"></textarea>
               <p class="text-xs text-gray-500 mt-2">{{ t('data.userContentDesc') || 'This content is saved to .boarai/user/user.md and can be read by AI agents.' }}</p>
               <div class="flex items-center gap-3 pt-3">
                 <button @click="saveOwnerSettings"
                         class="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors flex items-center gap-2"
-                        :disabled="ownerSaving">
+                        :disabled="ownerSaving || ownerLoading || ownerLoadError">
                   <i v-if="ownerSaving" data-lucide="loader" class="w-4 h-4 animate-spin"></i>
                   <i v-else data-lucide="save" class="w-4 h-4"></i>
                   {{ t('common.save') || 'Save' }}
                 </button>
-                <button @click="loadOwnerSettings"
+                <button @click="loadOwnerSettings" :disabled="ownerLoading || ownerSaving"
                         class="px-4 py-2 text-sm font-medium bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors flex items-center gap-2">
                   <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                   {{ t('common.refresh') || 'Refresh' }}
                 </button>
+                <i v-if="ownerLoading" data-lucide="loader" class="w-4 h-4 animate-spin" role="status" :aria-label="t('common.loading')"></i>
+                <span v-else-if="ownerLoadError" role="alert">{{ t('extensions.loadFailed') }}</span>
               </div>
           </card-section>
         </div>
@@ -654,28 +656,9 @@ const DataPage = {
   data() {
     return {
       activeTab: localStorage.getItem('boarai-tab-data') || 'usageStats',
-      tabs: [],
       
-      // Stats data (populated from real API)
-      stats: {
-        tokens: { total: 0, today: 0, hit_rate: 0, today_hit_rate: 0, trend: [0,0,0,0,0,0,0],
-                  month: 0, month_hit_rate: 0, completion_total: 0,
-                  today_completion: 0, today_requests: 0, requests: 0 },
-        cache: { total_read: 0, total_created: 0, hit_rate: 0, trend: [0,0,0,0,0,0,0] },
-        sessions: { total: 0, active: 0 },
-        recent_requests: [],
-        trend_30d: [],
-        trend_today: [],
-        trend_today_rate: [],
-        cache_trend_30d: [],
-        range: { input: 0, completion: 0, cache_read: 0, cache_created: 0,
-                 requests: 0, hit_rate: 0, savings_usd: 0 },
-        monthly: [],
-        per_model: [],
-        per_provider: [],
-        per_session: [],
-        daily_activity: [],
-      },
+      // Only the usage tab needs the payload. Its views already handle missing values.
+      stats: {},
       statRange: 'today',
       activityHover: null,
       
@@ -727,19 +710,17 @@ const DataPage = {
       ownerSaving: false,
       ownerSaved: false,
       ownerLoadError: false,
+      ownerLoading: false,
     };
   },
   
-  async mounted() {
-    this.updateTabLabels();
-    await this.fetchStats();
-    await this.loadAgents();
-    await this.loadTools();
-    await this.loadOwnerSettings();
-    // Load data for the tab restored from localStorage so a page refresh
-    // shows content immediately (previously only tab switching triggered load).
-    if (this.activeTab === 'memoryManagement') this.loadMemoryData();
-    if (this.activeTab === 'recycleBin') this.loadTrash();
+  beforeMount() {
+    this._visited = new Set();
+    this.loadDataTab(this.activeTab);
+  },
+
+  beforeUnmount() {
+    this._statsController?.abort();
   },
 
   // Icons hydrate automatically via app.js MutationObserver (childList + attr).
@@ -757,6 +738,10 @@ const DataPage = {
   },
 
   computed: {
+    tabs() {
+      return ['ownerSettings', 'roleManagement', 'memoryManagement', 'recycleBin', 'usageStats']
+        .map(id => ({ id, label: this.t('data.' + id) }));
+    },
     chartColor() {
       return window.UiKit ? window.UiKit.primaryHex() : '#2563eb';
     },
@@ -909,37 +894,34 @@ const DataPage = {
   },
   
   methods: {
-    // I18nMixin updates currentLanguage; only the tab labels differ here.
-    onLanguageChanged() {
-      this.updateTabLabels();
-    },
-    
     switchDataTab(tabId) {
       this.activeTab = tabId;
       localStorage.setItem('boarai-tab-data', tabId);
-      if (tabId === 'memoryManagement') this.loadMemoryData();
-      if (tabId === 'recycleBin') this.loadTrash();
+      this.loadDataTab(tabId);
     },
 
-    updateTabLabels() {
-      this.tabs = [
-        { id: 'ownerSettings', label: this.t('data.ownerSettings') || 'Owner Settings' },
-        { id: 'roleManagement', label: this.t('data.roleManagement') || 'Role Management' },
-        { id: 'memoryManagement', label: this.t('data.memoryManagement') || 'Memory Management' },
-        { id: 'recycleBin', label: this.t('data.recycleBin') || 'Recycle Bin' },
-        { id: 'usageStats', label: this.t('data.usageStats') || 'Usage Stats' }
-      ];
+    loadDataTab(tab) {
+      if (tab === 'memoryManagement') return this.loadMemoryData();
+      if (tab === 'recycleBin') return this.loadTrash();
+      // Keep edits intact when returning to the form, including during its first load.
+      if (this._visited.has(tab)) return;
+      this._visited.add(tab);
+      if (tab === 'ownerSettings') return this.loadOwnerSettings();
+      if (tab === 'roleManagement') return Promise.all([this.loadAgents(), this.loadTools()]);
+      if (tab === 'usageStats') return this.fetchStats();
     },
-    
+
     async fetchStats() {
+      this._statsController?.abort();
+      const controller = this._statsController = new AbortController();
       try {
-        const r = await fetch(`/api/monitoring/stats?range=${encodeURIComponent(this.statRange)}`);
+        const r = await fetch(`/api/monitoring/stats?range=${encodeURIComponent(this.statRange)}`, { signal: controller.signal });
         const body = await r.json();
-        if (body && body.success && body.data) {
+        if (!controller.signal.aborted && body?.success && body.data) {
           this.stats = body.data;
         }
       } catch (error) {
-        console.error('Failed to fetch stats:', error);
+        if (!controller.signal.aborted) console.error('Failed to fetch stats:', error);
       }
     },
 
@@ -1330,16 +1312,18 @@ const DataPage = {
     // ── User Profile ──
 
     async loadOwnerSettings() {
+      this.ownerLoading = true;
       try {
         const res = await fetch('/api/owner');
         const result = await res.json();
-        if (result.success && result.data) {
-          this.userContent = result.data.content || '';
-          this.ownerLoadError = false;
-        }
+        if (!result.success || !result.data) throw new Error('Owner data unavailable');
+        this.userContent = result.data.content || '';
+        this.ownerLoadError = false;
       } catch (e) {
         console.warn('Failed to load user profile:', e);
         this.ownerLoadError = true;
+      } finally {
+        this.ownerLoading = false;
       }
     },
 

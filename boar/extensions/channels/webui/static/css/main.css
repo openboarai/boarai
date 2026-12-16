@@ -34,27 +34,6 @@ body {
   padding: 0;
 }
 
-/* Custom Utility Classes for CSS Variables */
-.h-navbar {
-  height: var(--navbar-height);
-}
-
-.h-statusbar {
-  height: var(--statusbar-height);
-}
-
-.pt-navbar {
-  padding-top: var(--navbar-height);
-}
-
-.pb-statusbar {
-  padding-bottom: var(--statusbar-height);
-}
-
-.bottom-statusbar {
-  bottom: var(--statusbar-height);
-}
-
 /* Scrollbar Styles - Hidden but functional */
 ::-webkit-scrollbar {
   width: 0px;
@@ -156,25 +135,15 @@ body {
 }
 
 /* Focus Styles */
-:focus-visible {
+#app :focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 2px;
 }
 
-/* Default smooth interaction transitions (no global 0ms hack).
- * Only paint-cheap colour properties are animated. Deliberately absent:
- * backdrop-filter, transform, width/height — animating any of them on a
- * blurred surface forces a full re-rasterisation every frame. */
-* {
-  transition-property: background-color, border-color, color, box-shadow;
-  transition-duration: 150ms;
-  transition-timing-function: ease-out;
-}
-
-/* Slightly longer during theme/color switches for a smooth crossfade. */
-.theme-transitioning *,
-.color-transition * {
-  transition-duration: 250ms !important;
+/* Avoid transition bookkeeping on every node in streamed markdown. */
+:where(button, a, input, textarea, select) {
+  transition: background-color var(--transition-fast), border-color var(--transition-fast),
+              color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 /* Print Styles */
@@ -191,22 +160,11 @@ body {
    Token spans (.tok-*) and the .md-codeblock wrapper are injected by
    sessions.js after sanitization; code keeps a dark canvas in both themes
    with GitHub-Dark token colours. */
-/* Doubled class on purpose: tailwind.css loads AFTER this file and its
-   `.text-sm { line-height: 1.25rem }` utility carries the same specificity,
-   so the single-class rule below lost and prose rendered at 20px instead of
-   the intended ~24px. The duplicate lifts this above the utility without
-   touching the stylesheet order (which many hand-written rules depend on). */
+/* Outrank the text-sm line-height utility loaded after this stylesheet. */
 .markdown-body.markdown-body {
-  /* --md-* come from variables.css so prose follows the theme. */
-  font-size: 0.875rem;
-  line-height: 1.72;
-  word-wrap: break-word;
-}
-
-/* Same cascade problem for .session-assistant-message { line-height: 1.75 }
-   in polish.css, which `.text-sm` on the same element also overrode. */
-.session-assistant-message.markdown-body {
-  line-height: 1.72;
+  font-size: 0.9375rem;
+  line-height: 1.78;
+  overflow-wrap: break-word;
 }
 
 .markdown-body > :first-child {
@@ -718,7 +676,7 @@ body {
   border-collapse: separate;
   border-spacing: 0;
   border-radius: 8px;
-  font-size: 0.92em;
+  font-size: 0.875rem;
 }
 
 /* Narrow panes: a 5-6 column table got squeezed to 33px cells and CJK text

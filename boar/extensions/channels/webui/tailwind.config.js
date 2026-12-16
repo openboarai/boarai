@@ -106,12 +106,11 @@ module.exports = {
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'sans-serif'],
         mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace'],
       },
-      // `navbar` also drives h-navbar / pt-navbar. Keep it equal to
-      // --navbar-height in variables.css: the CSS var wins for hand-written
-      // rules, this one for utilities, and a mismatch offsets every page.
+      // Read chrome geometry at runtime. Viewports, padding and fixed bars
+      // must use the same sizes even when the theme overrides the defaults.
       spacing: {
-        navbar: '52px',
-        statusbar: '40px',
+        navbar: 'var(--navbar-height)',
+        statusbar: 'var(--statusbar-height)',
       },
       // Semantic radii. These must be declared here or the `rounded-card` /
       // `rounded-control` / `rounded-pill` utilities silently never emit —
@@ -128,7 +127,7 @@ module.exports = {
       animation: {
         'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
         'bounce-slow': 'bounce 2s infinite',
-        'fade-in': 'fadeIn 0.3s ease-in-out',
+        'fade-in': 'fadeIn 0.15s ease-out',
         'slide-up': 'slideUp 0.3s ease-out',
         'slide-down': 'slideDown 0.3s ease-out',
         glow: 'glow 2s ease-in-out infinite alternate',

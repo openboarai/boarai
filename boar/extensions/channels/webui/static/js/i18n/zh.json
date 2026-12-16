@@ -84,6 +84,8 @@
     "deleteConfirmMessage": "确定要删除 '{name}' 吗？此操作无法撤销。"
   },
   "nav": {
+    "shortHome": "看板",
+    "shortExtensions": "扩展",
     "home": "看板",
     "chat": "会话",
     "tasks": "任务",
@@ -94,6 +96,18 @@
     "logout": "退出登录"
   },
   "dashboard": {
+    "overview": "运行概览",
+    "volume": "Token 用量",
+    "rate": "缓存命中率",
+    "week": "近 7 天",
+    "month": "近 30 天",
+    "timeLabel": "时间",
+    "moreRows": "展开全部",
+    "lessRows": "收起",
+    "missing": "未知",
+    "failed": "统计更新失败，请重试",
+    "findChat": "搜索会话标题",
+    "noMatch": "没有匹配的会话",
     "running": "运行中",
     "tokenUsage": "Token",
     "totalTokens": "总 Token",

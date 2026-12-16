@@ -71,16 +71,7 @@
 
   function hydrateRoot(root, nameAttr) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    const elements = Array.from(root.querySelectorAll('[' + nameAttr + ']'));
-    for (let i = 0; i < elements.length; i++) {
-      const el = elements[i];
-      // Vue may re-write the static data-lucide attr back onto an already
-      // hydrated <i> (it already has an <svg>). Replacing it again would
-      // recreate the svg each patch, so just strip the stale attr.
-      if (el && el.querySelector && el.querySelector('svg')) {
-        el.removeAttribute(nameAttr);
-        continue;
-      }
+    for (const el of root.querySelectorAll('[' + nameAttr + ']')) {
       hydrateElement(el, nameAttr);
     }
   }
@@ -110,59 +101,28 @@
     });
   };
 
-  // Safety net for icons injected asynchronously after the initial load: the
-  // MutationObserver below hydrates each added subtree directly, so no
-  // document-wide rescan is needed on stream chunks.
-  if (typeof window.MutationObserver === 'function') {
-    const observer = new MutationObserver((mutations) => {
-      for (let i = 0; i < mutations.length; i++) {
-        const m = mutations[i];
-        // Dynamic :data-lucide swap (e.g. copy→check, chevron-toggle). Vue only
-        // changes the attribute, so no childList mutation fires — hydrate the
-        // element directly and let hydrateElement rebuild the svg in place.
-        if (m.type === 'attributes' && m.attributeName === 'data-lucide') {
-          const el = m.target;
-          const next = el && el.nodeType === 1 ? el.getAttribute('data-lucide') : null;
-          // The removeAttribute that follows a hydration also lands here with
-          // next=null: that means "icon consumed", not "icon changed". Skipping
-          // it avoids a pointless second svg rebuild per icon.
-          if (next !== null && next !== m.oldValue) {
-            hydrateElement(el, 'data-lucide');
-          }
-          continue;
-        }
-        const added = m.addedNodes;
-        if (!added || !added.length) continue;
-        for (let j = 0; j < added.length; j++) {
-          const node = added[j];
-          if (!node || node.nodeType !== 1) continue;
-          // Hydrate only inside the newly added subtree. Scanning the whole
-          // document on every stream chunk (the old scheduleMutationHydrate
-          // path) was the main-thread cost that made animations stutter.
-          if (node.hasAttribute && node.hasAttribute('data-lucide')) {
-            hydrateElement(node, 'data-lucide');
-          }
-          if (node.querySelectorAll) {
-            const nested = node.querySelectorAll('[data-lucide]');
-            for (let k = 0; k < nested.length; k++) hydrateElement(nested[k], 'data-lucide');
-          }
-        }
+  // app.js is deferred. Observe inserted HTML, not text chunks or the SVG
+  // trees produced by hydration itself. Preserve Vue's original <i> node.
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        // Removing data-lucide after hydration generates a second record.
+        if (record.target.hasAttribute('data-lucide')) hydrateElement(record.target, 'data-lucide');
+        continue;
       }
-    });
-    // attributes:true so dynamic :data-lucide swaps hydrate automatically; no
-    // manual lucide.createIcons() calls are needed anywhere in the app.
-    const observeOptions = { childList: true, subtree: true, attributes: true, attributeFilter: ['data-lucide'], attributeOldValue: true };
-    if (document.body) {
-      observer.observe(document.body, observeOptions);
-    } else {
-      document.addEventListener('DOMContentLoaded', () => {
-        observer.observe(document.body, observeOptions);
-      }, { once: true });
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1 || node instanceof SVGElement || !node.isConnected) continue;
+        if (node.hasAttribute('data-lucide')) hydrateElement(node, 'data-lucide');
+        else if (node.childElementCount) hydrateRoot(node, 'data-lucide');
+      }
     }
-  }
+  });
+  observer.observe(document.body, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['data-lucide'],
+  });
 })();
 
-const { createApp, onMounted } = Vue;
+const { createApp } = Vue;
 const { createRouter, createWebHashHistory } = VueRouter;
 
 // ---------------------------------------------------------------------------
@@ -196,44 +156,26 @@ const PAGE_GLOBALS = {
 
 const _pageLoads = new Map();
 
-/**
- * Load one page bundle once. Returns the component constructor.
- *
- * Pages are classic scripts that declare a top-level `const XxxPage`, so the
- * only way to observe completion is to poll for that global after `onload`.
- * They also must stay classic scripts: they share helpers with app.js.
- */
+// Share one promise between idle prefetch and navigation. A failed script
+// must be removed as well as the promise, otherwise retries wait forever.
 function loadPage(name) {
   if (_pageLoads.has(name)) return _pageLoads.get(name);
 
+  const script = document.createElement('script');
+  const symbol = PAGE_GLOBALS[name];
   const promise = new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[data-page="${name}"]`);
-    const done = () => {
-      const sym = PAGE_GLOBALS[name];
-      const component = window[sym];
-      if (component) return resolve(component);
-      reject(new Error(`${sym} missing after loading ${name}`));
-    };
-
-    if (existing) {
-      if (existing.dataset.loaded === '1') return done();
-      existing.addEventListener('load', done, { once: true });
-      existing.addEventListener('error', () => reject(new Error(`failed: ${name}`)), { once: true });
-      return undefined;
-    }
-
-    const el = document.createElement('script');
-    el.src = PAGE_SCRIPTS[name];
-    el.async = false; // preserve execution order with any sibling page script
-    el.dataset.page = name;
-    el.addEventListener('load', () => { el.dataset.loaded = '1'; done(); }, { once: true });
-    el.addEventListener('error', () => reject(new Error(`failed: ${name}`)), { once: true });
-    document.body.appendChild(el);
-    return undefined;
+    script.src = PAGE_SCRIPTS[name];
+    script.dataset.page = name;
+    script.onload = () => window[symbol]
+      ? resolve(window[symbol])
+      : reject(new Error(symbol + ' missing after loading ' + name));
+    script.onerror = () => reject(new Error('Failed to load ' + name));
+    document.body.appendChild(script);
   });
-
-  // A failed load must not be cached forever, or the tab stays broken.
-  promise.catch(() => _pageLoads.delete(name));
+  promise.catch(() => {
+    script.remove();
+    _pageLoads.delete(name);
+  });
   _pageLoads.set(name, promise);
   return promise;
 }
@@ -255,15 +197,16 @@ function prefetchPages() {
   const conn = navigator.connection;
   if (conn && (conn.saveData || /^(slow-)?2g$/.test(conn.effectiveType || ''))) return;
 
-  const run = () => Object.keys(PAGE_SCRIPTS).forEach((name) => {
-    loadPage(name).catch(() => {});
-  });
-
-  if ('requestIdleCallback' in window) {
-    window.requestIdleCallback(run, { timeout: 3000 });
-  } else {
-    setTimeout(run, 1500);
-  }
+  // Never compete with a direct navigation: at most one speculative
+  // download at a time, with an idle opportunity between scripts.
+  const pending = Object.keys(PAGE_SCRIPTS);
+  const warmNext = () => {
+    if (!pending.length || document.hidden) return;
+    const run = () => loadPage(pending.shift()).then(warmNext, warmNext);
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 3000 });
+    else setTimeout(run, 400);
+  };
+  warmNext();
 }
 
 // Define routes using separated page components
@@ -332,36 +275,20 @@ const router = createRouter({
 
 // Create main application
 const app = createApp({
-  setup() {
-    // Theme state lives entirely in BoarTheme (theme.js): the DOM class,
-    // storage and the theme-changed event are its contract. The root only
-    // performs the one-time apply + homepage redirect; navbar/settings own
-    // their own toggles.
-    const initialize = async () => {
-      try {
-        // Re-apply from BoarTheme (already applied early in theme.js)
-        if (window.BoarTheme) {
-          window.BoarTheme.apply(window.BoarTheme.getPreference());
-          window.BoarTheme.applyColor(window.BoarTheme.getColor());
-        }
-
-        // Redirect to configured homepage only on root path (not when route hash is set)
-        const homepage = localStorage.getItem('boarai-homepage') || 'dashboard';
-        if (homepage !== 'dashboard' && router.currentRoute.value.path === '/') {
-          router.push({ name: homepage });
-        }
-      } catch (error) {
-        console.error('Failed to initialize application:', error);
+  mounted() {
+    // theme.js ran before <body> existed. Sync its class once after mount.
+    window.BoarTheme.apply(window.BoarTheme.getPreference());
+    try {
+      const homepage = localStorage.getItem('boarai-homepage') || 'dashboard';
+      if (homepage !== 'dashboard' && router.currentRoute.value.path === '/') {
+        router.push({ name: homepage });
       }
-    };
-
-    onMounted(() => {
-      initialize().then(prefetchPages);
-    });
-
-    return {};
+    } catch (error) {
+      console.warn('Cannot restore homepage:', error);
+    }
+    prefetchPages();
   },
-  
+
   computed: {
     /** Full-screen routes (`meta.bare`, i.e. the unlock page) drop the chrome. */
     isBare() {
@@ -397,40 +324,23 @@ const app = createApp({
   `
 });
 
-/**
- * Global i18n mixin — single source for currentLanguage / t() /
- * handleLanguageChange + the language-changed listener. Every component
- * inherits these; components that need extra work on language change simply
- * override handleLanguageChange() (which the listener still calls).
- */
-const I18nMixin = {
-  data() {
-    return {
-      currentLanguage: window.i18n ? window.i18n.getCurrentLanguage() : 'en',
-    };
-  },
-  mounted() {
-    window.addEventListener('language-changed', this.handleLanguageChange);
-  },
-  beforeUnmount() {
-    window.removeEventListener('language-changed', this.handleLanguageChange);
+// A single reactive locale serves all templates, including lazy pages.
+// Only components that read it need to re-render after a language change.
+const uiLocale = Vue.ref(window.i18n.getCurrentLanguage());
+window.addEventListener('language-changed', () => {
+  uiLocale.value = window.i18n.getCurrentLanguage();
+});
+app.mixin({
+  computed: {
+    currentLanguage() { return uiLocale.value; },
   },
   methods: {
     t(key, params) {
-      const lang = this.currentLanguage; // reactive dependency for re-render
-      if (window.i18n && typeof window.i18n.t === 'function') return window.i18n.t(key, params);
-      return key || '';
-    },
-    handleLanguageChange() {
-      this.currentLanguage = window.i18n ? window.i18n.getCurrentLanguage() : 'en';
-      // Pages with language-dependent derived state (tab labels, filter
-      // options) implement onLanguageChanged() instead of re-overriding the
-      // whole listener handler.
-      if (typeof this.onLanguageChanged === 'function') this.onLanguageChanged();
+      void uiLocale.value;
+      return window.i18n.t(key, params);
     },
   },
-};
-app.mixin(I18nMixin);
+});
 
 // Register components
 // Register unified UI component library (BaseModal/BaseButton/TabBar/...)
@@ -453,6 +363,7 @@ app.component('sparkline', SparklineComponent);
 // Create bottom navigation component
 const BottomNavComponent = {
   name: 'BottomNav',
+  mixins: [navigationTabs],
   
   template: `
     <nav class="glass-chrome md:hidden fixed bottom-statusbar left-0 right-0 border-t z-[1030]">
@@ -463,70 +374,19 @@ const BottomNavComponent = {
         <router-link
           v-for="tab in tabs"
           :key="tab.name"
-          :to="tab.path"
+          :to="{ name: tab.name }"
+          :aria-label="tab.label"
           class="relative flex flex-1 min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 py-1 rounded-lg transition-all duration-200"
           :class="currentTab === tab.name 
             ? 'text-primary' 
             : 'text-gray-500 dark:text-gray-400'"
-          @click="handleTabClick(tab)"
         >
           <i :data-lucide="tab.icon" class="w-[18px] h-[18px] shrink-0"></i>
-          <span class="w-full truncate text-center text-[10px] font-medium leading-tight">{{ tab.label }}</span>
+          <span class="w-full truncate text-center text-[10px] font-medium leading-tight">{{ tab.shortLabel || tab.label }}</span>
         </router-link>
       </div>
     </nav>
   `,
-  
-  data() {
-    return {
-      currentTab: 'dashboard',
-    };
-  },
-  
-  computed: {
-    activeTab() {
-      const route = this.$route;
-      if (route) {
-        const name = route.name || '';
-        if (name === 'sessions' || name === 'sessions-detail') return 'sessions';
-        const tab = this.tabs.find(t => t.name === name);
-        return tab ? tab.name : 'dashboard';
-      }
-      return 'dashboard';
-    },
-    
-    tabs() {
-      // Depend on currentLanguage (from global I18nMixin) so labels recompute
-      const _lang = this.currentLanguage;
-      return [
-        { name: 'dashboard', label: this.t('nav.home'), icon: 'layout-dashboard', path: '/dashboard' },
-        { name: 'sessions', label: this.t('nav.chat'), icon: 'message-square', path: '/sessions' },
-        { name: 'tasks', label: this.t('nav.tasks'), icon: 'list-checks', path: '/tasks' },
-        { name: 'extensions', label: this.t('nav.extensions'), icon: 'puzzle', path: '/extensions' },
-        { name: 'data', label: this.t('nav.data'), icon: 'database', path: '/data' },
-        { name: 'settings', label: this.t('nav.settings'), icon: 'settings', path: '/settings' }
-      ];
-    }
-  },
-  
-  watch: {
-    '$route'() {
-      this.currentTab = this.activeTab;
-    }
-  },
-  
-  mounted() {
-    this.currentTab = this.activeTab;
-  },
-
-  // Icons hydrate automatically via app.js MutationObserver (childList +
-  // data-lucide attribute changes). No manual createIcons calls needed.
-
-  methods: {
-    handleTabClick(tab) {
-      this.currentTab = tab.name;
-    }
-  }
 };
 
 app.component('bottom-nav-component', BottomNavComponent);
@@ -608,11 +468,8 @@ window.addEventListener('boarai-auth-required', () => {
 
 // Initialize i18n and mount application
 async function initializeAndMount() {
-  // Wait for i18n to initialize
-  if (window.i18n && window.i18n.initI18n) {
-    await window.i18n.initI18n();
-  }
-  
+  await window.i18n.ready;
+
   // Mount application
   app.mount('#app');
   

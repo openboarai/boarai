@@ -822,7 +822,6 @@ const ToolCallCard = {
     },
   },
   methods: {
-    // t() provided by global I18nMixin
     toggleOpen() {
       // Auto-expanded (failure/rejected/running) cards: first click collapses.
       if (!this.isOpen && this.autoExpanded && !this._userCollapsed) {
@@ -1325,6 +1324,10 @@ const SessionsPage = {
           </template>
         </div>
         
+        <div v-if="sidebarExpanded && !selectMode" class="chat-filter">
+          <input type="search" ref="chatSearch" v-model="chatQuery" :placeholder="t('dashboard.findChat')"
+                 :aria-label="t('dashboard.findChat')" @keydown.esc="chatQuery=''">
+        </div>
         <!-- Session List -->
         <div v-if="sidebarExpanded" class="session-list-scroll overflow-y-auto flex-1 min-h-0">
           <div v-if="isLoadingSessions && sessions.length === 0" class="p-4 text-center">
@@ -1360,6 +1363,7 @@ const SessionsPage = {
                 </div>
               </div>
             </div>
+            <p class="p-4 text-sm" v-if="!groupedSessions.length">{{ t('dashboard.noMatch') }}</p>
             <template v-for="group in groupedSessions" :key="group.id">
               <!-- Group Header -->
               <div class="px-3 py-1.5 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
@@ -1367,7 +1371,7 @@ const SessionsPage = {
               </div>
               
               <!-- Session Items -->
-              <div v-for="session in group.sessions" 
+              <div v-for="{ session, title, badge } in group.sessions"
                    :key="session.id"
                    @click="selectMode ? toggleSelectSession(session) : selectSession(session)"
                    class="group px-3 cursor-pointer transition-colors duration-150 relative h-[52px] overflow-hidden flex items-center gap-2"
@@ -1398,7 +1402,7 @@ const SessionsPage = {
                   <div class="flex items-center justify-between">
                     <div class="text-sm font-medium truncate flex-1 flex items-center gap-1.5">
                       <i v-if="session.hasError" data-lucide="alert-circle" class="w-3.5 h-3.5 text-red-500 dark:text-red-400 shrink-0"></i>
-                      <span class="truncate" :class="{ 'italic text-gray-400 dark:text-gray-400': sessionTitleDisplay(session) !== session.title }">{{ sessionTitleDisplay(session) }}</span>
+                      <span class="truncate" :class="{ 'italic text-gray-400 dark:text-gray-400': title !== session.title }">{{ title }}</span>
                     </div>
                     <!-- Row actions. Desktop reveals them on hover; touch
                          devices have no hover, so they are always visible
@@ -1424,10 +1428,10 @@ const SessionsPage = {
                     <span class="text-xs text-gray-500 dark:text-gray-400">{{ session.time }}</span>
                     <div class="flex items-center gap-1.5 shrink-0">
                       <span v-if="session.isPinned" class="text-xs text-primary/60">{{ t('sessions.pinned') || 'Pinned' }}</span>
-                      <span v-if="sourceBadge(session)"
+                      <span v-if="badge"
                             class="px-1.5 py-px text-[10px] leading-none rounded-full border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400"
                             :title="t('sessions.sourceLabel') + ': ' + session.source">
-                        {{ sourceBadge(session) }}
+                        {{ badge }}
                       </span>
                     </div>
                   </div>
@@ -1525,10 +1529,8 @@ const SessionsPage = {
             </span>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <!-- Decorative search affordance: there is no session search yet, so
-                 it is hidden on phones where the header needs the width for
-                 the title (desktop keeps the original chrome). -->
-            <button class="hidden md:flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+            <button v-if="!selectMode" :title="t('dashboard.findChat')" :aria-label="t('dashboard.findChat')"
+                    @click="sidebarExpanded=true; $nextTick(() => $refs.chatSearch?.focus())" class="hidden md:flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
               <i data-lucide="search" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
             </button>
             <!-- File viewer pane toggle (desktop only; the pane itself is
@@ -1697,7 +1699,7 @@ const SessionsPage = {
                 {{ t('sessions.expandRendered', { count: renderWindowStart }) }}
               </button>
             </div>
-            <div v-for="{ message, index } in visibleEntries" :key="messageKey(message, index)" 
+            <div v-for="{ message, index, footer, stats, timeLabel, timeTitle } in visibleEntries" :key="messageKey(message, index)"
                  :data-message-id="message.id"
                  class="session-message-row flex flex-col"
                  :class="[message.role === 'user' ? 'items-end gap-1' : 'items-stretch gap-1', msgSpacing(index)]">
@@ -1728,7 +1730,7 @@ const SessionsPage = {
                 <div class="max-w-[85%] px-2.5 py-1.5 rounded-lg bg-gray-100/80 dark:bg-gray-800/60 text-[11px] font-mono text-gray-400 dark:text-gray-400 whitespace-pre-wrap break-all text-center">{{ userMetaLine(message) }}</div>
               </div>
               <!-- Round header: avatar + name are one unit and own their div.
-                   Kept OUTSIDE the message width wrapper (max-w-[75%]) so the
+                   Kept outside the message width wrapper so the
                    label is a sibling of the body, not nested in the same box
                    as thinking / tool cards / reply text. -->
               <div v-if="message.role === 'assistant' && isRoundHeader(index)"
@@ -1888,9 +1890,9 @@ const SessionsPage = {
                     <div class="flex items-center gap-0.5">
                       <!-- Send time sits left of the copy button; the same
                            row keeps edit right after it. -->
-                      <span v-if="messageTimeLabel(message)"
+                      <span v-if="timeLabel"
                             class="px-1 text-[11px] tabular-nums text-gray-400/90 dark:text-gray-400 select-none"
-                            :title="messageTimeTitle(message)">{{ messageTimeLabel(message) }}</span>
+                            :title="timeTitle">{{ timeLabel }}</span>
                       <button @click="copyMessage(message)" class="${UiClasses.copyBtn}" :title="t('common.copy') || 'Copy'">
                         <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                       </button>
@@ -1906,7 +1908,7 @@ const SessionsPage = {
                 </div>
                 <!-- Tool Result Message → as ToolCallCard with result -->
                 <!-- Prefer pairing onto assistant tool_calls cards when possible -->
-                <div v-else-if="message.role === 'tool' && !pairedToolFlags[index] && planAt(index).showProcess"
+                <div v-else-if="message.role === 'tool' && !toolIndex.paired.has(message) && planAt(index).showProcess"
                      class="min-w-0 session-tool-standalone">
                   <file-change-card
                     v-if="getFileChange(message)"
@@ -1984,7 +1986,7 @@ const SessionsPage = {
                         :result="getAttachedToolResult(tc)"
                         :status="getAttachedToolStatus(tc)"
                         :error-reason="getAttachedToolErrorReason(tc)"
-                        :live-output="getAttachedLiveOutput(tc)">
+                        :live-output="tc?._liveOutput || ''">
                       </tool-call-card>
                     </div>
                   </div>
@@ -2005,8 +2007,8 @@ const SessionsPage = {
                   </div>
                   <!-- Text: normal reply, or partial stream before failure (not the [Error] stamp) -->
                   <div v-if="message.content && !message._error" class="assistant-message-content">
-                    <div v-html="renderMarkdown(message.content, streamingFlags[index], message)"></div>
-                    <span v-if="streamingFlags[index]" class="assistant-stream-caret" aria-hidden="true"></span>
+                    <div v-html="renderMarkdown(message.content, streamingIndex === index, message)"></div>
+                    <span v-if="streamingIndex === index" class="assistant-stream-caret" aria-hidden="true"></span>
                   </div>
                   <div v-else-if="message.content && message._error && !isPersistedErrorStamp(message)"
                        class="mb-2 opacity-70" v-html="renderMarkdown(message.content)"></div>
@@ -2076,13 +2078,13 @@ const SessionsPage = {
                    stamp yet — suppress its footer entirely so a lone copy
                    button does not float under a half-streamed reply. Older
                    rounds (with a persisted finished time) keep their footer. -->
-              <div v-if="isRoundEnd(index) && (!isSessionRunning || !!roundFinishedLabel(index))"
+              <div v-if="footer"
                    class="session-round-footer flex justify-start items-center gap-1.5 mt-0.5 opacity-75 hover:opacity-100 transition-opacity">
                 <!-- Run completion time, left of the round copy button.
                        Hidden while the round's run is still in flight. -->
-                  <span v-if="roundFinishedLabel(index)"
+                  <span v-if="timeLabel"
                         class="px-1 text-[11px] tabular-nums text-gray-400 dark:text-gray-400 select-none"
-                        :title="roundFinishedTitle(index)">{{ roundFinishedLabel(index) }}</span>
+                        :title="timeTitle">{{ timeLabel }}</span>
                   <button @click="copyRound(index)" class="${UiClasses.copyBtn}" :title="t('sessions.copyRound') || 'Copy round'">
                     <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                   </button>
@@ -2091,16 +2093,16 @@ const SessionsPage = {
                        Not gated on isSessionRunning: the footer container
                        already hides in-flight rounds, and gating here hid the
                        pills of an interrupted round while a later run ran. -->
-                  <span v-if="roundStats(index) && roundStats(index).hasTokens"
+                  <span v-if="stats && stats.hasTokens"
                         class="relative group inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full
                                text-[11px] text-gray-400 dark:text-gray-400
                                select-none cursor-default"
-                        :title="roundStats(index).estimated
+                        :title="stats.estimated
                                   ? (t('sessions.roundStatsEstimated') || 'Relay reported no usage; context estimate')
                                   : (t('sessions.roundStatsTitle') || 'Tokens and wall-clock time for this round')">
                     <i data-lucide="database" class="w-3 h-3 opacity-70"></i>
                     <span>Tokens:</span>
-                    <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ roundStats(index).estimated ? '≈' : '' }}{{ (roundStats(index).input + roundStats(index).output).toLocaleString() }}</span>
+                    <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ stats.estimated ? '≈' : '' }}{{ (stats.input + stats.output).toLocaleString() }}</span>
                     <i data-lucide="info" class="w-3 h-3 opacity-40"></i>
                     <!-- Hover breakdown panel (desktop only) -->
                     <div class="hidden md:block absolute bottom-full left-0 mb-1.5 w-64 rounded-lg
@@ -2110,46 +2112,46 @@ const SessionsPage = {
                       <div class="flex items-center justify-between mb-2">
                         <span class="font-semibold">{{ t('sessions.tokenBreakdown') || 'Token breakdown' }}</span>
                         <span class="opacity-70">{{ t('sessions.totalLabel') || 'Total' }}
-                          <span class="font-semibold text-gray-900 dark:text-white tabular-nums ml-1">{{ roundStats(index).estimated ? '≈' : '' }}{{ (roundStats(index).input + roundStats(index).output).toLocaleString() }}</span>
+                          <span class="font-semibold text-gray-900 dark:text-white tabular-nums ml-1">{{ stats.estimated ? '≈' : '' }}{{ (stats.input + stats.output).toLocaleString() }}</span>
                         </span>
                       </div>
                       <div class="flex items-center justify-between py-0.5">
                         <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-primary-500"></span>{{ t('sessions.tokensIn') }}</span>
-                        <span class="font-semibold tabular-nums">{{ roundStats(index).input.toLocaleString() }}</span>
+                        <span class="font-semibold tabular-nums">{{ stats.input.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
                         <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-mint-500"></span>{{ t('sessions.cacheHit') || 'Cache hit' }}</span>
-                        <span class="tabular-nums">{{ roundStats(index).cacheRead.toLocaleString() }}</span>
+                        <span class="tabular-nums">{{ stats.cacheRead.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
                         <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-red-400"></span>{{ t('sessions.cacheMiss') || 'Cache miss' }}</span>
-                        <span class="tabular-nums">{{ roundStats(index).cacheMiss.toLocaleString() }}</span>
+                        <span class="tabular-nums">{{ stats.cacheMiss.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
                         <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-sun-400"></span>{{ t('sessions.cacheWrite') || 'Cache write' }}</span>
-                        <span class="tabular-nums">{{ roundStats(index).cacheCreation.toLocaleString() }}</span>
+                        <span class="tabular-nums">{{ stats.cacheCreation.toLocaleString() }}</span>
                       </div>
                       <div class="border-t border-gray-200 dark:border-gray-700/60 my-1.5"></div>
                       <div class="flex items-center justify-between py-0.5">
                         <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-primary-500"></span>{{ t('sessions.tokensOut') }}</span>
-                        <span class="font-semibold tabular-nums">{{ roundStats(index).output.toLocaleString() }}</span>
+                        <span class="font-semibold tabular-nums">{{ stats.output.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
                         <span>{{ t('sessions.thinkingPart') || 'Thinking' }}</span>
-                        <span class="tabular-nums">{{ roundStats(index).reasoning.toLocaleString() }}</span>
+                        <span class="tabular-nums">{{ stats.reasoning.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
                         <span>{{ t('sessions.replyPart') || 'Reply' }}</span>
-                        <span class="tabular-nums">{{ Math.max(0, roundStats(index).output - roundStats(index).reasoning).toLocaleString() }}</span>
+                        <span class="tabular-nums">{{ Math.max(0, stats.output - stats.reasoning).toLocaleString() }}</span>
                       </div>
                       <div class="border-t border-gray-200 dark:border-gray-700/60 my-1.5"></div>
                       <div class="flex items-center justify-between py-0.5">
                         <span class="flex items-center gap-1.5"><i data-lucide="zap" class="w-3 h-3 text-sun-500 dark:text-sun-400"></i>{{ t('sessions.hitRate') }}</span>
-                        <span class="font-semibold tabular-nums" :class="roundHitRate(roundStats(index)) > 50 ? 'text-mint-600 dark:text-mint-400' : 'text-red-500 dark:text-red-400'">{{ roundHitRate(roundStats(index)) }}%</span>
+                        <span class="font-semibold tabular-nums" :class="roundHitRate(stats) > 50 ? 'text-mint-600 dark:text-mint-400' : 'text-red-500 dark:text-red-400'">{{ roundHitRate(stats) }}%</span>
                       </div>
                       <div class="flex h-1.5 rounded-full overflow-hidden bg-gray-200 dark:bg-gray-700/60 mt-1">
-                        <div class="h-full bg-mint-500" :style="{ width: roundHitRate(roundStats(index)) + '%' }"></div>
-                        <div class="h-full bg-sun-400" :style="{ width: roundWriteRate(roundStats(index)) + '%' }"></div>
+                        <div class="h-full bg-mint-500" :style="{ width: roundHitRate(stats) + '%' }"></div>
+                        <div class="h-full bg-sun-400" :style="{ width: roundWriteRate(stats) + '%' }"></div>
                         <div class="h-full bg-red-400 flex-1"></div>
                       </div>
                       <div class="flex items-center gap-3 mt-1.5 opacity-80">
@@ -2159,14 +2161,14 @@ const SessionsPage = {
                       </div>
                     </div>
                   </span>
-                  <span v-if="roundStats(index)"
+                  <span v-if="stats"
                         class="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full
                                text-[11px] text-gray-400 dark:text-gray-400
                                select-none cursor-default"
                         :title="t('sessions.roundStatsTitle') || 'Tokens and wall-clock time for this round'">
                     <i data-lucide="clock" class="w-3 h-3 opacity-70"></i>
                     <span>{{ t('sessions.durationLabel') || 'Duration:' }}</span>
-                    <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ formatDuration(roundStats(index).seconds) }}</span>
+                    <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ formatDuration(stats.seconds) }}</span>
                   </span>
                 
               </div>
@@ -2278,7 +2280,7 @@ const SessionsPage = {
         <div v-if="activeSession && flatChangedFiles.length"
              class="session-changes border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
           <div class="flex items-center gap-2 pl-4 pr-3 py-1.5">
-            <button type="button" @click="changesPanelOpen = !changesPanelOpen"
+            <button type="button" :aria-expanded="changesPanelOpen" @click="changesPanelOpen = !changesPanelOpen"
                     class="flex-1 min-w-0 flex items-center gap-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors select-none"
                     :title="changesPanelOpen ? (t('sessions.collapseChanges') || 'Collapse file changes') : (t('sessions.expandChanges') || 'Expand file changes')">
               <i :data-lucide="changesPanelOpen ? 'chevron-down' : 'chevron-right'" class="w-3.5 h-3.5 shrink-0"></i>
@@ -2683,7 +2685,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Edit latest user message: message id in edit mode + draft text
       editingMessageId: null,
       editingContent: '',
-      selectMode: false,
+      selectMode: false, chatQuery: '',
       selectedSessionIds: {},
       sessions: [],
       messages: [],
@@ -2718,7 +2720,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // changesBySession: sessionId -> newest-first list of run records.
       changesBySession: Object.create(null),
       // Collapse/expand state of the composer-adjacent file-changes panel.
-      changesPanelOpen: true,
+      changesPanelOpen: !window.matchMedia('(max-height: 800px), (max-width: 767px)').matches,
       // In-flight guard for the Keep/Undo batch buttons (double-click shield).
       changesBusy: false,
       // Uploaded-but-unsent attachment references (with local preview for images)
@@ -2997,36 +2999,33 @@ ${SESSION_TOOLBAR_SNIPPET}
       ];
     },
     
-    groupedSessions() {
-      // Access _sessionVersion to create reactive dependency — when this counter
-      // is incremented (e.g. after createSession), this computed is forced to
-      // re-evaluate even if Vue's proxy mutation tracking fails.
-      void this._sessionVersion;
-      const pinned = this.sessions.filter(s => s.isPinned);
-      const unpinned = this.sessions.filter(s => !s.isPinned);
-      
-      const groups = [];
-      
-      if (pinned.length > 0) {
-        groups.push({
-          id: 'pinned',
-          label: this.t('sessions.pinned') || 'Pinned',
-          sessions: pinned
-        });
-      }
-      
-      // For demo purposes, we'll just put all unpinned in "Today"
-      if (unpinned.length > 0) {
-        groups.push({
-          id: 'today',
-          label: this.t('sessions.today') || 'Today',
-          sessions: unpinned
-        });
-      }
-      
-      return groups;
+    // Keep date parsing and row labels out of the search and streaming paths.
+    sessionRows() {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const yesterday = new Date(today);
+      yesterday.setDate(today.getDate() - 1);
+      return this.sessions.map(session => {
+        const date = Date.parse(session.updated_at || session.created_at);
+        const group = session.isPinned ? 'pinned' : date >= today ? 'today' : date >= yesterday ? 'yesterday' : 'earlier';
+        return { session, group, title: this.sessionTitleDisplay(session), badge: this.sourceBadge(session) };
+      });
     },
-    
+
+    groupedSessions() {
+      const query = this.selectMode ? '' : this.chatQuery.trim().toLowerCase();
+      const buckets = { pinned: [], today: [], yesterday: [], earlier: [] };
+      for (const row of this.sessionRows) {
+        if (!query || row.title.toLowerCase().includes(query)) buckets[row.group].push(row);
+      }
+      return Object.entries(buckets).filter(([, rows]) => rows.length)
+        .map(([id, sessions]) => ({ id, label: this.t('sessions.' + id), sessions }));
+    },
+
+    userRoundIndex() {
+      return new Map(this.userMessages.map((m, index) => [String(m.id), index]));
+    },
+
     userMessages() {
       // A round is a conversation the user actually spoke: meta-only injections
       // ([BoarAi_System] context with an empty bubble) are not rounds and must
@@ -3072,19 +3071,58 @@ ${SESSION_TOOLBAR_SNIPPET}
       ];
     },
 
-    // ── O(1) lookups for the transcript's two O(n) per-message predicates ──
-    // isAssistantStreaming scans forward and isToolMsgPairedToAssistant does
-    // indexOf + a backward scan; the template called them per message on every
-    // render, so each streaming chunk cost O(messages^2). Both depend only on
-    // message structure + run/tool state, never on message.content, so caching
-    // them in computeds keeps the arrays stable across chunk-driven re-renders
-    // (a content mutation does not invalidate them). The existing methods stay
-    // the single source of truth — these just memoize their per-index results.
-    streamingFlags() {
-      return this.messages.map((m, i) => this.isAssistantStreaming(m, i));
+    // Only the last assistant can stream, even when that row is ineligible.
+    streamingIndex() {
+      if (!this.isSessionRunning || this.sessionError || this.pendingTools || this.toolExecuting || this.interrupting || this.liveRetryInfo) return -1;
+      for (let i = this.messages.length - 1; i >= 0; i--) {
+        const m = this.messages[i];
+        if (m.role !== 'assistant') continue;
+        if (m._error || m.tool_calls?.length || (m._runId && this._activeRunId && m._runId !== this._activeRunId)) return -1;
+        return i;
+      }
+      return -1;
     },
-    pairedToolFlags() {
-      return this.messages.map((m) => this.isToolMsgPairedToAssistant(m));
+
+    // The watchdog and reconciliation only need existence, never a list.
+    hasOpenToolCalls() {
+      const { calls, results } = this.toolIndex;
+      for (const id of calls.keys()) if (!results.has(id)) return true;
+      return false;
+    },
+
+    liveThinkingMessage() {
+      for (let i = this.messages.length - 1; i >= 0; i--) {
+        const m = this.messages[i];
+        if (m.role === 'assistant' && m._thinkOpen && !m._thinkingComplete && m.thinking) return m;
+      }
+      return null;
+    },
+
+    // Index structural fields only. Text chunks and tool output reuse the same
+    // lookups. A standalone result hides only under the nearest call batch.
+    toolIndex() {
+      const calls = new Map(), results = new Map(), latestResults = new Map();
+      const paired = new Set();
+      const batch = new Set();
+      for (const m of this.messages) {
+        if (m.role === 'user') batch.clear();
+        if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+          batch.clear();
+          for (const tc of m.tool_calls) {
+            if (!tc?.id) continue;
+            batch.add(tc.id);
+            if (!calls.has(tc.id)) calls.set(tc.id, tc);
+          }
+        } else if (m.role === 'tool' && m.tool_call_id) {
+          const id = m.tool_call_id;
+          if (batch.has(id)) paired.add(m);
+          // Preserve existing duplicate-id handling: cards use the first
+          // result, the process-fold summary uses the latest.
+          if (!results.has(id)) results.set(id, m);
+          latestResults.set(id, m);
+        }
+      }
+      return { calls, results, latestResults, paired };
     },
 
     /**
@@ -3127,7 +3165,20 @@ ${SESSION_TOOLBAR_SNIPPET}
         ? Math.min(msgs.length, start + RENDER_WINDOW + this.renderExtra)
         : msgs.length;
       for (let i = start; i < end; i++) {
-        out.push({ message: msgs[i], index: i });
+        // Cache the metadata once per visible row. A content-only chunk
+        // doesn't invalidate this computed or re-scan historical run usage.
+        const message = msgs[i];
+        const endOfRound = this.isRoundEnd(i);
+        const epoch = endOfRound ? this._roundFinishedEpoch(i)
+          : message.role === 'user' ? Date.parse(message.timestamp || '') : null;
+        const hasTime = Number.isFinite(epoch);
+        const footer = endOfRound && (!this.isSessionRunning || hasTime);
+        out.push({
+          message, index: i, footer,
+          stats: footer ? this.roundStats(i) : null,
+          timeLabel: hasTime ? this.timeChipLabel(epoch) : '',
+          timeTitle: hasTime ? new Date(epoch).toLocaleString() : '',
+        });
       }
       return out;
     },
@@ -3151,20 +3202,9 @@ ${SESSION_TOOLBAR_SNIPPET}
       const policy = this.displayPolicy;
       if (!policy.foldProcessRuns || n === 0) return plan;
 
-      // O(n) pre-pass so the planner never re-scans `messages` per tool call
-      // (getAttachedToolStatus does an O(n) find; too slow inside a computed).
-      const toolMsgByCallId = new Map();
-      const pairedToolIds = new Set();
-      for (let i = 0; i < n; i++) {
-        const m = msgs[i];
-        if (!m) continue;
-        if (m.role === 'tool' && m.tool_call_id) toolMsgByCallId.set(m.tool_call_id, m);
-        else if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
-          for (const tc of m.tool_calls) if (tc && tc.id) pairedToolIds.add(tc.id);
-        }
-      }
+      const { calls, latestResults } = this.toolIndex;
       const helpers = {
-        isPairedTool: (m) => !!(m.tool_call_id && pairedToolIds.has(m.tool_call_id)),
+        isPairedTool: (m) => calls.has(m.tool_call_id),
         toolName: (m) => m.tool_name || '',
         // Reuse the card's name resolver; normalize its '?'/'unknown' to ''
         // so a missing name never leaks into the fold-row label.
@@ -3175,7 +3215,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         toolFailed: (m) => this.getToolResultStatus(m) !== 'success',
         attachedFailed: (tc) => {
           if (!tc || !tc.id) return false;
-          const res = toolMsgByCallId.get(tc.id);
+          const res = latestResults.get(tc.id);
           return res ? this.getToolResultStatus(res) !== 'success' : false;
         },
         // /\S/.test short-circuits at the first non-space char and copies
@@ -3510,7 +3550,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (e.key === 'Escape' && this.previewImage) this.closeImagePreview();
     };
     window.addEventListener('keydown', this._onPreviewKeydown);
-    // language-changed listener + currentLanguage provided by global I18nMixin
     
     // Normalize input height using the same scrollHeight measurement that
     // autoResize uses, so the empty-state height matches post-input height.
@@ -3955,18 +3994,16 @@ ${SESSION_TOOLBAR_SNIPPET}
             const tr = toolResults[resultIndex];
             // Still show error-only results so cards leave "running"
             const tcId = tr.tool_call_id || '';
-            // Avoid duplicate tool rows if we already have this result (or after reconcile)
-            if (tcId && this.messages.some(m => m.role === 'tool' && m.tool_call_id === tcId)) {
-              // Update existing row content if we got a fuller payload later
-              const existing = this.messages.find(m => m.role === 'tool' && m.tool_call_id === tcId);
-              if (existing) {
-                if (tr.file_change) existing.file_change = tr.file_change;
-                if (tr.content && (!existing.content || existing.content.length < tr.content.length)) {
-                  existing.content = tr.content;
-                  existing.is_error = !!tr.is_error;
-                  if (tr.error_kind) existing.error_kind = tr.error_kind;
-                  if (tr.error_reason) existing.error_reason = tr.error_reason;
-                }
+            // This batch appends rows as it goes. A direct lookup sees any
+            // result just appended without rebuilding the index per insert.
+            const existing = tcId && this.messages.find(m => m.role === 'tool' && m.tool_call_id === tcId);
+            if (existing) {
+              if (tr.file_change) existing.file_change = tr.file_change;
+              if (tr.content && (!existing.content || existing.content.length < tr.content.length)) {
+                existing.content = tr.content;
+                existing.is_error = !!tr.is_error;
+                if (tr.error_kind) existing.error_kind = tr.error_kind;
+                if (tr.error_reason) existing.error_reason = tr.error_reason;
               }
               continue;
             }
@@ -4012,7 +4049,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       });
       this._syncToolExecutingFlag();
       // Soft disk sync only if pairing still incomplete — avoid full list replace thrash
-      if (sessionId && this._openToolCallIds().length > 0) {
+      if (sessionId && this.hasOpenToolCalls) {
         clearTimeout(this._toolFinishReloadTimer);
         this._toolFinishReloadTimer = setTimeout(() => {
           if (this.activeSession?.id !== sessionId) return;
@@ -4022,7 +4059,7 @@ ${SESSION_TOOLBAR_SNIPPET}
             this._syncToolExecutingFlag();
             if (this._runningToolIds) {
               for (const id of [...this._runningToolIds]) {
-                if (this.messages.some(m => m.role === 'tool' && m.tool_call_id === id)) {
+                if (this.toolIndex.results.has(id)) {
                   this._runningToolIds.delete(id);
                 }
               }
@@ -4035,25 +4072,15 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Live tool output — stream running-tool deltas (shell stdout/stderr
     // batches) into the executing card; the final result arrives with
     // tool.finished and loadMessages replaces the tail wholesale.
-    this._onToolOutput = (sessionId, info, runId) => {
-      this._flushMessageMutationsNow();
+    this._onToolOutput = (sessionId, info) => {
       if (sessionId !== this.activeSession?.id) return;
       if (this.isLoadingMessages || !info?.tool_call_id || !info.delta) return;
       this._lastWsStreamEventTime = Date.now();
       if (this._activeRunId) this._startRunTimeout();
       this._scheduleMessageMutation(() => {
-        for (const m of this.messages) {
-          if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) continue;
-          const tc = m.tool_calls.find(t => t && t.id === info.tool_call_id);
-          if (!tc) continue;
-          const merged = (tc._liveOutput || '') + info.delta;
-          // Keep only the visible tail bounded; the authoritative result is
-          // still broadcast/persisted on tool.finished.
-          tc._liveOutput = merged.length > 20000 ? merged.slice(-20000) : merged;
-          break;
-        }
+        const tc = this.toolIndex.calls.get(info.tool_call_id);
+        if (tc) tc._liveOutput = ((tc._liveOutput || '') + info.delta).slice(-20000);
       });
-      this._sessionVersion++;
     };
 
     // Session deleted (local batch/single or another client)
@@ -4304,11 +4331,10 @@ ${SESSION_TOOLBAR_SNIPPET}
   },
   
   watch: {
-    // Welcome screen (no active session): the pre-session toolbar must show
-    // the CONFIGURED new-session default approval mode, not a hardcoded 'ask'
-    // — otherwise the pill lies about what the next conversation will use.
-    activeSession(v, old) {
-      if (!v && old) this._loadDefaultApprovalMode();
+    currentLanguage() {
+      for (const row of this.sessions) {
+        row.time = window.BoarAiStore.api._formatTime(row.updated_at || row.created_at);
+      }
     },
     // The run-status row lives after the message loop, so it grows the scroll
     // height after the mutation-driven scroll already ran. Re-pin to the bottom
@@ -4354,17 +4380,15 @@ ${SESSION_TOOLBAR_SNIPPET}
     // composer uses the browser's rows="1" intrinsic height (a couple px taller
     // than the scrollHeight autoResize applies), so it visibly shrinks on the
     // first keystroke. Re-normalize whenever the session changes.
-    activeSession() {
+    activeSession(session, previous) {
+      // Restore the configured approval mode when returning to the welcome pane.
+      if (!session && previous) this._loadDefaultApprovalMode();
       this.$nextTick(() => {
         this.autoResize();
         this._watchToolbarWidth();
       });
     }
   },
-  
-  // NEVER call lucide.createIcons in updated() — it rewrites Vue-managed <i>
-  // nodes mid-patch and causes Symbol(_vei) / nextSibling null crashes during stream.
-  updated() {},
   
   beforeUnmount() {
     if (this._toolbarRO) this._toolbarRO.disconnect();
@@ -4827,9 +4851,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       return size + ' B';
     },
 
-    // True when this assistant message is the last reply of its round (the
-    // following message is a user message or nothing). Rounds render ONE copy
-    // button here copying the whole round (user prompt + all replies).
     // True on the round's LAST message (any role except user): the point where
     // the round footer (finished chip / copy / consumption pills) renders.
     // Deliberately role-agnostic — an interrupted or failed round ends on a
@@ -4947,17 +4968,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       return `${date} ${time}`;
     },
 
-    // "Sent at" chip on a user bubble: the persisted message timestamp.
-    messageTimeLabel(message) {
-      const epoch = Date.parse(message?.timestamp || '');
-      return Number.isNaN(epoch) ? '' : this.timeChipLabel(epoch);
-    },
-
-    messageTimeTitle(message) {
-      const epoch = Date.parse(message?.timestamp || '');
-      return Number.isNaN(epoch) ? '' : new Date(epoch).toLocaleString();
-    },
-
     // "Run finished at" chip on the round's last reply. run_finished_at is the
     // terminal stamp the executor writes onto the run's last assistant
     // message; the footer can now sit on a later tool message (interrupted
@@ -4976,16 +4986,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (this.isSessionRunning) return null;
       const parsed = Date.parse(msgs[index]?.timestamp || '');
       return Number.isNaN(parsed) ? null : parsed;
-    },
-
-    roundFinishedLabel(index) {
-      const epoch = this._roundFinishedEpoch(index);
-      return epoch === null ? '' : this.timeChipLabel(epoch);
-    },
-
-    roundFinishedTitle(index) {
-      const epoch = this._roundFinishedEpoch(index);
-      return epoch === null ? '' : new Date(epoch).toLocaleString();
     },
 
     // Copy the displayed text of the whole round: the user prompt followed by
@@ -5254,7 +5254,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       return 'mb-3';
     },
 
-    // Width: user=80%, assistant=75%, tool cards=75% (same width for consistent alignment)
+    // The assistant and standalone tools share a column. Phones need all of it.
     msgWidthClass(msg) {
       // Skill records have no bubble: they are meta rows like the timestamp
       // line and must span the full row, otherwise the shrink-to-fit right
@@ -5265,20 +5265,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       // the textarea's intrinsic ~180px (cramped footer, vertical button text).
       if (msg.role === 'user' && this.editingMessageId === msg.id) return 'w-full max-w-[85%] min-w-0';
       if (msg.role === 'user') return 'max-w-[80%]';
-      if (msg.role === 'tool') return 'max-w-[75%]';
-      if (msg.role === 'assistant') return 'max-w-[75%]';
+      if (msg.role === 'tool' || msg.role === 'assistant') return 'min-w-0 md:max-w-[75%]';
       return 'flex-1 min-w-0';
-    },
-
-    isAssistantStreaming(message, index) {
-      if (!message || message.role !== 'assistant' || message._error) return false;
-      if (!this.isSessionRunning || this.sessionError || this.pendingTools || this.toolExecuting || this.interrupting || this.liveRetryInfo) return false;
-      if (message.tool_calls && message.tool_calls.length) return false;
-      if (message._runId && this._activeRunId && message._runId !== this._activeRunId) return false;
-      for (let i = index + 1; i < this.messages.length; i++) {
-        if (this.messages[i].role === 'assistant') return false;
-      }
-      return true;
     },
 
     showRunActivity() {
@@ -5340,7 +5328,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (!title || defaults.includes(title)) {
         return '(' + (this.t('sessions.emptySession') || 'empty') + ')';
       }
-      return session.title;
+      return String(session.title);
     },
 
     // Which channel/adapter created this session. `webui` sessions get no
@@ -5589,37 +5577,20 @@ ${SESSION_TOOLBAR_SNIPPET}
         return;
       }
       const line = container.scrollTop + container.clientHeight * 0.4;
-      let current = 0;
-      // Rows above the DOM render window have no element: track the last
-      // in-data round index that passed the probe line so a fully-unrendered
-      // old stretch still yields the right current round instead of sticking
-      // at the first rendered one.
-      let lastPassed = -1;
-      let lastPassedId = null;
-      for (let i = 0; i < rounds.length; i++) {
-        const el = container.querySelector(`[data-message-id="${rounds[i].id}"]`);
-        if (!el) continue;
-        if (el.offsetTop <= line) {
-          lastPassed = i;
-          lastPassedId = rounds[i].id;
-        }
+      // Query the bounded DOM window once, not once per round in history.
+      const indices = this.userRoundIndex;
+      let current = -1;
+      for (const row of container.querySelectorAll('.session-message-stack > .session-message-row')) {
+        const round = indices.get(row.dataset.messageId);
+        if (round == null) continue;
+        if (row.offsetTop > line) break;
+        current = round;
       }
-      if (lastPassedId === null) {
-        // No rendered round passed the probe line: the current round is the
-        // newest one that lives above the render window (not in the DOM).
-        // One id→index pass avoids an O(rounds × messages) indexOf loop.
-        const startIdx = this.renderWindowStart;
-        const idxById = new Map();
-        const msgs = this.messages;
-        for (let i = 0; i < msgs.length; i++) idxById.set(msgs[i].id, i);
-        for (let i = rounds.length - 1; i >= 0; i--) {
-          const mIdx = idxById.get(rounds[i].id);
-          if (mIdx !== undefined && mIdx < startIdx) { current = i; break; }
-        }
-      } else {
-        current = lastPassed;
+      // The current user row may precede the first rendered row.
+      for (let i = this.renderWindowStart - 1; current < 0 && i >= 0; i--) {
+        current = indices.get(String(this.messages[i].id)) ?? -1;
       }
-      this.currentRoundIndex = current;
+      this.currentRoundIndex = Math.max(0, current);
     },
     
     async togglePin(session) {
@@ -6454,6 +6425,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         this.selectedModel = newSession.model || null;
         this._applySessionThinkingMode(newSession);
         this.currentAgentName = newSession.agent_name || 'default';
+        this.chatQuery = '';
         this.selectSession(newSession);
         // If WS broadcast is late/missing, ensure list still gets the row once
         setTimeout(() => {
@@ -6481,12 +6453,11 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (!data) return null;
       const id = data.session_id || data.id;
       if (!id) return null;
-      const fmt = window.BoarAiStore?.api?._formatTime;
       return {
         id,
         title: data.title || 'New Session',
         agent_name: data.agent_name || this.currentAgentName || 'default',
-        time: fmt ? fmt.call(window.BoarAiStore.api, data.updated_at) : (data.updated_at || ''),
+        time: window.BoarAiStore.api._formatTime(data.updated_at || data.created_at),
         isPinned: !!(data.pinned ?? data.isPinned),
         isArchived: !!(data.archived ?? data.isArchived),
         messageCount: data.message_count ?? data.messageCount ?? 0,
@@ -7148,8 +7119,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       this.slashPopupVisible = false;
       this.slashFilter = '';
-      this.scrollToBottom(true);
-      
+
       // Create assistant message container
       const assistantMessage = {
         id: `msg_${Date.now()}_temp_ai`,
@@ -7235,7 +7205,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Programmatic scrolls (auto-follow / jump-to-latest) must not re-judge
       // sticky intent nor clear the unread pill: reflow bursts right after a
       // scrollToBottom flipped stick state and made the pill flash for <1s.
-      if (now >= (this._programmaticScrollUntil || 0)) {
+      // Auto-follow runs every 80ms and can otherwise renew its 300ms
+      // suppression forever, even when the user deliberately scrolls up.
+      if (now >= (this._programmaticScrollUntil || 0) || container.scrollTop < this._autoScrollTop - 1) {
+        this._programmaticScrollUntil = 0;
         this._stickToBottom = nearBottom;
         this.showScrollBtn = !nearBottom;
         if (nearBottom && this.renderWindowAnchor != null) {
@@ -7304,6 +7277,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         // message would leave trailing nodes (live run-status pill, padding)
         // below the fold while a run is active.
         container.scrollTop = container.scrollHeight;
+        this._autoScrollTop = container.scrollTop;
       });
     },
 
@@ -7319,23 +7293,10 @@ ${SESSION_TOOLBAR_SNIPPET}
     _followThinkingBody() {
       const container = this.$refs.messagesContainer;
       if (!container) return;
-      const msgs = this.messages;
-      let target = null;
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        const m = msgs[i];
-        if (m.role === 'assistant' && m.thinking && m._thinkOpen && !m._thinkingComplete) {
-          target = m;
-          break;
-        }
-      }
-      if (!target || target._thinkDetached) return;
-      const nodes = container.querySelectorAll('[data-message-id]');
-      for (let i = nodes.length - 1; i >= 0; i--) {
-        if (nodes[i].getAttribute('data-message-id') !== target.id) continue;
-        const body = nodes[i].querySelector('[data-thinking-body]');
-        if (body) body.scrollTop = body.scrollHeight;
-        break;
-      }
+      const target = this.liveThinkingMessage;
+      if (!target || target._thinkDetached || target.id == null) return;
+      const body = container.querySelector('[data-message-id="' + CSS.escape(String(target.id)) + '"] [data-thinking-body]');
+      if (body) body.scrollTop = body.scrollHeight;
     },
 
     // Manual compression trigger
@@ -7532,10 +7493,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       return (md && md.file_change) || null;
     },
     getAttachedFileChange(tc) {
-      const id = tc && tc.id;
-      if (!id) return null;
-      const m = this.messages.find(mm => mm.role === 'tool' && mm.tool_call_id === id);
-      return this.getFileChange(m);
+      return this.getFileChange(this._findToolResultFor(tc));
     },
     // Stored change paths are workspace-RELATIVE; join with the session
     // workspace root for the hover tooltip. Paths already absolute (file
@@ -8177,8 +8135,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     _syncToolExecutingFlag() {
-      const openIds = this._openToolCallIds();
-      if (openIds.length === 0) {
+      if (!this.hasOpenToolCalls) {
         this.toolExecuting = false;
         if (this._runningToolIds) this._runningToolIds.clear();
         return;
@@ -8187,21 +8144,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (this.isSessionRunning) {
         this.toolExecuting = true;
       }
-    },
-
-    _openToolCallIds() {
-      const ids = [];
-      for (const m of this.messages) {
-        if (m.role !== 'assistant' || !m.tool_calls?.length) continue;
-        for (const tc of m.tool_calls) {
-          if (!tc?.id) continue;
-          const hasResult = this.messages.some(
-            (x) => x.role === 'tool' && x.tool_call_id === tc.id,
-          );
-          if (!hasResult) ids.push(tc.id);
-        }
-      }
-      return ids;
     },
 
     async _onWsReconnected() {
@@ -8228,7 +8170,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         this.isSessionRunning
         || this.toolExecuting
         || !!this._activeRunId
-        || this._openToolCallIds().length > 0
+        || this.hasOpenToolCalls
         || !!this.liveRetryInfo;
       // Cold page after refresh: isSessionRunning false until resume succeeds —
       // still probe occasionally so stop button can appear without full remount.
@@ -8244,7 +8186,7 @@ ${SESSION_TOOLBAR_SNIPPET}
           await this._resumeRunStreaming(sid);
         } else {
           // forceLoad when only sticky running (no open tools) so disk + idle heal
-          const force = this.isSessionRunning && this._openToolCallIds().length === 0;
+          const force = this.isSessionRunning && !this.hasOpenToolCalls;
           await this._reconcileActiveRun(sid, { forceLoadMessages: force });
         }
       } finally {
@@ -8256,7 +8198,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (!sessionId || sessionId !== this.activeSession?.id) return;
       if (!window.BoarAiStore?.api) return;
 
-      const openBefore = this._openToolCallIds();
+      const openBefore = this.hasOpenToolCalls;
       let runInfo = null;
       try {
         runInfo = await window.BoarAiStore.api.subscribeToActiveRun(sessionId);
@@ -8270,7 +8212,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         this.isSessionRunning
         || this.toolExecuting
         || !!tracked
-        || openBefore.length > 0;
+        || openBefore;
 
       // No server-side RUNNING/QUEUED run — local UI must go idle.
       // Previously: if tracked was already terminal but _activeRunId lingered,
@@ -8329,7 +8271,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       const wsStreamActive = this._lastWsStreamEventTime > 0
         && (Date.now() - this._lastWsStreamEventTime) < 10000;
       const shouldForce = forceLoadMessages && !wsStreamActive;
-      if (shouldForce || openBefore.length > 0 || this.toolExecuting) {
+      if (shouldForce || openBefore || this.toolExecuting) {
         await this.loadMessages(sessionId, { force: shouldForce });
         this._syncToolExecutingFlag();
       }
@@ -8693,9 +8635,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Resolve the tool-role result message for an assistant tool_call.
     _findToolResultFor(tc) {
       if (!tc || !tc.id) return null;
-      return this.messages.find(
-        (m) => m.role === 'tool' && m.tool_call_id === tc.id
-      ) || null;
+      return this.toolIndex.results.get(tc.id) || null;
     },
 
     // Find the tool name for a tool role message by matching tool_call_id
@@ -8727,14 +8667,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       return this._findToolResultFor(tc)?.content || '';
     },
 
-    // Live (streaming) output tail for a RUNNING tool call, fed by
-    // tool.output WS frames; cleared implicitly when loadMessages rebuilds.
-    getAttachedLiveOutput(tc) {
-      // Touch reactive version so Set-based live tails re-evaluate cards
-      void this._sessionVersion;
-      return (tc && tc._liveOutput) || '';
-    },
-
     /**
      * Status for a tool_call card attached to an assistant message.
      * - Has tool result → success / error / rejected from content
@@ -8760,20 +8692,6 @@ ${SESSION_TOOLBAR_SNIPPET}
 
       // Session still streaming LLM after tools → do NOT keep tools "running"
       return 'rejected';
-    },
-
-    // Hide standalone tool messages when already shown under assistant.tool_calls
-    isToolMsgPairedToAssistant(message) {
-      if (!message || !message.tool_call_id) return false;
-      const idx = this.messages.indexOf(message);
-      for (let i = idx - 1; i >= 0; i--) {
-        const prev = this.messages[i];
-        if (prev.role === 'assistant' && prev.tool_calls) {
-          return prev.tool_calls.some((tc) => tc.id === message.tool_call_id);
-        }
-        if (prev.role === 'user') break;
-      }
-      return false;
     },
 
     // Determine tool card status from result content / flags.

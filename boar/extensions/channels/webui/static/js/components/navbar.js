@@ -7,12 +7,32 @@
  * Uses Lucide Icons for all icons.
  */
 
+// Desktop and mobile share labels and follow the last successful navigation.
+const navigationTabs = {
+  computed: {
+    currentTab() {
+      const name = this.$route.name;
+      return name === 'sessions-detail' ? 'sessions' : name;
+    },
+    tabs() {
+      return [
+        { name: 'dashboard', label: this.t('nav.home'), shortLabel: this.t('nav.shortHome'), icon: 'layout-dashboard' },
+        { name: 'sessions', label: this.t('nav.chat'), icon: 'message-square' },
+        { name: 'tasks', label: this.t('nav.tasks'), icon: 'list-checks' },
+        { name: 'extensions', label: this.t('nav.extensions'), shortLabel: this.t('nav.shortExtensions'), icon: 'puzzle' },
+        { name: 'data', label: this.t('nav.data'), icon: 'database' },
+        { name: 'settings', label: this.t('nav.settings'), icon: 'settings' },
+      ];
+    },
+  },
+};
+
 const NavbarComponent = {
+  mixins: [navigationTabs],
   name: 'Navbar',
   
   template: `
-    <nav class="glass-chrome fixed top-0 left-0 right-0 h-navbar border-b flex items-center px-4 md:px-6 z-[1030] transition-all duration-200"
-         :class="{ 'is-scrolled': isScrolled }">
+    <nav class="glass-chrome fixed top-0 left-0 right-0 h-navbar border-b flex items-center px-4 md:px-6 z-[1030] transition-colors duration-200">
       
       <!-- Logo (matches favicon: peach-pink boar head with warm drop shadow) -->
       <div class="flex items-center gap-2 cursor-pointer select-none group" @click="goToHome">
@@ -46,7 +66,6 @@ const NavbarComponent = {
           </g>
         </svg>
         <span class="text-lg font-bold text-primary tracking-tight hidden sm:inline">BoarAi</span>
-        <span class="text-gray-500 dark:text-gray-400 text-sm hidden sm:inline">|</span>
       </div>
       
       <!-- Navigation Tabs (desktop / tablet).
@@ -57,14 +76,14 @@ const NavbarComponent = {
         <router-link
           v-for="tab in tabs"
           :key="tab.name"
-          :to="tab.path"
+          :to="{ name: tab.name }"
           :title="tab.label"
           :aria-label="tab.label"
           class="relative flex items-center gap-1.5 px-3 py-1.5 rounded-control text-sm font-medium transition-all duration-200 whitespace-nowrap"
           :class="currentTab === tab.name 
             ? 'navbar-tab-active' 
             : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-primary/10 dark:hover:bg-primary/20'"
-          @click="handleTabClick(tab)"
+          @click="showLanguageMenu = false"
         >
           <i :data-lucide="tab.icon" class="w-4 h-4"></i>
           <span class="navbar-tab-label">{{ tab.label }}</span>
@@ -100,10 +119,10 @@ const NavbarComponent = {
         <!-- Language Switcher (@click.stop avoids document outside-handler closing on open) -->
         <div class="relative language-switcher" @click.stop>
           <button type="button"
-                  @click.stop="toggleLanguageMenu"
+                  @click.stop="showLanguageMenu = !showLanguageMenu"
                   class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 hover:bg-gray-100 dark:hover:bg-gray-800"
                   :class="showLanguageMenu ? 'bg-gray-100 dark:bg-gray-800' : ''"
-                  :aria-expanded="showLanguageMenu ? 'true' : 'false'">
+                  :aria-label="currentLanguageLabel" :aria-expanded="showLanguageMenu">
             <i data-lucide="globe" class="w-4 h-4"></i>
             <span class="hidden sm:inline">{{ currentLanguageLabel }}</span>
             <i data-lucide="chevron-down" class="w-3 h-3"></i>
@@ -150,9 +169,7 @@ const NavbarComponent = {
   
   data() {
     return {
-      isScrolled: false,
       showLanguageMenu: false,
-      currentTab: 'dashboard',
       theme: window.BoarTheme.getPreference(),
       resolvedThemeState: window.BoarTheme.getResolved(),
       languages: [
@@ -163,60 +180,6 @@ const NavbarComponent = {
   },
   
   computed: {
-    activeTab() {
-      const route = this.$route;
-      if (route) {
-        const name = route.name || '';
-        if (name === 'sessions' || name === 'sessions-detail') return 'sessions';
-        const tab = this.tabs.find(t => t.name === name);
-        return tab ? tab.name : 'dashboard';
-      }
-      return 'dashboard';
-    },
-    
-    tabs() {
-      // Depend on currentLanguage to trigger re-computation on language change
-      const lang = this.currentLanguage;
-      return [
-        { 
-          name: 'dashboard', 
-          label: this.t('nav.home'), 
-          icon: 'layout-dashboard', 
-          path: '/dashboard'
-        },
-        { 
-          name: 'sessions', 
-          label: this.t('nav.chat'), 
-          icon: 'message-square', 
-          path: '/sessions'
-        },
-        { 
-          name: 'tasks', 
-          label: this.t('nav.tasks'), 
-          icon: 'list-checks', 
-          path: '/tasks'
-        },
-        { 
-          name: 'extensions', 
-          label: this.t('nav.extensions'), 
-          icon: 'puzzle', 
-          path: '/extensions'
-        },
-        { 
-          name: 'data', 
-          label: this.t('nav.data'), 
-          icon: 'database', 
-          path: '/data'
-        },
-        { 
-          name: 'settings', 
-          label: this.t('nav.settings'), 
-          icon: 'settings', 
-          path: '/settings'
-        }
-      ];
-    },
-    
     currentLanguageLabel() {
       const lang = this.languages.find(l => l.code === this.currentLanguage);
       return lang ? lang.label : 'English';
@@ -254,32 +217,17 @@ const NavbarComponent = {
     }
   },
   
-  watch: {
-    '$route'(to) {
-      this.currentTab = this.activeTab;
-    }
-  },
-  
   mounted() {
-    this.currentTab = this.activeTab;
-    
-    // Theme is owned by BoarTheme (applied early); just sync local state
-    this.theme = window.BoarTheme.getPreference();
-    window.BoarTheme.apply(this.theme);
-    
-    window.addEventListener('scroll', this.handleScroll);
     document.addEventListener('click', this.handleClickOutside);
     window.addEventListener('theme-changed', this.handleThemeChange);
     // Lazy update discovery on every shell load (page refresh / post-unlock):
     // the server's 2h checker TTL bounds the real network rate.
     if (window.BoarAiStore) window.BoarAiStore.actions.refreshUpdateStatus();
-    // language-changed listener + currentLanguage provided by global I18nMixin
   },
   
   // Icons hydrate automatically via app.js MutationObserver.
 
   beforeUnmount() {
-    window.removeEventListener('scroll', this.handleScroll);
     document.removeEventListener('click', this.handleClickOutside);
     window.removeEventListener('theme-changed', this.handleThemeChange);
   },
@@ -291,37 +239,22 @@ const NavbarComponent = {
       this.resolvedThemeState = detail.resolved || window.BoarTheme.getResolved();
     },
     
-    handleScroll() {
-      this.isScrolled = window.scrollY > 10;
+    // The switcher stops click propagation, so any document click is outside.
+    handleClickOutside() {
+      if (this.showLanguageMenu) this.showLanguageMenu = false;
     },
-    
-    handleClickOutside(event) {
-      // Close language menu when clicking outside (ignore while just opened)
-      if (this._langMenuIgnoreOutside) return;
-      const languageMenu = this.$el.querySelector('.language-switcher');
-      if (languageMenu && !languageMenu.contains(event.target)) {
-        this.showLanguageMenu = false;
-      }
-    },
-    
+
     goToHome() {
       const homepage = localStorage.getItem('boarai-homepage') || 'dashboard';
       this.$router.push({ name: homepage });
-      this.currentTab = homepage;
     },
 
     goToPendingApproval() {
       const pa = window.BoarAiStore ? window.BoarAiStore.state.pendingApprovals : {};
       const firstId = Object.keys(pa)[0];
       if (firstId) {
-        this.currentTab = 'sessions';
         this.$router.push({ name: 'sessions-detail', params: { id: firstId } });
       }
-    },
-    
-    handleTabClick(tab) {
-      this.currentTab = tab.name;
-      this.showLanguageMenu = false;
     },
 
     // The update badge's own click: straight to Settings → About. The badge
@@ -330,36 +263,18 @@ const NavbarComponent = {
       this.$router.push({ path: '/settings', query: { tab: 'about' } });
     },
     
-    toggleLanguageMenu() {
-      const next = !this.showLanguageMenu;
-      this.showLanguageMenu = next;
-      // Opening: ignore the same-tick document click that opened the menu
-      if (next) {
-        this._langMenuIgnoreOutside = true;
-        this.$nextTick(() => {
-          setTimeout(() => { this._langMenuIgnoreOutside = false; }, 0);
-        });
-      }
-    },
-    
     async setLanguage(langCode) {
       this.showLanguageMenu = false;
       if (!window.i18n) return;
       try {
         await window.i18n.setLanguage(langCode);
-        // currentLanguage updates via global I18nMixin listener; icons hydrate
-        // automatically via app.js MutationObserver.
       } catch (error) {
         console.error('Failed to set language:', error);
       }
     },
     
     toggleTheme() {
-      const result = window.BoarTheme.toggle();
-      this.theme = result.preference;
-      this.resolvedThemeState = result.resolved;
-      // Defensive re-apply in case another listener raced
-      window.BoarTheme.apply(result.preference);
+      window.BoarTheme.toggle();
     }
   }
 };

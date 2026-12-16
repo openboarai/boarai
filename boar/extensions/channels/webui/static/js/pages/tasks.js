@@ -134,7 +134,7 @@ const PERIODIC_FIELD_GROUPS = [
 const TasksPage = {
   name: 'TasksPage',
   template: `
-<div class="max-w-7xl mx-auto px-4 py-6 animate-fade-in">
+<div class="page-shell animate-fade-in">
   <!-- Phones stack the title and the action group: side by side the title
        wrapped to two lines and the subtitle to three. -->
   <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
@@ -143,14 +143,10 @@ const TasksPage = {
       <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ t('tasks.subtitle') }}</p>
     </div>
     <div class="flex flex-wrap items-center gap-3 sm:shrink-0">
-      <button @click="loadTasks" class="flex items-center gap-2 px-3 py-2 text-sm text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors">
-        <i data-lucide="refresh-cw" class="w-4 h-4" :class="{'animate-spin':loading}"></i>
-        <span>{{ t('common.refresh') }}</span>
-      </button>
-      <button @click="openCreateModal()" class="flex items-center gap-2 px-4 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors shadow-sm shadow-primary/30">
-        <i data-lucide="plus" class="w-4 h-4"></i>
-        <span class="text-sm font-medium">{{ t('tasks.createTask') }}</span>
-      </button>
+      <base-button variant="secondary" icon="refresh-cw" :loading="loading" @click="loadTasks">
+        {{ t('common.refresh') }}
+      </base-button>
+      <base-button icon="plus" @click="openCreateModal()">{{ t('tasks.createTask') }}</base-button>
     </div>
   </div>
 
@@ -171,7 +167,7 @@ const TasksPage = {
     </div>
   </div>
 
-  <div v-if="loading" class="text-center py-12">
+  <div v-if="loading && !tasks.length" class="text-center py-12">
     <i data-lucide="loader-2" class="w-8 h-8 animate-spin text-primary mx-auto"></i>
     <p class="mt-3 text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
   </div>
@@ -482,7 +478,7 @@ const TasksPage = {
 
   data() {
     return {
-      loading: false,
+      loading: true,
       showModal: false,
       searchQuery: '',
       activeKindFilter: 'all',
@@ -734,7 +730,8 @@ const TasksPage = {
       this.formData = defaultForm();
     },
 
-    async openCreateModal() {
+    openCreateModal() {
+      this._editRequest = null;
       this.resetForm();
       this.showModal = true;
       this.loadModelsForPicker();
@@ -755,11 +752,15 @@ const TasksPage = {
     },
 
     async openEditModal(task) {
-      let full = task;
-      try {
-        full = await BoarAiStore.api.getTask(task.task_id) || task;
-      } catch (e) { /* use list row */ }
-
+      // Fetch independent lists alongside details. A newer edit/create wins.
+      const request = this._editRequest = Symbol();
+      const [details] = await Promise.all([
+        BoarAiStore.api.getTask(task.task_id).catch(() => null),
+        this.loadSessionsForPicker(),
+        this.loadModelsForPicker(),
+      ]);
+      if (request !== this._editRequest) return;
+      const full = details || task;
       const s = full.schedule || {};
       let runAt = '';
       if (s.next_run_at) {
@@ -800,9 +801,6 @@ const TasksPage = {
         ? this.validateInterval(this.formData.schedule_interval) : null;
       this.cronValid = this.formData.schedule_cron
         ? this.validateCron(this.formData.schedule_cron) : null;
-      await this.loadSessionsForPicker();
-      // Await model picker so a saved model name is shown once the dropdown fills in.
-      await this.loadModelsForPicker();
       this.showModal = true;
     },
 
@@ -822,13 +820,16 @@ const TasksPage = {
     },
 
     async loadTasks() {
+      const request = this._listRequest = Symbol();
       this.loading = true;
       try {
-        this.tasks = await BoarAiStore.api.getTasks();
+        const tasks = await BoarAiStore.api.getTasks();
+        if (request === this._listRequest) this.tasks = tasks;
       } catch (e) {
+        if (request !== this._listRequest) return;
         BoarAiStore.actions.error(window.i18n?.t('notifications.loadTasksFailed') || 'Failed to load tasks');
       } finally {
-        this.loading = false;
+        if (request === this._listRequest) this.loading = false;
       }
     },
 

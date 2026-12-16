@@ -41,7 +41,7 @@
 
   /* ── Neutral ramp: cool slate ───────────────────────────────────────────
    * Replaces the warm grey Tailwind shipped with. Tailwind's `gray` family
-   * resolves here, so every bg-gray-*/text-gray-*/border-gray-* utility in
+   * resolves here, so every gray background, text and border utility in
    * the templates is retinted at once. Dark mode keeps using a DIFFERENT
    * shade number per surface (bg-gray-50 dark:bg-gray-700), so a single
    * ramp only has to be luminance-correct, not role-aware. */
@@ -105,12 +105,12 @@
   --text-hint: #94a3b8;
 
   /* ── Canvas & surfaces ────────────────────────────────────────────────── */
-  --bg-canvas: #f3f7fb;
-  /* Two soft radial washes painted on the canvas: thebreathing" depth of a
+  --bg-canvas: #f7f8fa;
+  /* Two soft radial washes painted on the canvas: the depth of a
    * glass UI comes from light behind the panes, not from blurring them. */
   --bg-ambient-glow:
-    radial-gradient(circle at 12% 8%, rgb(147 197 253 / 0.26), transparent 42%),
-    radial-gradient(circle at 88% 14%, rgb(103 232 249 / 0.18), transparent 44%);
+    radial-gradient(circle at 12% 8%, rgb(147 197 253 / 0.10), transparent 42%),
+    radial-gradient(circle at 88% 14%, rgb(103 232 249 / 0.06), transparent 44%);
 
   --surface-glass: rgb(255 255 255 / 0.72);
   --surface-glass-subtle: rgb(255 255 255 / 0.54);
@@ -161,14 +161,14 @@
     0 1px 2px rgb(15 23 42 / 0.04);
 
   /* ── Radii ────────────────────────────────────────────────────────────── */
-  --radius-card: 16px;
+  --radius-card: 14px;
   --radius-control: 10px;
   --radius-pill: 999px;
   --border-radius-md: 8px;
 
   /* ── Chrome geometry ──────────────────────────────────────────────────── */
   --navbar-height: 52px;
-  --statusbar-height: 40px;
+  --statusbar-height: 32px;
   --sidebar-width: 280px;
   --content-max-width: 1440px;
   --session-column: clamp(680px, 94%, 1560px);
@@ -241,14 +241,14 @@ html.dark {
   --text-disabled: #64748b;
   --text-hint: #64748b;
 
-  --bg-canvas: #0b1220;
+  --bg-canvas: #101114;
   --bg-ambient-glow:
-    radial-gradient(circle at 12% 6%, rgb(37 99 235 / 0.18), transparent 44%),
-    radial-gradient(circle at 90% 12%, rgb(14 116 144 / 0.14), transparent 46%);
+    radial-gradient(circle at 12% 6%, rgb(37 99 235 / 0.09), transparent 44%),
+    radial-gradient(circle at 90% 12%, rgb(14 116 144 / 0.06), transparent 46%);
 
   --surface-glass: rgb(23 35 54 / 0.72);
   --surface-glass-subtle: rgb(23 35 54 / 0.54);
-  --surface-solid: #131f33;
+  --surface-solid: #191b20;
   --surface-solid-muted: #172337;
   --surface-hover: rgb(96 165 250 / 0.08);
   --accent-soft: rgb(96 165 250 / 0.14);

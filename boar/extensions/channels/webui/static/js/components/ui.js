@@ -263,7 +263,7 @@
            with no way to reach the last tabs. Desktop content still fits, so
            w-fit + mx-auto keeps the centred pill look there. -->
       <nav class="flex items-center justify-start md:justify-center gap-1 p-1 bg-gray-100 dark:bg-gray-800 rounded-xl w-fit max-w-full mx-auto overflow-x-auto">
-        <button v-for="tab in tabs" :key="tab.id" type="button"
+        <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="modelValue === tab.id"
                 @click="$emit('update:modelValue', tab.id)"
                 class="shrink-0 whitespace-nowrap px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5"
                 :class="modelValue === tab.id

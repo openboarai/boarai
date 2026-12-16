@@ -16,20 +16,12 @@ const StatusbarComponent = {
            single readout (latency) plus this colour dot, so the "WS /
            CONNECTED" wording is desktop-only. -->
       <div class="flex items-center gap-1.5 px-1 sm:px-2 py-0.5 sm:py-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 cursor-default transition-colors duration-150">
-        <span class="relative flex h-2 w-2 shrink-0">
-          <span class="absolute inline-flex h-full w-full rounded-full opacity-75"
-                :class="{
-                  'bg-mint animate-ping': connectionStatus === 'connected',
-                  'bg-error': connectionStatus === 'disconnected',
-                  'bg-sun animate-pulse': connectionStatus === 'connecting'
-                }"></span>
-          <span class="relative inline-flex rounded-full h-2 w-2"
-                :class="{
-                  'bg-mint': connectionStatus === 'connected',
-                  'bg-error': connectionStatus === 'disconnected',
-                  'bg-sun': connectionStatus === 'connecting'
-                }"></span>
-        </span>
+        <span class="h-2 w-2 shrink-0 rounded-full" :title="connectionStatusText"
+              :class="{
+                'bg-mint': connectionStatus === 'connected',
+                'bg-error': connectionStatus === 'disconnected',
+                'bg-sun animate-pulse': connectionStatus === 'connecting'
+              }"></span>
         <span class="text-gray-500 dark:text-gray-400 hidden sm:inline">{{ t('statusbar.ws') }}</span>
         <span class="font-medium whitespace-nowrap hidden sm:inline"
               :class="{
@@ -107,9 +99,6 @@ const StatusbarComponent = {
       serverUptime: '--',
       serverMemory: '--',
       wsConnections: 0,
-      statsInterval: null,
-      uptimeInterval: null,
-      _serverStartSec: 0,
     };
   },
   
@@ -136,18 +125,10 @@ const StatusbarComponent = {
   },
   
   mounted() {
-    this.initialize();
-    this.startUptimeTimer();
-    this.startStatsTimer();
-    // A sample taken while the tab is hidden measures the browser's background
-    // throttling, not the server (the 30s timer fires late and the round-trip
-    // spans the whole hidden window). Re-probe as soon as the tab is visible
-    // again so the readout shows a real value right after switching back.
-    this._onVisibility = () => {
-      if (!document.hidden) this.updateStats();
-    };
-    document.addEventListener('visibilitychange', this._onVisibility);
-    // language-changed listener + currentLanguage provided by global I18nMixin
+    this._desktop = window.matchMedia('(min-width: 768px)');
+    this._desktop.addEventListener('change', this.syncUptime);
+    document.addEventListener('visibilitychange', this.syncTimers);
+    this.syncTimers();
     // Reactively track WS connection status
     if (window.BoarAiStore && window.BoarAiStore.state) {
       this._onConnectionChangeStore = (status) => {
@@ -170,12 +151,10 @@ const StatusbarComponent = {
   // re-renders every second (uptime tick) — no full-page icon scans needed.
 
   beforeUnmount() {
-    this.stopUptimeTimer();
-    this.stopStatsTimer();
-    if (this._onVisibility) {
-      document.removeEventListener('visibilitychange', this._onVisibility);
-      this._onVisibility = null;
-    }
+    clearInterval(this._uptimeTimer);
+    clearInterval(this._statsTimer);
+    this._desktop.removeEventListener('change', this.syncUptime);
+    document.removeEventListener('visibilitychange', this.syncTimers);
     const state = window.BoarAiStore && window.BoarAiStore.state;
     if (state && state._onConnectionChange === this._onConnectionChangeStore) {
       state._onConnectionChange = null;
@@ -186,62 +165,37 @@ const StatusbarComponent = {
   },
   
   methods: {
-    initialize() {
-      this.syncConnectionStatus();
-      // Latency ping immediately; metrics come from the broadcast snapshot
-      // (seeded in mounted) or the stale-snapshot self-heal in updateStats.
+    syncTimers() {
+      this.syncUptime();
+      clearInterval(this._statsTimer);
+      if (document.hidden) return;
       this.updateStats();
+      this._statsTimer = setInterval(this.updateStats, 30000);
     },
-    
+
+    // The phone layout hides uptime. Don't render a new value every second
+    // unless it is on screen. Resume from the server start time, not a counter.
+    syncUptime() {
+      clearInterval(this._uptimeTimer);
+      if (document.hidden || !this._desktop.matches) return;
+      this.tickUptime();
+      this._uptimeTimer = setInterval(this.tickUptime, 1000);
+    },
+
     syncConnectionStatus() {
       if (window.BoarAiStore && window.BoarAiStore.state) {
         this.connectionStatus = window.BoarAiStore.state.connectionStatus || 'disconnected';
       }
     },
     
-    startUptimeTimer() {
-      this.uptimeInterval = setInterval(() => {
-        if (document.hidden) return;
-        this.tickUptime();
-      }, 1000);
-    },
-    
-    stopUptimeTimer() {
-      if (this.uptimeInterval) {
-        clearInterval(this.uptimeInterval);
-        this.uptimeInterval = null;
-      }
-    },
-    
     tickUptime() {
-      if (this._serverStartSec <= 0) return;
-      const elapsed = Math.floor(Date.now() / 1000) - this._serverStartSec;
-      const hours = Math.floor(elapsed / 3600);
-      const minutes = Math.floor((elapsed % 3600) / 60);
-      const seconds = elapsed % 60;
-      if (hours > 0) {
-        this.serverUptime = [hours.toString().padStart(2, '0'), minutes.toString().padStart(2, '0'), seconds.toString().padStart(2, '0')].join(':');
-      } else {
-        this.serverUptime = [minutes.toString().padStart(2, '0'), seconds.toString().padStart(2, '0')].join(':');
-      }
+      if (!this._serverStartSec) return;
+      const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - this._serverStartSec));
+      const parts = [Math.floor(elapsed / 60) % 60, elapsed % 60];
+      if (elapsed >= 3600) parts.unshift(Math.floor(elapsed / 3600));
+      this.serverUptime = parts.map(value => String(value).padStart(2, '0')).join(':');
     },
-    
-    startStatsTimer() {
-      this.statsInterval = setInterval(() => {
-        // Skip background tabs: the readout is invisible there, and a hidden
-        // tab polling every 30s is pure waste (and wakes the radio on mobile).
-        if (document.hidden) return;
-        this.updateStats();
-      }, 30000);
-    },
-    
-    stopStatsTimer() {
-      if (this.statsInterval) {
-        clearInterval(this.statsInterval);
-        this.statsInterval = null;
-      }
-    },
-    
+
     async updateStats() {
       this.syncConnectionStatus();
       // Latency: a zero-aggregation WS ping (the old probe shipped the whole
@@ -326,6 +280,7 @@ const StatusbarComponent = {
       if (data.server) {
         // Store server start time for local uptime ticking
         this._serverStartSec = Math.floor(Date.now() / 1000) - (data.server.uptime_sec || 0);
+        if (!document.hidden && this._desktop.matches) this.tickUptime();
         this.serverMemory = data.server.memory_mb > 0
           ? this.formatMemory(data.server.memory_mb)
           : '--';

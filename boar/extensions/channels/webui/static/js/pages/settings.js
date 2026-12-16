@@ -11,15 +11,18 @@ const SettingsPage = {
   name: 'SettingsPage',
   
   template: `
-    <div class="max-w-7xl mx-auto px-4 py-6 animate-fade-in">
+    <div class="settings-layout page-shell animate-fade-in">
       <!-- Secondary Navigation -->
       <div class="mb-6">
         <tab-bar :model-value="activeTab" :tabs="tabs"
                  @update:model-value="switchSettingsTab"></tab-bar>
       </div>
 
-      <!-- Tab Content -->
-      <div class="space-y-4">
+      <!-- Keep form defaults read-only until the initial values arrive. -->
+      <div v-if="loadingTabs[activeTab]" role="status" :aria-label="t('common.loading')" class="py-12 text-center">
+        <i data-lucide="loader-2" class="w-6 h-6 animate-spin text-primary mx-auto"></i>
+      </div>
+      <div v-else class="space-y-4">
         
         <!-- Providers Tab -->
         <div v-if="activeTab === 'providers'" class="space-y-4">
@@ -35,7 +38,7 @@ const SettingsPage = {
                  columns and scroll the provider list sideways. -->
             <div class="flex flex-col lg:flex-row gap-3 sm:gap-4">
               <!-- Column 1: provider list -->
-              <div class="w-full lg:w-56 xl:w-64 shrink-0">
+              <div class="w-full provider-rail lg:w-56 shrink-0">
                 <div v-if="providers.length === 0"
                      class="px-3 py-6 text-center border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
                   <p class="text-sm ${UiClasses.statLabel}">{{ t('settings.noProviders') || 'No providers configured yet' }}</p>
@@ -81,7 +84,7 @@ const SettingsPage = {
               <template v-else>
               <!-- Column 2: the draft model list (moved out of the form so the
                    card stays short; bounded height with its own scroll) -->
-              <div class="w-full lg:w-64 xl:w-80 shrink-0 border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-3 xl:pl-4">
+              <div class="w-full model-rail lg:w-64 shrink-0 border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-3 xl:pl-4">
                 <div class="flex items-center justify-between gap-2 mb-2">
                   <span class="text-xs font-medium text-gray-600 dark:text-gray-300 truncate">
                     {{ t('settings.supportedModels') || 'Supported Models' }}
@@ -407,7 +410,7 @@ const SettingsPage = {
                   <div class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.language') }}</div>
                   <div class="text-xs ${UiClasses.statLabel}">{{ t('settings.selectLanguage') }}</div>
                 </div>
-                <select v-model="language" @change="applyLanguage"
+                <select :value="currentLanguage" @change="applyLanguage($event.target.value)"
                         class="px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300">
                   <option value="en">{{ t('common.english') }}</option>
                   <option value="zh">{{ t('common.chinese') }}</option>
@@ -453,9 +456,8 @@ const SettingsPage = {
           <card-section icon="settings-2" :title="t('settings.general') || 'General'">
             <div class="space-y-4">
               <div>
-                <label class="text-sm font-medium text-gray-700 dark:text-gray-300 block mb-1.5">{{ t('settings.serverUrl') }}</label>
-                <input type="text" value="http://localhost:26620" 
-                       class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary">
+                <label for="server-origin" class="${UiClasses.label} mb-1.5">{{ t('settings.serverUrl') }}</label>
+                <input id="server-origin" type="text" readonly :value="serverOrigin" class="${UiClasses.input}">
               </div>
               <div class="flex items-center justify-between">
                 <div>
@@ -1080,9 +1082,10 @@ const SettingsPage = {
   
   data() {
     return {
+      loadingTabs: {},
+      serverOrigin: window.location.origin,
       activeTab: localStorage.getItem('boarai-tab-settings') || 'appearance',
       theme: localStorage.getItem('boarai-theme') || 'light',
-      language: window.i18n.getCurrentLanguage(),
       homepage: localStorage.getItem('boarai-homepage') || 'dashboard',
       // Browser-tab title (server-side webui config, not localStorage: every
       // device visiting this instance should see the same title).
@@ -1158,15 +1161,6 @@ const SettingsPage = {
       notesLoading: false,
       showUpdateNotes: false,
       notesLoadedFor: '',
-      tabs: [
-        { id: 'providers', label: 'Providers' },
-        { id: 'appearance', label: 'Appearance' },
-        { id: 'sessions', label: 'Sessions' },
-        { id: 'general', label: 'General' },
-        { id: 'security', label: 'Security' },
-        { id: 'advanced', label: 'Advanced' },
-        { id: 'about', label: 'About' }
-      ],
       // Provider management — master/detail: '' = nothing open, 'edit' = an
       // existing provider is loaded into the form, 'new' = blank add form.
       providers: [],
@@ -1213,31 +1207,15 @@ const SettingsPage = {
     };
   },
   
+  beforeMount() {
+    this._initCapStates();
+    const tab = this.$route?.query?.tab;
+    if (this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
+    else this.loadSettingsTab(this.activeTab);
+  },
+
   mounted() {
     document.addEventListener('click', this._onCapDocClick);
-    // Deep link (?tab=about, used by the navbar update badge): land directly
-    // on the requested tab instead of the remembered one.
-    const qTab = this.$route && this.$route.query && this.$route.query.tab;
-    if (qTab && this.tabs.some(x => x.id === qTab)) {
-      this.activeTab = qTab;
-      localStorage.setItem('boarai-tab-settings', qTab);
-    }
-    // Initialize tab labels based on current language
-    this.updateTabLabels();
-    this._initCapStates();
-    // Load providers
-    this.loadProviders();
-    // Load security config and audit log
-    this.loadSecurityConfig();
-    this.loadAuditLog();
-    // Load the access gate state (key policy + signed-in devices)
-    this.loadAccess();
-    // Load session settings (compression threshold)
-    this.loadCompressionThreshold();
-    // Load the configured browser-tab title (webui extension config)
-    this.loadSiteTitle();
-    // Online update: status once + live worker events (bus → WS mirror)
-    this.loadUpdateStatus();
     if (window.BoarAiStore) {
       window.BoarAiStore.onUpdateEvent = (type, payload) => this.onUpdateEvent(type, payload);
     }
@@ -1246,6 +1224,10 @@ const SettingsPage = {
   // Icons hydrate automatically via app.js MutationObserver.
 
   watch: {
+    // The update badge may deep-link to About while Settings is already mounted.
+    '$route.query.tab'(tab) {
+      if (this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
+    },
     'form.provider_type'() {
       this.form.fetched_models = [];
     },
@@ -1265,6 +1247,10 @@ const SettingsPage = {
   },
   
   computed: {
+    tabs() {
+      return ['providers', 'appearance', 'sessions', 'general', 'security', 'advanced', 'about']
+        .map(id => ({ id, label: this.t('settings.' + id) }));
+    },
     /** Lifetime labels for the access card; re-derived on language change. */
     accessTtlOptions() {
       return this.accessTtlSeconds.map((seconds) => ({
@@ -1407,29 +1393,27 @@ const SettingsPage = {
     switchSettingsTab(tabId) {
       this.activeTab = tabId;
       localStorage.setItem('boarai-tab-settings', tabId);
+      this.loadSettingsTab(tabId);
     },
 
-    // I18nMixin updates currentLanguage; the dropdown field and tab labels
-    // are the only settings-specific derived state.
-    onLanguageChanged() {
-      this.language = this.currentLanguage;
-      this.updateTabLabels();
+    async loadSettingsTab(tab) {
+      // Missing = not opened, true = pending, false = initialized. Never reload drafts on return.
+      if (tab in this.loadingTabs) return;
+      this.loadingTabs[tab] = true;
+      try {
+        if (tab === 'providers') await this.loadProviders();
+        if (tab === 'appearance') await this.loadSiteTitle();
+        if (tab === 'sessions') await this.loadCompressionThreshold();
+        if (tab === 'security') {
+          this.loadAuditLog(); // independent read-only list with its own loading state
+          await Promise.all([this.loadSecurityConfig(), this.loadAccess()]);
+        }
+        if (tab === 'about') this.loadUpdateStatus();
+      } finally {
+        this.loadingTabs[tab] = false;
+      }
     },
-    
-    updateTabLabels() {
-      // Note: no `icon` fields — TabBar renders icons via data-lucide (lucide
-      // names). These tabs intentionally stay text-only.
-      this.tabs = [
-        { id: 'providers', label: this.t('settings.providers') || 'Providers' },
-        { id: 'appearance', label: this.t('settings.appearance') || 'Appearance' },
-        { id: 'sessions', label: this.t('settings.sessions') || 'Sessions' },
-        { id: 'general', label: this.t('settings.general') || 'General' },
-        { id: 'security', label: this.t('settings.security') || 'Security' },
-        { id: 'advanced', label: this.t('settings.advanced') || 'Advanced' },
-        { id: 'about', label: this.t('settings.about') || 'About' }
-      ];
-    },
-    
+
     handleThemeChange() {
       // BoarTheme is the single source of truth (DOM + storage + event)
       if (window.BoarTheme) {
@@ -1726,7 +1710,8 @@ const SettingsPage = {
       // Best-effort live mirror (update.* bus events → WS). Only reachable
       // until the worker stops this server; REST polling below is the
       // authoritative channel across the restart.
-      if (!this.updateStatus) return;
+      // Worker events can arrive before About is first opened.
+      if (!this.updateStatus) this.updateStatus = {};
       if (type === 'update.progress') {
         this.updateStatus.worker = payload;
         this.updateStatus.worker_active = true;
@@ -2085,10 +2070,10 @@ const SettingsPage = {
       } catch (e) { return isoStr; }
     },
     
-    async applyLanguage() {
+    async applyLanguage(language) {
       if (window.i18n) {
         try {
-          await window.i18n.setLanguage(this.language);
+          await window.i18n.setLanguage(language);
         } catch (error) {
           console.error('Failed to set language:', error);
         }

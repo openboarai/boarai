@@ -17,16 +17,11 @@ body {
  * .glass-chrome in glass.css. Only geometry/edge shadow is set here: an
  * opaque background would defeat the glass and hide the canvas glow. */
 #app nav.fixed.top-0 {
-  border-color: var(--border-glass);
+  /* A pure-white highlight edge (--border-glass) is invisible against the light
+     canvas, so the bar had no visible seam. Use the same divider token as the
+     sidebar/header (--ui-border) so every chrome edge reads consistently. */
+  border-color: var(--ui-border);
   box-shadow: 0 1px 2px rgb(15 23 42 / 0.035);
-}
-
-#app nav.fixed.top-0 a[aria-current="page"] {
-  /* Filled active tab. Uses --primary-fill (a deeper 600) instead of the
-   * brightened dark-mode accent, which left white text at 2.5:1. */
-  background: var(--primary-fill);
-  color: var(--on-primary-fill);
-  box-shadow: 0 2px 5px rgb(var(--primary-rgb) / 0.18);
 }
 
 #app main {
@@ -34,6 +29,8 @@ body {
 }
 
 #app main button.bg-primary.text-white {
+  background-color: var(--primary-fill);
+  color: var(--on-primary-fill);
   background-image: none;
   box-shadow: 0 1px 2px rgb(var(--primary-rgb) / 0.16);
   transition: background-color 140ms ease, box-shadow 140ms ease;
@@ -58,7 +55,7 @@ body {
 
 /* Status strip: material from .glass-chrome, geometry here. */
 #app footer.fixed.bottom-0 {
-  border-color: var(--border-glass);
+  border-color: var(--ui-border);
 }
 
 /* Session workspace.
@@ -165,54 +162,24 @@ body {
   overflow-wrap: anywhere;
 }
 
-.session-assistant-message {
-  /* Prose measure, not column width: the reply body stays capped in ch so a
-     wide pane does not turn a paragraph into a 130-character line, while
-     100% keeps it inside the bubble wrapper on narrow panes. */
-  max-width: min(100%, 92ch);
-  line-height: 1.75;
-  /* One inset for every assistant message in a round (avatar + name header,
-     thinking toggle, tool cards, reply text). A round renders as several rows,
-     so padding only on the row that happened to have reply text left the other
-     rows 16px to the left and made the header look detached. */
-  padding-inline: 16px;
-}
-
-/* Standalone (unpaired) tool cards — rejected/orphan tool results and cold
-   windows whose assistant fell outside the loaded page — render in their own
-   row. Give them the SAME inset and prose cap as .session-assistant-message
-   or they sit 16px left of (and wider than) the paired cards beside them. */
+/* Align reply text, tool cards, avatar and footer at all viewport widths. */
+.session-messages { --reply-inset: 16px; }
+.session-assistant-message,
 .session-tool-standalone {
   max-width: min(100%, 92ch);
-  padding-inline: 16px;
-  box-sizing: border-box;
 }
-
-/* Round footer (finished chip + copy + consumption pills) renders at row
-   level on the round's last message; same inset as the assistant column so
-   the chips line up with the reply text and tool cards above them. */
+.session-assistant-message,
+.session-tool-standalone,
+.session-assistant-header,
 .session-round-footer {
-  padding-inline: 16px;
-  box-sizing: border-box;
+  padding-inline: var(--reply-inset);
 }
-
-/* Replies render as plain prose on the canvas (no bubble, tint or border) so
-   the avatar + name header and the text read as one block.
-
-   Avatar + agent name, pinned as one unit at the top of a round. The avatar
-   carries the primary tint so the round has a visible anchor even when the
-   reply is a plain paragraph with no card behind it. */
 .session-assistant-header {
   display: flex;
   align-items: center;
   gap: 10px;
-  /* Row-level label: same 75% body width, same 16px inset as
-     .session-assistant-message, so the avatar lines up with the reply text
-     while the header stays a sibling of the message div (not inside it). */
   width: 100%;
   max-width: 75%;
-  padding-inline: 16px;
-  box-sizing: border-box;
 }
 
 .session-assistant-avatar {
@@ -598,7 +565,8 @@ html.dark .session-assistant-name {
 .session-composer textarea,
 .session-welcome-composer textarea {
   border-color: var(--ui-border) !important;
-  border-radius: 10px !important;
+  border-radius: var(--radius-control) !important;
+  font-size: 0.9375rem;
   background: var(--ui-surface-muted) !important;
   transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
 }
@@ -701,10 +669,7 @@ html.dark .session-assistant-name {
  *   1023.98px — drawer/panel form factor + touch affordances
  *    767.98px — vertical chrome heights (status bar / bottom nav / safe area)
  *
- * Geometry note: the top bar height is --navbar-height (52px, mirrored by the
- * Tailwind `spacing.navbar` entry so h-navbar/pt-navbar agree) and the status
- * bar is --statusbar-height (40px). Both are read from variables.css — never
- * hardcode the number here, or the drawer and the viewport math drift apart.
+ * Desktop geometry is defined in variables.css and read by Tailwind.
  * The phone overrides below are the single source for the bottom chrome.
  * ------------------------------------------------------------------------- */
 @media (max-width: 1023.98px) {
@@ -833,22 +798,12 @@ html.dark .session-assistant-name {
   }
 
   .session-messages {
+    --reply-inset: 6px;
     padding-inline: 10px !important;
   }
-
-  .session-message-row {
-    padding-inline: 2px;
-  }
-
-  /* Keep the activity pill on the assistant text edge on narrow panes:
-     2px row padding + the 16px message inset. */
-  .session-run-activity {
-    padding-inline: 18px;
-  }
-
-  .session-user-bubble {
-    max-width: 88%;
-  }
+  .session-message-row { padding-inline: 2px; }
+  .session-assistant-header { max-width: 100%; }
+  .session-run-activity { padding-inline: calc(2px + var(--reply-inset)); }
 
   .session-loading-state,
   .session-empty-conversation {
@@ -863,6 +818,10 @@ html.dark .session-assistant-name {
     max-height: calc(100% - 24px);
     padding: 25px 16px;
     border-radius: 22px;
+  }
+
+  .session-composer textarea, .session-welcome-composer textarea {
+    font-size: 16px; /* Prevent focus zoom in iOS browsers. */
   }
 
   .session-composer {

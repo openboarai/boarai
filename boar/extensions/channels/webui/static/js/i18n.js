@@ -375,11 +375,9 @@ async function initI18n() {
   window.dispatchEvent(new CustomEvent('language-changed', { detail: { language: currentLanguage } }));
 }
 
-// Initialize i18n when module loads
-initI18n();
-
 // Export for global access
 window.i18n = {
+  ready: initI18n(),
   getCurrentLanguage,
   setLanguage,
   t,

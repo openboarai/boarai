@@ -594,7 +594,7 @@ const BoarAiStore = {
           id,
           title: session.title || 'Untitled',
           agent_name: session.agent_name || 'default',
-          time: this._formatTime(session.updated_at),
+          time: this._formatTime(session.updated_at || session.created_at),
           isPinned: !!session.pinned,
           isArchived: !!session.archived,
           messageCount: session.message_count || 0,
@@ -617,98 +617,70 @@ const BoarAiStore = {
         };
       };
 
-      const queryParams = new URLSearchParams({
-        limit: String(params.limit || 50),
-        offset: String(params.offset || 0),
+      const payload = {
+        limit: params.limit || 50,
+        offset: params.offset || 0,
         sort: params.sort || 'updated_at',
         order: params.order || 'desc',
         ...(params.status && { status: params.status }),
         ...(params.search && { search: params.search }),
         ...(params.source && { source: params.source }),
-      });
-
-      const stashSources = (sources) => {
-        // Channel id → display name from the backend SourceRegistry; consumed
-        // by the session-list source badge. Absent payload → keep previous.
-        if (sources && typeof sources === 'object') {
-          BoarAiStore.state.sourceNames = sources;
-        }
       };
 
       // HTTP is authoritative for the list (avoids early-WS empty races).
-      // WS remains the primary channel for create/update/stream.
-      const fetchViaHttp = async () => {
-        const response = await fetch(`/api/sessions?${queryParams}`);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      let data;
+      try {
+        const response = await fetch('/api/sessions?' + new URLSearchParams(payload));
+        if (!response.ok) throw new Error('HTTP ' + response.status);
         const result = await response.json();
         if (!result.success) throw new Error(result.error?.message || 'Failed to get sessions');
-        stashSources(result.data?.sources);
-        return (result.data?.sessions || []).map(mapSession).filter(Boolean);
-      };
-
-      try {
-        return await fetchViaHttp();
+        data = result.data;
       } catch (httpError) {
         console.warn('HTTP getSessions failed, trying WS:', httpError);
         try {
-          const payload = {
-            limit: params.limit || 50,
-            offset: params.offset || 0,
-            sort: params.sort || 'updated_at',
-            order: params.order || 'desc',
-            ...(params.status && { status: params.status }),
-            ...(params.search && { search: params.search }),
-            ...(params.source && { source: params.source }),
-          };
-          const result = await BoarAiStore._sendWsMessage('session.list', payload);
-          stashSources(result?.sources);
-          return (result?.sessions || []).map(mapSession).filter(Boolean);
+          data = await BoarAiStore._sendWsMessage('session.list', payload);
         } catch (wsError) {
           console.error('WS getSessions also failed:', wsError);
           throw httpError;
         }
       }
+      // Absent source registry → preserve the previous session badges.
+      if (data?.sources && typeof data.sources === 'object') {
+        BoarAiStore.state.sourceNames = data.sources;
+      }
+      return (data?.sessions || []).map(mapSession).filter(Boolean);
     },
-    
+
     async createSession(title = 'New Session', metadata = {}, agentName = 'default') {
+      const payload = { title, metadata, source: 'webui', agent_name: agentName };
+      let data;
       try {
-        const result = await BoarAiStore._sendWsMessage('session.create', {
-          title, metadata, source: 'webui', agent_name: agentName,
-        });
-        return {
-          id: result.session_id,
-          title: result.title,
-          agent_name: result.agent_name || agentName,
-          time: this._formatTime(result.updated_at),
-          isPinned: result.pinned,
-          isArchived: false,
-          messageCount: result.message_count,
-          preview: null,
-          source: 'webui',
-        };
+        data = await BoarAiStore._sendWsMessage('session.create', payload);
+        if (!data) throw new Error('Missing session data');
       } catch (error) {
         console.error('WS createSession failed, falling back to HTTP:', error);
         const response = await fetch('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, metadata, source: 'webui', agent_name: agentName }),
+          body: JSON.stringify(payload),
         });
         const result = await response.json();
         if (!result.success) throw new Error(result.error?.message || 'Failed to create session');
-        return {
-          id: result.data.session_id,
-          title: result.data.title,
-          agent_name: result.data.agent_name || agentName,
-          time: this._formatTime(result.data.updated_at),
-          isPinned: result.data.pinned,
-          isArchived: false,
-          messageCount: result.data.message_count,
-          preview: null,
-          source: 'webui',
-        };
+        data = result.data;
       }
+      return {
+        id: data.session_id,
+        title: data.title,
+        agent_name: data.agent_name || agentName,
+        time: this._formatTime(data.updated_at || data.created_at),
+        isPinned: data.pinned,
+        isArchived: false,
+        messageCount: data.message_count,
+        preview: null,
+        source: 'webui',
+      };
     },
-    
+
     async getSession(sessionId, includeMessages = false) {
       try {
         BoarAiStore._trackSessionSubscription(sessionId);
@@ -1576,22 +1548,17 @@ const BoarAiStore = {
     
     // ==================== Helper ====================
     _formatTime(isoString) {
-      if (!isoString) return 'Unknown';
-      try {
-        const date = new Date(isoString);
-        const now = new Date();
-        const diffMs = now - date;
-        const diffMins = Math.floor(diffMs / 60000);
-        const diffHours = Math.floor(diffMs / 3600000);
-        const diffDays = Math.floor(diffMs / 86400000);
-        if (diffMins < 1) return 'Just now';
-        if (diffMins < 60) return `${diffMins} min ago`;
-        if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
-        if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`;
-        return date.toLocaleDateString();
-      } catch (error) {
-        return 'Unknown';
-      }
+      const zh = window.i18n?.isChinese?.();
+      const date = new Date(isoString);
+      if (!isoString || !Number.isFinite(+date)) return zh ? '未知' : 'Unknown';
+      const mins = Math.floor((Date.now() - date) / 60000);
+      if (mins < 1) return zh ? '刚刚' : 'Just now';
+      if (mins < 60) return mins + (zh ? ' 分钟前' : ' min ago');
+      const hours = Math.floor(mins / 60);
+      if (hours < 24) return hours + (zh ? ' 小时前' : hours === 1 ? ' hour ago' : ' hours ago');
+      const days = Math.floor(hours / 24);
+      if (days < 7) return days + (zh ? ' 天前' : days === 1 ? ' day ago' : ' days ago');
+      return date.toLocaleDateString(zh ? 'zh-CN' : undefined);
     },
 
     // ==================== Trash API ====================
