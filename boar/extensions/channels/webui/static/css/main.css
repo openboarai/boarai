@@ -191,14 +191,34 @@ body {
    Token spans (.tok-*) and the .md-codeblock wrapper are injected by
    sessions.js after sanitization; code keeps a dark canvas in both themes
    with GitHub-Dark token colours. */
-.markdown-body {
+/* Doubled class on purpose: tailwind.css loads AFTER this file and its
+   `.text-sm { line-height: 1.25rem }` utility carries the same specificity,
+   so the single-class rule below lost and prose rendered at 20px instead of
+   the intended ~24px. The duplicate lifts this above the utility without
+   touching the stylesheet order (which many hand-written rules depend on). */
+.markdown-body.markdown-body {
   /* --md-* come from variables.css so prose follows the theme. */
   font-size: 0.875rem;
-  line-height: 1.7;
+  line-height: 1.72;
   word-wrap: break-word;
 }
 
+/* Same cascade problem for .session-assistant-message { line-height: 1.75 }
+   in polish.css, which `.text-sm` on the same element also overrode. */
+.session-assistant-message.markdown-body {
+  line-height: 1.72;
+}
+
 .markdown-body > :first-child {
+  margin-top: 0;
+}
+
+/* A reply's first block is nested two wrappers deep
+   (.markdown-body > .assistant-message-content > div > :first-child), so the
+   plain descendant rule above never reached it and a heading-led reply kept
+   its 1.4em margin-top as a 27px gap under the avatar. Mirrors the
+   :last-child rule further down, which already descends explicitly. */
+.session-assistant-message.markdown-body .assistant-message-content > div > :first-child {
   margin-top: 0;
 }
 
@@ -285,6 +305,35 @@ body {
 .markdown-body del {
   text-decoration: line-through;
   opacity: 0.75;
+}
+
+/* Subscript/superscript/highlight: the sanitizer now keeps these tags (they
+   used to be unwrapped, turning H<sub>2</sub>O into a wrong "H2O"). */
+.markdown-body sub,
+.markdown-body sup {
+  font-size: 75%;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.markdown-body sup {
+  top: -0.5em;
+}
+
+.markdown-body sub {
+  bottom: -0.25em;
+}
+
+.markdown-body mark {
+  padding: 0 0.2em;
+  border-radius: 3px;
+  background-color: rgb(250 204 21 / 0.35);
+  color: inherit;
+}
+
+.dark .markdown-body mark {
+  background-color: rgb(250 204 21 / 0.24);
 }
 
 .markdown-body kbd {
@@ -501,7 +550,9 @@ body {
   background: transparent;
   border: 0;
   border-radius: 0;
-  font-size: 82.5%;
+  /* 82.5% of an already-reduced 85% parent compounded to 11.55px, which is
+     noticeably small next to 14px prose. 95% lands at ~12.6px. */
+  font-size: 95%;
   line-height: 1.65;
   tab-size: 4;
 }
@@ -651,10 +702,16 @@ body {
   background-color: rgb(var(--primary-rgb) / 0.1);
 }
 
+/* display:block was there to get a horizontal scroll container, but it also
+   made the border box stretch to the full column while the anonymous table
+   stayed content-sized — a small table then sat inside a huge empty frame
+   (measured 66% empty on a 3-column table at 1440px). max-content hugs the
+   content; max-width caps it so a wide table still scrolls. */
 .markdown-body table {
   display: block;
   overflow-x: auto;
-  width: auto;
+  width: max-content;
+  max-width: 100%;
   margin-top: 0;
   margin-bottom: 1em;
   border: 1px solid var(--md-border);
@@ -662,6 +719,16 @@ body {
   border-spacing: 0;
   border-radius: 8px;
   font-size: 0.92em;
+}
+
+/* Narrow panes: a 5-6 column table got squeezed to 33px cells and CJK text
+   wrapped to one character per line (5 lines tall). Let cells keep their
+   intrinsic width and scroll the table instead. */
+@media (max-width: 767.98px) {
+  .markdown-body table th,
+  .markdown-body table td {
+    white-space: nowrap;
+  }
 }
 
 .markdown-body table th,

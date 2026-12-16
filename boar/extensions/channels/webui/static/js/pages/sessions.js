@@ -47,26 +47,36 @@ const MUTATION_BATCH_MS = 60;
 // long session. Data stays full; the window only bounds layout/diff cost.
 const RENDER_WINDOW = 200;
 
-function mdCacheGet(content) {
+// Cache keys carry the `plain` variant flag: a streamed render skips token
+// highlighting, so the same content yields two different HTML strings. Keying
+// on content alone would let whichever variant landed first win permanently
+// (a streamed reply would keep plain code forever after it finished).
+function mdCacheKey(content, plain) {
+  return (plain ? 'p\u0000' : 'h\u0000') + content;
+}
+
+function mdCacheGet(content, plain) {
   const lang = (window.i18n && window.i18n.getCurrentLanguage) ? window.i18n.getCurrentLanguage() : 'en';
   if (lang !== MD_CACHE_LANG) {
     MD_CACHE.clear();
     MD_CACHE_BYTES = 0;
     MD_CACHE_LANG = lang;
   }
-  const hit = MD_CACHE.get(content);
+  const key = mdCacheKey(content, plain);
+  const hit = MD_CACHE.get(key);
   if (hit !== undefined) {
     // Refresh LRU position: Map preserves insertion order.
-    MD_CACHE.delete(content);
-    MD_CACHE.set(content, hit);
+    MD_CACHE.delete(key);
+    MD_CACHE.set(key, hit);
     return hit;
   }
   return undefined;
 }
 
-function mdCachePut(content, html) {
-  MD_CACHE.set(content, html);
-  MD_CACHE_BYTES += content.length + html.length;
+function mdCachePut(content, html, plain) {
+  const key = mdCacheKey(content, plain);
+  MD_CACHE.set(key, html);
+  MD_CACHE_BYTES += key.length + html.length;
   while (MD_CACHE.size > MD_CACHE_MAX || MD_CACHE_BYTES > MD_CACHE_MAX_BYTES) {
     // Evict the least-recently-used (oldest insertion order) entry.
     const oldest = MD_CACHE.keys().next();
@@ -126,7 +136,7 @@ function mdRenderStreaming(message, text) {
 
   if (cut > state.cut) {
     const closed = text.slice(state.cut, cut);
-    state.html += mdParseToHtml(closed);
+    state.html += mdParseToHtml(closed, true);
     state.prefix = text.slice(0, cut);
     state.cut = cut;
   }
@@ -134,7 +144,7 @@ function mdRenderStreaming(message, text) {
   state.prevBlank = prevBlank;
 
   const tail = text.slice(cut);
-  return state.html + (tail ? mdParseToHtml(tail) : '');
+  return state.html + (tail ? mdParseToHtml(tail, true) : '');
 }
 
 // i18n label for the oversized-message fallback. `t` is the global declared by
@@ -163,8 +173,8 @@ function sanitizeMarkdownHtml(html) {
   const documentFragment = MD_PARSER.parseFromString(String(html), 'text/html');
   const allowedTags = new Set([
     'A', 'B', 'BLOCKQUOTE', 'BR', 'CODE', 'DEL', 'EM', 'H1', 'H2', 'H3',
-    'H4', 'H5', 'H6', 'HR', 'I', 'IMG', 'KBD', 'LI', 'OL', 'P', 'PRE', 'S',
-    'STRONG', 'TABLE', 'TBODY', 'TD', 'TH', 'THEAD', 'TR', 'UL'
+    'H4', 'H5', 'H6', 'HR', 'I', 'IMG', 'KBD', 'LI', 'MARK', 'OL', 'P', 'PRE',
+    'S', 'STRONG', 'SUB', 'SUP', 'TABLE', 'TBODY', 'TD', 'TH', 'THEAD', 'TR', 'UL'
   ]);
   const contentTagsToRemove = new Set([
     'IFRAME', 'OBJECT', 'EMBED', 'SCRIPT', 'STYLE', 'SVG', 'MATH',
@@ -384,7 +394,10 @@ function mdEscapeHtml(text) {
 // Full parse + sanitize + code-block decoration for one markdown span.
 // Shared by the finished-render path and the streaming prefix/tail path so a
 // piece of text always yields the same HTML regardless of how it was sliced.
-function mdParseToHtml(text) {
+// `plain` skips token highlighting and is ONLY for streaming: a fence still
+// being typed would be re-tokenized on every chunk. It was hardcoded to true
+// here, which meant finished replies were never highlighted either.
+function mdParseToHtml(text, plain) {
   if (!window.marked) return mdEscapeHtml(text).replace(/\n/g, '<br>');
   if (!MD_MARKED_READY) {
     window.marked.setOptions({ breaks: true, gfm: true });
@@ -393,7 +406,7 @@ function mdParseToHtml(text) {
   const normalized = mdNormalizeTableDelimiters(text);
   return mdEnhanceCodeBlocks(
     sanitizeMarkdownHtml(window.marked.parse(normalized)),
-    true,
+    !!plain,
   );
 }
 
@@ -689,6 +702,18 @@ function planRoundSegments(messages, startIdx, endIdx, helpers) {
   return segments;
 }
 
+// Shared "did this tool result fail?" heuristic for unstructured payloads.
+// The fallback used to be a bare `includes('rror')`, which flagged successful
+// results as failures: "0 errors", "All 42 tests passed, no errors",
+// {"success": true, "error_count": 0} and any path containing "error" all
+// matched. Match only an error prefix anchored at line start instead, so prose
+// that merely mentions errors stays a success.
+const TOOL_ERROR_LINE = /^[ \t]*(?:\[Error\]|Tool error:|Error:|\[Tool execution)/m;
+
+function toolResultLooksFailed(text) {
+  return TOOL_ERROR_LINE.test(String(text ?? ''));
+}
+
 /**
  * ToolCallCard Component
  * Collapsible card for tool execution display with status-based styling.
@@ -726,7 +751,7 @@ const ToolCallCard = {
       if (this.status === 'error') return 'error';
       if (this.result && typeof this.result === 'string') {
         if (this.result.includes('rejected by user')) return 'rejected';
-        if (this.result.includes('Error:') || this.result.includes('rror')) return 'error';
+        if (toolResultLooksFailed(this.result)) return 'error';
       }
       return 'success';
     },
@@ -2022,7 +2047,7 @@ const SessionsPage = {
                 </details>
                 <div v-else-if="message.role === 'system'"
                      class="flex justify-center my-2">
-                  <div class="px-4 py-2 rounded-lg text-xs font-medium max-w-md text-center"
+                  <div class="px-4 py-2 rounded-lg text-xs font-medium max-w-md text-center whitespace-pre-wrap break-words"
                        :class="message._error
                          ? 'bg-red-50 text-red-600 border border-red-200'
                          : message._interrupt
@@ -4691,7 +4716,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // each history bubble re-runs the full parse/sanitize/highlight pipeline
       // on every chunk (O(messages × frames)).
       if (!isStreaming) {
-        const cached = mdCacheGet(text);
+        const cached = mdCacheGet(text, false);
         if (cached !== undefined) return cached;
       }
       // Oversized message: skip the parse/sanitize/highlight pipeline entirely
@@ -4699,15 +4724,15 @@ ${SESSION_TOOLBAR_SNIPPET}
       // renders, so the O(n) escape pass runs at most once per message.
       if (text.length > MD_MAX_CHARS) {
         const html = mdRenderOversized(text);
-        if (!isStreaming) mdCachePut(text, html);
+        if (!isStreaming) mdCachePut(text, html, false);
         return html;
       }
       // Streaming: reuse the closed prefix and parse only the pending tail.
       if (isStreaming && message) {
         return mdRenderStreaming(message, text);
       }
-      const html = mdParseToHtml(text);
-      if (!isStreaming) mdCachePut(text, html);
+      const html = mdParseToHtml(text, false);
+      if (!isStreaming) mdCachePut(text, html, false);
       return html;
     },
 
@@ -8774,7 +8799,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       const content = String(messageOrContent);
       if (content.includes('rejected by user')) return 'rejected';
-      if (content.includes('Error:') || content.includes('Tool error:') || content.includes('rror')) return 'error';
+      if (toolResultLooksFailed(content)) return 'error';
       if (/"success"\s*:\s*false/.test(content) || /"exit_code"\s*:\s*(?!0\b)\d+/.test(content)) {
         return 'error';
       }
