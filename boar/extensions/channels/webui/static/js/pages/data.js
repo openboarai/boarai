@@ -232,6 +232,7 @@ const DataPage = {
 
         <!-- Memory Management Tab -->
         <div v-if="activeTab === 'memoryManagement'" class="space-y-4">
+        <router-link to="/settings?tab=learning" class="inline-block text-sm text-primary mb-3 hover:underline">{{ t('settings.learning') }} →</router-link>
           <!-- Stats Cards (by memory type). Two columns under 420px squeeze
                the labels into 3-4 lines, so polish.css drops .data-stat-grid
                to one column there. -->

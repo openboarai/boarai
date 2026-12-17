@@ -199,7 +199,9 @@ class ContextPrep:
                 # backend's ensure_default_mounts: what memory prep a session
                 # start needs is the backend's own decision.
                 await mgr.on_session_start(run.session_id, agent_name, context)
+                from boarai.core.learning import scopes
                 result = await weaver.weave(
+                    scoped_pods=tuple(scopes(session).values()),
                     context=context,
                     user_input=user_input,
                     turns_elapsed=turns_elapsed,

@@ -1,46 +1,9 @@
-"""Skill authoring standards embedded verbatim into write-time prompts.
-
-This is layer 2 of the three-layer authoring documentation:
-
-1. the trigger instruction (``evolution._CREATE_INSTRUCTION``) — who you are in
-   this turn, whether to write at all, and which existing skill to prefer;
-2. **this file** — how to write one well, with worked good/bad pairs;
-3. ``boar/prompts/extension/skills.md`` — the full model-facing spec, read on
-   demand with file_read (never injected, so it costs no prefix tokens).
-
-Every example below is abstracted from a skill this project actually produced,
-so the failure modes are observed rather than imagined. The pairing matters
-more than the rules: a model that has seen ``/tmp`` break on Windows does not
-need a paragraph explaining platform portability.
-
-Nothing here is enforced by code except the objective checks in
-``core.extension.skill.manage`` (name shape, description budget, missing
-resources, banned commands, path escape). Taste — whether the skill is worth
-having, whether the name is class-level, whether a neighbour should be updated
-instead — is the author's call, which is why this document exists.
-"""
-
+"""Standards for tool-free procedure drafts."""
 from __future__ import annotations
 
 # English, embedded verbatim into the LLM authoring prompt.
 SKILL_AUTHORING_STANDARDS = """\
-## How to write it
-
-`skill_manage` is the ONLY write path. Never use file_write for SKILL.md.
-
-    skill_manage(action="create"|"update", name=..., description=..., body=...,
-                 files=[{"path": "scripts/x.py", "content": "..."}])
-
-- Ship every script/reference the body names in the SAME call via `files`.
-  A body that mentions `scripts/fetch.py` without shipping it is refused.
-- `action="update"` keeps any field you omit, so patching one section never
-  means re-typing the whole skill.
-- The result carries `warnings` and an `index_line` preview. Warnings are a
-  health report, not a verdict — the write already succeeded. Read them, fix
-  the ones that matter, and move on. Do not loop on cosmetics.
-- A refusal (`ok: false`) means the file could not work as a skill: it would
-  be dropped at load, or it points at something that is not there. Fix it and
-  call again once.
+Only return a complete JSON draft. Do not call tools or reference external resources.
 
 ## Frontmatter
 

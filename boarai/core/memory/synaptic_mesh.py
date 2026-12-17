@@ -166,10 +166,7 @@ class SynapticMeshProvider(MemoryProvider):
                 "memory_manager",
             )
 
-        # Auto-trigger consolidation when pod exceeds threshold
-        if len(entries) > 100:
-            asyncio.ensure_future(self._auto_consolidate(pod_uri))
-
+        # Consolidation is explicit. A new write must never prune old entries.
         return entry.entry_id
 
     @staticmethod
@@ -177,13 +174,13 @@ class SynapticMeshProvider(MemoryProvider):
         entries: List[MemoryEntry], entry: MemoryEntry,
     ) -> Optional[MemoryEntry]:
         """Find an existing active entry with identical content (exact dedupe)."""
-        content_key = (entry.content or "").strip().lower()[:120]
+        content_key = (entry.content or "").strip().lower()
         if not content_key:
             return None
         for e in entries:
             if e.lifecycle_state != LifecycleState.ACTIVE.value:
                 continue
-            if (e.content or "").strip().lower()[:120] == content_key:
+            if (e.content or "").strip().lower() == content_key:
                 return e
         return None
 
@@ -199,83 +196,6 @@ class SynapticMeshProvider(MemoryProvider):
             )
         except Exception as e:
             logger.debug(f"Auto-consolidation skipped for {pod_uri}: {e}")
-
-    async def _auto_confirm_staging(self) -> None:
-        """Auto-confirm high-confidence staging entries and clean expired ones."""
-        staging_path = self.boarai_dir / "memory" / "staging" / "global_insights.json"
-        if not staging_path.exists():
-            return
-
-        try:
-            f = await asyncio.to_thread(
-                open, staging_path, "r", encoding="utf-8",
-            )
-            try:
-                data = json.loads(await asyncio.to_thread(f.read))
-            finally:
-                f.close()
-        except (json.JSONDecodeError, FileNotFoundError, OSError):
-            return
-
-        insights = data.get("insights", [])
-        if not insights:
-            return
-
-        now = datetime.now()
-        auto_confirmed = []
-        expired = []
-        remaining = []
-
-        for insight in insights:
-            expires_str = insight.get("expires_at", "")
-            try:
-                expires_at = datetime.fromisoformat(expires_str) if expires_str else None
-            except (ValueError, TypeError):
-                expires_at = None
-
-            # Auto-expire entries older than 7 days
-            if expires_at and expires_at < now:
-                expired.append(insight)
-                continue
-
-            confidence = insight.get("confidence", 0)
-            # Auto-confirm high-confidence entries (> 0.95)
-            if confidence > 0.95:
-                auto_confirmed.append(insight)
-            else:
-                remaining.append(insight)
-
-        # Merge auto-confirmed entries to global pod
-        for insight in auto_confirmed:
-            try:
-                await self.remember(
-                    "pod://global",
-                    MemoryEntry(
-                        topic=f"Insight: {insight.get('source_pod', 'unknown')}",
-                        content=insight.get("epitaph", ""),
-                        entry_type=EntryType.INSIGHT.value,
-                        tags=insight.get("tags", ["auto_confirmed"]),
-                        importance=insight.get("confidence", 0.9),
-                    ),
-                    publish=False,
-                )
-            except Exception as e:
-                logger.debug(f"Auto-confirm staging failed: {e}")
-
-        if auto_confirmed:
-            logger.info(f"Auto-confirmed {len(auto_confirmed)} staging entries → global")
-
-        # Write remaining entries back
-        data["insights"] = remaining
-        try:
-            from ..runtime import write_text_atomic_async
-
-            staging_path.parent.mkdir(parents=True, exist_ok=True)
-            await write_text_atomic_async(
-                staging_path, json.dumps(data, ensure_ascii=False, indent=2),
-            )
-        except Exception as e:
-            logger.error(f"Failed to update staging file: {e}")
 
     async def remember_batch(
         self, pod_uri: str, entries: List[MemoryEntry]
@@ -1025,26 +945,12 @@ class SynapticMeshProvider(MemoryProvider):
         if not self._event_bus:
             self._event_bus = get_event_bus()
 
-        # Subscribe to pattern resonance events for skill forging
-        async def on_resonance(event):
-            await self._forge_queue.put(event.payload)
-
-        await self._event_bus.subscribe(PATTERN_RESONANCE, on_resonance)
-        self._event_handlers.append((PATTERN_RESONANCE, on_resonance))
-
-        # Start skill forge consumer
-        self._forge_task = asyncio.create_task(self._forge_consumer())
-        logger.info("SynapticMeshProvider started (forge consumer active)")
-
         # Load tag index
         from .tag_index import TagIndex
         index_path = self.boarai_dir / "memory" / "index.json"
         self._store.tag_index = TagIndex(index_path)
         await self._store.tag_index.load()
         logger.info("TagIndex loaded")
-
-        # Auto-confirm staging + clean expired on startup
-        await self._auto_confirm_staging()
 
         # Rebuild the tag index from on-disk pods (repairs stale/dangling index)
         await self.rebuild_tag_index()
@@ -1066,30 +972,6 @@ class SynapticMeshProvider(MemoryProvider):
             self._forge_task.cancel()
             self._forge_task = None
         logger.info("SynapticMeshProvider stopped")
-
-    # ==================== Skill Forge Consumer ====================
-
-    async def _forge_consumer(self) -> None:
-        """Background consumer: processes pattern resonance forging requests."""
-        from .reincarnation import ReincarnationEngine
-        engine = ReincarnationEngine(self)
-
-        while True:
-            try:
-                payload = await asyncio.wait_for(
-                    self._forge_queue.get(), timeout=266.0,
-                )
-                # Cold path: forge the skill
-                result = await engine.forge_skill(payload)
-                if result:
-                    logger.info(f"[ForgeConsumer] Skill forging completed: {result}")
-            except asyncio.TimeoutError:
-                # Idle timeout — forge consumer keeps listening
-                continue
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"[ForgeConsumer] Forge consumer failed: {e}", exc_info=True)
 
     # ==================== Lazy service injection ====================
 

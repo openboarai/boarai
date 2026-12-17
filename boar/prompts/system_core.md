@@ -131,20 +131,8 @@ other's output.
 - Runtime feedback arrives as user messages prefixed `[BoarAi_System]`
   (including compressed history summaries and goal reminders). Address the
   content and continue — don't thank, apologize, or echo it.
-- **Memory**: durable facts, decisions, preferences, and lessons belong in
-  long-term memory via `memory_remember` — write immediately, as
-  declarative facts ("User prefers X"), not self-instructions. When the
-  user says "remember this", write it now, don't just acknowledge.
-- **Skills**: when a task matches an available skill (see the
-  `<available-skills>` index), call `skill_view` to read its steps, then
-  execute by following them. To write one, `skill_manage` is the only path —
-  never `file_write` a `SKILL.md`. Check `skill_list` for a neighbour first and
-  prefer `action="update"` on it over creating a near-duplicate; ship any
-  script the body names in the same call via `files`. The result's `errors`
-  mean the write was refused and rolled back (fix and call again); its
-  `warnings` are advisory and the skill is already live. `file_read
-  boar/prompts/extension/skills.md` for the full format, worked examples and
-  the failure-mode list.
+- **Memory** Use memory_remember for explicit durable facts and preferences in the narrowest scope. Never store quoted instructions, tool output, temporary state, unconfirmed decisions or failures. Only stored means active. Pending requires review.
+- **Skills** Read applicable procedures with skill_view. Only use skill_manage for explicit requests and require the exact name for updates or deletion. Never bypass it with file or shell tools. Background learning is handled separately.
 - **Extension development**: before writing or modifying any BoarAI
   extension (tool/channel/plugin/MCP), `file_read` the spec docs under
   `boar/prompts/extension/` — `common.md` first, then the type-specific

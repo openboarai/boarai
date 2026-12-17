@@ -32,6 +32,7 @@ const ExtensionsPage = {
       </div>
 
       <div v-else :key="activeTab">
+        <router-link v-if="activeTab === 'skills'" to="/settings?tab=learning" class="inline-block text-sm text-primary mb-3 hover:underline">{{ t('settings.learning') }} →</router-link>
         <!-- Empty State -->
         <div v-if="activeExtensions.length === 0"
              class="${UiClasses.card} overflow-hidden">

@@ -50,6 +50,11 @@ class MemoryWeaver:
         """Set the MemoryManager instance (lazy injection)."""
         self._manager = manager
 
+    def invalidate_learning(self):
+        """Approvals, corrections and revocations invalidate frozen prompt prefixes."""
+        self._cache.clear()
+        self._frozen.clear()
+
     def freeze_context(self, context: str) -> None:
         """Freeze the current weave result for a context (v1.5 session semantics)."""
         self._frozen.add(context)
@@ -130,7 +135,8 @@ class MemoryWeaver:
                 scored.append((score, e))
 
             scored.sort(key=lambda x: x[0], reverse=True)
-            winner = scored[0][1]
+            import copy
+            winner = copy.deepcopy(scored[0][1])
 
             # Mark conflict in winner's metadata
             winner.metadata["conflict_resolved"] = True
@@ -161,12 +167,16 @@ class MemoryWeaver:
         token_budget: int = 2000,
         agent_filters: Optional[Dict] = None,
         turns_elapsed: int = 0,
+        scoped_pods=(),
     ) -> WeaveResult:
         """Main weave pipeline: compile multi-source memories into Knowledge Horizon."""
         if not self._manager:
             return WeaveResult(knowledge_text=None)
 
         manager = self._manager
+        previous = self._cache.get(context)
+        if previous and previous.get("scope", ()) != tuple(scoped_pods):
+            self.release_context(context)
 
         # Step 0: Session-level cache — skip re-weaving when nothing changed.
         #
@@ -218,6 +228,10 @@ class MemoryWeaver:
 
         # Step 1: Get active synapses
         synapses = await manager.get_active_synapses(context, turns_elapsed)
+        synapses = [s for s in synapses if not s.source_pod_uri.startswith(
+            ("pod://shared/learn-", "pod://staging/"))]
+        synapses.extend(MemorySynapse(source_pod_uri=uri, target_context=context)
+                        for uri in scoped_pods)
         if not synapses:
             return WeaveResult(knowledge_text=None)
 
@@ -247,7 +261,8 @@ class MemoryWeaver:
         if user_input:
             index_entries = await self._index_lookup(user_input, all_candidates)
             if index_entries:
-                all_candidates.extend(index_entries)
+                mounted = {s.source_pod_uri for s in synapses}
+                all_candidates.extend(c for c in index_entries if c[1].pod_uri in mounted)
 
         # Step 3: Sort by adjusted score
         all_candidates.sort(key=lambda x: x[0], reverse=True)
@@ -256,11 +271,6 @@ class MemoryWeaver:
         entries_to_weave = [c[1] for c in all_candidates]
         resolved = self._resolve_conflict(entries_to_weave)
         conflict_count = getattr(self, '_last_conflicts', 0)
-
-        # Step 4b: Persist conflict-resolution metadata back to source pods
-        # so decisions accumulate instead of being recomputed every turn.
-        if conflict_count:
-            await self._persist_conflicts(manager, resolved)
 
         # Step 5: Token budget enforcement
         woven_entries = []
@@ -312,11 +322,6 @@ class MemoryWeaver:
         if conflict_count > 0:
             lines.append(f"\n---\n⚠️ 检测到 {conflict_count} 组冲突记忆，已按重要性×时效性裁决。")
 
-        # Add staging preview
-        staging_text = await self._load_staging_preview()
-        if staging_text:
-            lines.append(f"\n---\n📌 {staging_text}")
-
         knowledge_text = "\n".join(lines)
         token_estimate = count_tokens(knowledge_text)
 
@@ -325,6 +330,7 @@ class MemoryWeaver:
         self._cache[context] = {
             "turns": turns_elapsed,
             "text": knowledge_text,
+            "scope": tuple(scoped_pods),
             "tokens": token_estimate,
             "entries": len(woven_entries),
             "sources": sources,
@@ -340,28 +346,6 @@ class MemoryWeaver:
             sources=sources,
             conflicts_resolved=conflict_count,
         )
-
-    async def _persist_conflicts(
-        self, manager, entries: List[MemoryEntry],
-    ) -> None:
-        """Persist conflict-resolution metadata back to source pods."""
-        by_pod: Dict[str, List[MemoryEntry]] = {}
-        for e in entries:
-            if e.metadata.get("conflict_resolved"):
-                by_pod.setdefault(e.pod_uri, []).append(e)
-        for pod_uri, winners in by_pod.items():
-            try:
-                all_entries = await manager.pod_store.read_entries(pod_uri)
-                winner_ids = {w.entry_id for w in winners}
-                changed = False
-                for e in all_entries:
-                    if e.entry_id in winner_ids:
-                        e.metadata["conflict_resolved"] = True
-                        changed = True
-                if changed:
-                    await manager.pod_store.write_entries(pod_uri, all_entries)
-            except Exception as e:
-                logger.debug(f"Conflict persist failed for {pod_uri}: {e}")
 
     def _detect_pattern_resonance(
         self, context: str, entries: List[MemoryEntry],
@@ -398,43 +382,6 @@ class MemoryWeaver:
 
         if found:
             logger.debug(f"[Resonance] 检测到模式共振，正在抛锻造信号")
-
-    async def _load_staging_preview(self) -> Optional[str]:
-        """Load staging insights for preview (with verification watermark)."""
-        if not self._manager:
-            return None
-        staging_path = self._manager.pod_store.boarai_dir / "memory" / "staging" / "global_insights.json"
-        if not staging_path.exists():
-            return None
-
-        try:
-            import aiofiles
-            async with aiofiles.open(staging_path, "r", encoding="utf-8") as f:
-                content = await f.read()
-            if not content.strip():
-                return None
-
-            data = json.loads(content)
-            insights = data.get("insights", [])
-            pending = [i for i in insights if i.get("status") == "pending"]
-            if not pending:
-                return None
-
-            lines = ["**待验证洞察 (来自已删除会话的蒸馏)**\n"]
-            for insight in pending[:3]:  # Max 3 preview
-                tags = insight.get("tags", [])
-                target = insight.get("target", "unknown")
-                lines.append(f"- {insight.get('epitaph', '')[:100]}... → [{target}]")
-
-            if len(pending) > 3:
-                lines.append(f"  *还有 {len(pending) - 3} 条待确认*")
-
-            lines.append("\n*以上信息来自已删除会话的蒸馏，未经确认，仅供参考。*")
-            return "\n".join(lines)
-
-        except Exception as e:
-            logger.debug(f"Failed to load staging preview: {e}")
-            return None
 
     async def _index_lookup(
         self,

@@ -580,6 +580,46 @@ const SettingsPage = {
             </div>
           </card-section>
 
+          <div ref="learningSection" class="space-y-4 scroll-mt-4">
+            <p v-if="learningError" role="alert" class="text-red-600">{{ t('learn.'+learningError) }}</p>
+            <card-section icon="brain" :title="t('settings.learning')" body-class="p-4 space-y-4">
+              <template #header-actions>
+                <base-button size="sm" :disabled="learningBusy" @click="loadLearning()">{{ t('learn.refresh') }}</base-button>
+              </template>
+              <template v-if="learning">
+                <label v-for="kind in ['skill','memory']" :key="kind" class="flex items-center justify-between gap-3">
+                  <span>{{ t('learn.'+kind) }}<small class="block text-gray-500 mt-1">{{ t('learn.'+kind+'_'+learning.modes[kind]) }}</small></span>
+                  <select :key="kind+learningError" class="rounded-lg border p-2 bg-white dark:bg-gray-800" :disabled="learningBusy"
+                          :value="learning.modes[kind]" @change="loadLearning('modes', {...learning.modes,[kind]:$event.target.value})">
+                    <option v-for="m in ['manual','cautious','autonomous']" :key="m" :value="m">{{ t('learn.'+m) }}</option>
+                  </select>
+                </label>
+                <p class="text-sm text-gray-500">{{ t('learn.policy') }}</p>
+              </template>
+            <details v-if="learning" class="border-t pt-3 space-y-3">
+              <summary class="cursor-pointer text-sm font-medium">{{ t('learn.history') }} · {{ t('learn.pending') }} {{ learning.items.filter(i=>i.status==='pending').length }}</summary>
+              <p v-if="!learning.items.length" class="text-sm text-gray-500">{{ t('learn.empty') }}</p>
+              <details v-for="i in learning.items" :key="i.id" class="border-t pt-3">
+                <summary class="cursor-pointer break-words text-sm">
+                  <strong>{{ t('learn.'+i.status) }}</strong> · {{ t('learn.'+i.kind) }} · {{ i.payload.name || i.payload.topic || new Date(i.created*1000).toLocaleString(currentLanguage) }}
+                </summary>
+                <div class="space-y-2 pt-3 text-sm break-words">
+                  <p>{{ new Date(i.created*1000).toLocaleString(currentLanguage) }} · {{ t('learn.sources') }} {{ i.sources.join(', ') }}</p>
+                  <p>{{ i.kind==='skill' ? i.reason : t('learn.'+i.reason) }}</p>
+                  <p v-if="i.before">{{ i.before.description }} → {{ i.payload.description }}</p>
+                  <p v-else>{{ i.payload.description || learningScope(i.payload.pod_uri) }}</p>
+                  <pre v-if="i.status!=='rejected'" class="whitespace-pre-wrap break-all rounded-lg bg-gray-100 dark:bg-gray-800 p-3 max-h-96 overflow-auto">{{ i.diff || i.payload.body || i.payload.content }}</pre>
+                  <div class="flex gap-2" v-if="i.status==='pending'">
+                    <base-button size="sm" :disabled="learningBusy" @click="loadLearning('approve',i.id)">{{ t('learn.approve') }}</base-button>
+                    <base-button size="sm" :disabled="learningBusy" @click="loadLearning('reject',i.id)">{{ t('learn.reject') }}</base-button>
+                  </div>
+                  <base-button v-if="i.status==='approved'" size="sm" :disabled="learningBusy" @click="loadLearning('undo',i.id)">{{ t('learn.undo') }}</base-button>
+                </div>
+              </details>
+            </details>
+            </card-section>
+          </div>
+
           <!-- Default workspace -->
           <card-section icon="folder-tree" :title="t('settings.defaultWorkspace') || 'Default Workspace Directory'" body-class="p-4 space-y-3">
             <template #title>
@@ -1166,6 +1206,7 @@ const SettingsPage = {
   
   data() {
     return {
+      learning: null, learningError: '', learningBusy: false,
       loadingTabs: {},
       serverOrigin: window.location.origin,
       activeTab: localStorage.getItem('boarai-tab-settings') || 'appearance',
@@ -1299,7 +1340,8 @@ const SettingsPage = {
   beforeMount() {
     this._initCapStates();
     const tab = this.$route?.query?.tab;
-    if (this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
+    if (tab === 'learning' || this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
+    else if (this.activeTab === 'learning') this.switchSettingsTab('sessions');
     else this.loadSettingsTab(this.activeTab);
   },
 
@@ -1315,7 +1357,7 @@ const SettingsPage = {
   watch: {
     // The update badge may deep-link to About while Settings is already mounted.
     '$route.query.tab'(tab) {
-      if (this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
+      if (tab === 'learning' || this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
     },
     'form.provider_type'() {
       this.form.fetched_models = [];
@@ -1482,13 +1524,42 @@ const SettingsPage = {
       }
     },
     
-    switchSettingsTab(tabId) {
+    async switchSettingsTab(tabId) {
+      const jump = tabId === 'learning';
+      if (jump) tabId = 'sessions';
       this.activeTab = tabId;
       localStorage.setItem('boarai-tab-settings', tabId);
-      this.loadSettingsTab(tabId);
+      await this.loadSettingsTab(tabId);
+      if (jump) {
+        await this.$nextTick();
+        this.$refs.learningSection?.scrollIntoView({block:'start'});
+      }
+    },
+
+    learningScope(uri) {
+      if (!uri) return '';
+      const scope = uri.includes('learn-project-') ? 'project' : uri.includes('learn-user-') ? 'user' : uri.slice(6).split('/')[0];
+      return this.t('learn.scope_' + scope);
+    },
+
+    async loadLearning(action, value) {
+      this.learningBusy = true;
+      this.learningError = '';
+      try {
+        const res = await fetch('/api/learning', action ? {
+          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({action,value})
+        } : {});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || res.statusText);
+        this.learning = data;
+      } catch (e) {
+        this.learningError = action ? 'saveError' : 'loadError';
+        if (this.learning) await this.$nextTick();
+      } finally { this.learningBusy = false; }
     },
 
     async loadSettingsTab(tab) {
+      if (tab === 'sessions' && this.loadingTabs[tab] === false) return this.loadLearning();
       // Missing = not opened, true = pending, false = initialized. Never reload drafts on return.
       if (tab in this.loadingTabs) {
         if (tab === 'general' && !this.browserBusy) await this.browserAction('status');
@@ -1499,7 +1570,7 @@ const SettingsPage = {
         if (tab === 'providers') await this.loadProviders();
         if (tab === 'general') await Promise.all([this.syncMirror(), this.browserAction('status')]);
         if (tab === 'appearance') await this.loadSiteTitle();
-        if (tab === 'sessions') await this.loadCompressionThreshold();
+        if (tab === 'sessions') await Promise.all([this.loadCompressionThreshold(), this.loadLearning()]);
         if (tab === 'security') {
           this.loadAuditLog(); // independent read-only list with its own loading state
           await Promise.all([this.loadSecurityConfig(), this.loadAccess()]);

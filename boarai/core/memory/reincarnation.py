@@ -301,7 +301,7 @@ class ReincarnationEngine:
             "tags": tags,
             "created_at": datetime.now().isoformat(),
             "expires_at": (datetime.now() + timedelta(days=7)).isoformat(),
-            "status": "confirmed" if confidence > 0.95 else "pending",
+            "status": "pending",
         }
 
         # Read existing staging
@@ -322,11 +322,7 @@ class ReincarnationEngine:
         async with aiofiles.open(staging_path, "w", encoding="utf-8") as f:
             await f.write(json.dumps(existing, ensure_ascii=False, indent=2))
 
-        # If auto-confirmed (confidence > 0.95), merge to global immediately
         count = 1
-        if staging_entry["status"] == "confirmed":
-            await self._merge_to_global(staging_entry)
-
         logger.info(f"Reincarnated {count} insights to staging for {source_pod}")
         return count
 

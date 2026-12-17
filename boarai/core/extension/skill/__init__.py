@@ -5,14 +5,7 @@ prompt-prefix index and load on demand with the ``skill_view`` tool. System
 skills ship read-only under ``boar/extensions/skills/``; agent-generated skills
 live writable under ``.boarai/extensions/skills/``.
 
-Post-run self-evolution is orchestrated by ``evolution``: a deterministic
-trigger gate (a size floor PLUS a recurrence/intent signal) → one isolated
-authoring run fed the real trajectory → a persisted session card.
-
-Writes go through ``manage`` and nowhere else. There is no review pass, no
-staging area and no repair run: ``manage`` validates at write time and returns
-its findings to the model in the same tool result, so the author fixes its own
-output while the evidence is still in context.
+Verified procedures pass independent review before publication.
 """
 
 from .types import SOURCE_AGENT, SOURCE_SYSTEM, Skill

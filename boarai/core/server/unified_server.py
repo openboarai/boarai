@@ -372,6 +372,8 @@ class UnifiedServer:
         # Memory API routes (Synaptic Memory Mesh)
         from boarai.core.api.memory import get_memory_api_handler
         mem_api = get_memory_api_handler()
+        self._app.router.add_get("/api/learning", mem_api.handle_learning)
+        self._app.router.add_post("/api/learning", mem_api.handle_learning)
         self._app.router.add_get("/api/memory/stats", mem_api.handle_stats)
         self._app.router.add_get("/api/memory/entries", mem_api.handle_list_entries)
         self._app.router.add_delete("/api/memory/entries/{entry_id}", mem_api.handle_delete_entry)

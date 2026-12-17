@@ -344,7 +344,7 @@ function isChinese() {
  */
 async function loadLanguageFile(lang) {
   try {
-    const response = await fetch(`/static/js/i18n/${lang}.json`);
+    const response = await fetch(`/static/js/i18n/${lang}.json`, {cache: "no-cache"});
     if (response.ok) {
       messages[lang] = await response.json();
       console.log(`Loaded language file: ${lang}.json`);

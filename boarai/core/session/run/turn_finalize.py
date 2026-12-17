@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from boarai.core.event import EventType
 from boarai.core.session.run_models import Run, RunStatus
-from boarai.core.session.run_tools import extract_summary_section
 from boarai.core.session.orphan_tools import patch_orphan_tool_results
 from .loop_config import RunLoopState
 from .messages import TOOL_CANCELLED
@@ -144,7 +143,7 @@ class TurnFinalizeMixin:
             target.content = f"[Error] {text}"
 
     async def _finalize_completed(self, st: RunLoopState) -> None:
-        """Completed path: empty-reply fallback, pairing self-check, usage, summary memory, event broadcast and background extraction."""
+        """Completed path: empty-reply fallback, pairing self-check, usage, event broadcast and background extraction."""
         ctx = st.ctx; diff_tracker = st.diff_tracker; metrics = st.metrics
         model = st.model; run = st.run; session = st.session
         task_state_mgr = st.task_state_mgr; turn_state = st.turn_state; user_input = st.user_input
@@ -234,48 +233,7 @@ class TurnFinalizeMixin:
             ),
         )
 
-        if session and session.compressed_summary:
-            try:
-                from boarai.core.memory import get_memory_manager
-                from boarai.core.memory.types import MemoryEntry
-
-                mm = get_memory_manager()
-                if mm:
-                    summary = session.compressed_summary
-                    pod_uri = f"pod://session/{run.session_id}"
-                    agent = session.agent_name or "default"
-                    sections = (
-                        ("══ KEY DECISIONS ══", "none confirmed",
-                         f"Decisions from session {run.session_id[:8]}",
-                         "decision", "decision", 0.9),
-                        ("══ USER PREFERENCES ══", "none noted",
-                         "User preferences",
-                         "preference", "preference", 0.8),
-                        ("══ BACKGROUND ══", "conversation background",
-                         f"Background from session {run.session_id[:8]}",
-                         "fact", "background", 0.5),
-                    )
-                    for header, skip_sentinel, topic, entry_type, tag, importance in sections:
-                        line = extract_summary_section(summary, header)
-                        if not line or line == skip_sentinel:
-                            continue
-                        entry = MemoryEntry(
-                            pod_uri=pod_uri,
-                            topic=topic,
-                            content=line,
-                            entry_type=entry_type,
-                            tags=["compressed", tag, agent],
-                            importance=importance,
-                            metadata={
-                                "channel": getattr(session, "source", "system"),
-                            },
-                            source_session=run.session_id,
-                            source_agent=agent,
-                        )
-                        await mm.remember(pod_uri, entry, publish=False)
-            except Exception as e:
-                logger.debug("Memory extraction from summary skipped: %s", e)
-
+        # Compression is transient context, never independent learning evidence.
         if not metrics.finish_reason:
             metrics.finish_reason = "completed"
         metrics.tool_calls = (
@@ -538,7 +496,7 @@ class TurnFinalizeMixin:
             self._compression.arm_after_run(run.session_id)
 
     async def _finalize_failed(self, st: RunLoopState, exc: Exception) -> None:
-        """Failed path: persist the error into the assistant bubble, mark the session error, emit the error event, extract lessons."""
+        """Failed path: persist the error into the assistant bubble, mark the session error, emit the error event."""
         e = exc
         ctx = st.ctx; model = st.model; run = st.run
         session = st.session

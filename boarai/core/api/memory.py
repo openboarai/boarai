@@ -28,6 +28,16 @@ class MemoryAPIHandler:
         self._manager = get_memory_manager()
         self._weaver = get_memory_weaver()
 
+    async def handle_learning(self, request):
+        from boarai.core import learning
+        try:
+            if request.method == "POST":
+                body = await request.json()
+                await learning.change(body["action"], body["value"])
+            return web.json_response(learning.overview(), headers={"Cache-Control": "no-store"})
+        except (KeyError, TypeError, ValueError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
     async def handle_stats(self, request: web.Request) -> web.Response:
         """GET /api/memory/stats - Memory system statistics."""
         try:

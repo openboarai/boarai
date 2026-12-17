@@ -250,11 +250,17 @@ class SessionAPIHandler:
             session_id = request.match_info["session_id"]
             distill = request.query.get("distill", "").lower() == "true"
 
-            # Delete session (with optional distillation flag)
+            forget = request.query.get("forget", "").lower() == "true"
+            if forget and distill:
+                return self._error_response(400, "CONFLICT", "Choose forget or distill")
+            # Forget only records created by this learning journal.
             deleted = await self._service.delete_session(session_id, distill=distill)
             if not deleted:
                 return self._error_response(404, "SESSION_NOT_FOUND", f"Session {session_id} not found")
 
+            if forget:
+                from boarai.core.learning import forget_source
+                await forget_source(session_id)
             data = {"session_id": session_id}
             if distill:
                 data["distill"] = "pending"
@@ -1078,10 +1084,16 @@ class SessionAPIHandler:
                     })
                     return
 
-                deleted = await self._service.delete_session(
-                    session_id,
-                    distill=bool(payload.get("distill", False)),
-                )
+                forget = payload.get("forget") is True
+                distill = payload.get("distill") is True
+                if forget and distill:
+                    await self._reply(ws, {"id": msg_id, "type": "session.delete.response",
+                                         "status": "error", "payload": {"code": "CONFLICT"}})
+                    return
+                deleted = await self._service.delete_session(session_id, distill=distill)
+                if deleted and forget:
+                    from boarai.core.learning import forget_source
+                    await forget_source(session_id)
                 if not deleted:
                     await self._reply(ws, {
                         "id": msg_id,

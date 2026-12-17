@@ -1,22 +1,4 @@
-"""Failure-derived lesson extraction (self-improvement, Phase 1).
-
-Turns a run/tool/LLM failure into a reusable ``lesson`` memory entry so the
-agent can recall "what went wrong and how to avoid it" in future sessions.
-
-A lesson is the *negative* counterpart of a ``procedure`` (reusable positive
-flow): it records trigger / root_cause / solution / avoid, distilled from a
-concrete failure instead of being a step-by-step how-to.
-
-Design constraints:
-- Extraction runs AFTER the run has already failed and broadcast ``run.error``
-  so it never blocks or delays the user-visible failure path.
-- Best-effort: an LLM distillation is attempted; on any failure (LLM down,
-  parse error, timeout) it falls back to a rule-based template so a lesson is
-  still captured.
-- Lessons are written to the session pod with importance ~0.7 so the existing
-  ``preserve_session_memory`` migrates them to ``pod://global`` on deletion.
-"""
-
+"""Optional diagnostic rendering. Failed runs never publish lessons."""
 from __future__ import annotations
 
 import json
@@ -172,7 +154,7 @@ async def extract_lesson_entry(
     channel: str = "system",
     importance: float = 0.7,
 ) -> Optional[MemoryEntry]:
-    """Distill a failure into a ``lesson`` MemoryEntry (LLM first, then template)."""
+    """Distill a failure into a ``lesson`` MemoryEntry (no fallback)."""
     if not error:
         return None
 
@@ -180,7 +162,7 @@ async def extract_lesson_entry(
         llm_service, error=error, context=context,
     )
     if fields is None:
-        fields = template_lesson_fields(error, context)
+        return None
 
     topic = fields.get("topic") or "Recurring failure"
     content = _render_lesson_content(fields) or error[:300]

@@ -106,6 +106,7 @@ class DistillWorker:
             await self._trash.mark_distill_failed(entry.trash_id)
             return
 
+        from boarai.core import learning
         # Build entries from session/agent data
         entries = None
         if entry.type == "session":
@@ -124,23 +125,14 @@ class DistillWorker:
             engine = ReincarnationEngine(self._manager)
             epitaph, tags = await engine.distill_to_epitaph(entries, self._llm)
 
-            if epitaph:
+            sid = entry.metadata.get("session_id") or entry.trash_id
+            if entry.type == "agent" and epitaph:
                 await self._save_epitaph(entry, epitaph)
-
-            # Mark as distilled
+            elif epitaph and not learning.blocked(epitaph):
+                await learning.submit("memory", dict(pod_uri="pod://global", topic="Reviewed insight",
+                                      content=epitaph[:1200], entry_type="insight", importance=0.5),
+                                      [sid], "distill")
             await self._trash.mark_distilled(entry.trash_id)
-
-            # Index tags through the live tag_index on the pod_store: a snapshot
-            # taken in the constructor predates manager.start() building the
-            # index, so self._tag_index would still be None here.
-            tag_index = (
-                self._manager.pod_store.tag_index if self._manager else None
-            )
-            if tags and tag_index:
-                await tag_index.add(
-                    f"distill_{entry.trash_id}", tags,
-                )
-                await tag_index.flush()
 
             logger.info(
                 f"Distillation complete: {entry.type} {entry.trash_id}"
@@ -185,41 +177,25 @@ class DistillWorker:
 
         messages = data.get("messages", [])
         compressed = data.get("compressed_summary", "")
-        title = data.get("title", "")
 
         if not messages and not compressed:
             return None
 
         entries = []
 
-        # Add compressed summary as a single entry (if available)
-        if compressed:
-            entries.append(MemoryEntry(
-                pod_uri=f"pod://session/{entry.metadata.get('session_id', '')}",
-                topic=f"Session Summary: {title or 'untitled'}",
-                content=compressed[:2000],
-                entry_type=EntryType.SUMMARY.value,
-                tags=["distilled", "compressed"],
-                importance=0.7,
-                source_session=entry.metadata.get("session_id", ""),
-                metadata={"distilled_from_trash": True},
-            ))
-
-        # Add individual messages as entries (max 50 messages)
+        # Only direct user statements are eligible for review.
+        from boarai.core import learning
         for msg in messages[-50:]:
             role = msg.get("role", "")
             content = msg.get("content", "")
-            if not content or role == "system":
+            if role != "user" or not isinstance(content, str) or learning.blocked(content):
+                continue
+            if not learning.explicit(content, "memory") and not content.startswith(("我偏好", "我喜欢", "本项目使用", "I prefer")):
                 continue
             etype = EntryType.FACT.value
-            if role == "user":
-                etype = EntryType.FACT.value
-            elif role == "assistant":
-                etype = EntryType.DECISION.value
-
             entries.append(MemoryEntry(
                 pod_uri=f"pod://session/{entry.metadata.get('session_id', '')}",
-                topic=content[:120] if role == "user" else f"Response: {content[:60]}",
+                topic=content[:120],
                 content=content[:1000],
                 entry_type=etype,
                 tags=["distilled"],

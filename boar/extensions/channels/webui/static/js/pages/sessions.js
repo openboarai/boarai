@@ -1541,8 +1541,8 @@ const SessionsPage = {
                 <div v-if="deletingSessionId === session.id" 
                      @click.stop 
                      class="absolute inset-0 w-full h-full flex flex-col justify-center px-3 bg-inherit">
-                  <div class="flex items-center gap-2 w-full">
-                    <span class="text-xs text-gray-600 dark:text-gray-400 flex-1 truncate">{{ t('delete.deleteTitle') || 'Delete session?' }}</span>
+                  <div class="flex items-center gap-1 w-full overflow-x-auto whitespace-nowrap">
+                    <span class="sr-only">{{ t('delete.deleteTitle') || 'Delete session?' }}</span>
                     <button @click.stop="confirmDelete(session, false)"
                             class="px-2.5 py-1.5 text-xs font-medium bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300 rounded hover:bg-gray-300 dark:hover:bg-gray-500"
                             :title="t('delete.normalDesc')">
@@ -1553,6 +1553,8 @@ const SessionsPage = {
                             :title="t('delete.distillDesc')">
                       {{ t('delete.distillOption') || 'Distill' }}
                     </button>
+                    <button @click.stop="confirmDelete(session, false, true)" :title="t('learn.forgetDesc')"
+                            class="px-2 py-1.5 text-xs text-red-600 hover:underline">{{ t('learn.forget') }}</button>
                     <button @click.stop="cancelDelete"
                             class="px-2.5 py-1.5 text-xs font-medium bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300 rounded hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors">
                       {{ t('common.cancel') || 'Cancel' }}
@@ -5783,7 +5785,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       this.editingSessionId = null;
     },
     
-    async confirmDelete(session, distill = false) {
+    async confirmDelete(session, distill = false, forget = false) {
+      if (forget && !window.confirm(this.t('learn.forgetDesc'))) return;
       const pending = this._pendingDeleteIds || new Set();
       pending.add(session.id);
       this._pendingDeleteIds = pending;
@@ -5801,15 +5804,17 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       
       const label = distill ? this.t('notifications.distillDelete') : this.t('notifications.sessionDeleted');
-      window.BoarAiStore.actions.success(label);
+
       
       // Delete via HTTP with optional distill flag
       try {
-        const url = `/api/sessions/${session.id}${distill ? '?distill=true' : ''}`;
+        const url = `/api/sessions/${session.id}${distill ? '?distill=true' : forget ? '?forget=true' : ''}`;
         const response = await fetch(url, { method: 'DELETE' });
-        if (response.ok) discardDraft(session.id);
+        if (!response.ok) throw new Error(response.statusText);
+        discardDraft(session.id);
+        window.BoarAiStore.actions.success(label);
       } catch (e) {
-        console.error('Delete session error:', e);
+        window.BoarAiStore.actions.error(e.message);
       } finally {
         if (this._pendingDeleteIds) {
           this._pendingDeleteIds.delete(session.id);

@@ -29,20 +29,12 @@ logger = logging.getLogger(__name__)
 # (run.kind == "skill_authoring"). Shell, web, memory and task surfaces are
 # out of scope and never offered to the model.
 #
-# Writes go through skill_manage ONLY — file_write / file_edit are deliberately
-# absent. Two consequences, both intended:
-#   * a skill (SKILL.md plus its resources) is written atomically through the
-#     gate in core.extension.skill.manage, which resolves the absolute path
-#     itself, so a relative ".boarai/..." can no longer land in a dead copy
-#     inside the session workspace;
-#   * the run structurally cannot overwrite or delete some OTHER skill, so no
-#     post-run collision snapshot/restore is needed.
+# Legacy authoring runs are strictly read-only.
 # Reading stays available (file_read / file_glob / file_grep) so the author can
 # copy real commands out of the project instead of inventing them.
 SKILL_AUTHORING_TOOL_WHITELIST = frozenset({
     "file_read", "file_glob", "file_grep",
     "skill_list", "skill_view", "skill_read_resource",
-    "skill_manage",
 })
 
 

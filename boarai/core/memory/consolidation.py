@@ -111,15 +111,6 @@ class ConsolidationEngine:
             # Write back pruned set
             await manager.pod_store.write_entries(pod_uri, entries)
 
-        # Step 4: Generate + persist insights (remember() takes the lock itself)
-        insights = await self._generate_insights(entries, pod_uri)
-        for insight in insights:
-            await manager.remember(pod_uri, insight, publish=True)
-            report.insights_generated += 1
-            report.details.append(
-                f"Generated insight: {insight.topic[:60]}..."
-            )
-
         # Publish event
         bus = get_event_bus()
         if bus:

@@ -1314,18 +1314,7 @@ class SessionManager:
         except Exception as e:
             logger.warning(f"Failed to cancel runs for {session_id}: {e}")
 
-        # 3. Preserve valuable memories to global before the folder is moved
-        try:
-            from boarai.core.memory import get_memory_manager
-            mm = get_memory_manager()
-            if mm:
-                await mm.preserve_session_memory(
-                    session_id,
-                    agent_name=session.agent_name if session else "default",
-                )
-        except Exception as e:
-            logger.debug(f"Memory preserve skipped for {session_id}: {e}")
-
+        # Deleting a conversation never promotes its contents to global memory.
         # 4. Cancel idle compression timer
         try:
             from boarai.core.prompt import get_idle_timer

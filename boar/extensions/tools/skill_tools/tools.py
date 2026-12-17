@@ -175,6 +175,21 @@ async def skill_manage(ctx, **kwargs) -> Dict:
     """Route to the core write gate; the gate owns every check and the rollback."""
     action = str(kwargs.get("action") or "").strip().lower()
     name = str(kwargs.get("name") or "").strip()
+    from boarai.core import learning
+    try:
+        session, request = await learning.origin(ctx)
+    except Exception:
+        return {"ok": False, "errors": ["No trusted user request"]}
+    if not learning.explicit(request, "skill"):
+        return {"ok": False, "errors": ["Skill changes require an explicit user request"]}
+    import re
+    if action in ("delete", "update"):
+        pattern = r"删除|\bdelete\b" if action == "delete" else r"修改|更新|\bupdate\b"
+        if not re.search(pattern, request, re.I) or not re.search(
+                r"(?<![a-zA-Z0-9_-])" + re.escape(name) + r"(?![a-zA-Z0-9_-])", request):
+            return {"ok": False, "errors": ["Specify the action and exact skill name"]}
+    elif re.search(r"删除|更新|修改|\b(delete|update)\b", request, re.I):
+        return {"ok": False, "errors": ["Unexpected skill action"]}
     if action == "create":
         return await manage.create(
             name, kwargs.get("description"), kwargs.get("body"), kwargs.get("files"),

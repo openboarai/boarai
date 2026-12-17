@@ -49,26 +49,7 @@ inside the write, and you are the one who fixes them.
 
 ## When a skill gets written
 
-By you, when the user asks to capture something, or when you have just
-finished a procedure that will clearly recur.
-
-Automatically, after a run — but only when **both** hold:
-
-- a size floor: the run took >= 12 LLM turns with >= 6 tool calls (an explicit
-  "from now on do X" lifts this floor); **and**
-- at least one signal that the *class* of work will come back:
-  - **intent** — the user asked to codify it ("做成技能", "以后都这么干",
-    "from now on", "make this a skill"); a bare correction ("记住", "别再")
-    only counts alongside >= 3 tool calls, because that usually belongs in
-    memory, not in a skill;
-  - **recurrence** — the same task shape (content words + tool set) has now
-    appeared in >= 2 distinct sessions;
-  - **hard-won** — the run hit >= 3 tool failures and then worked. This is the
-    highest-value case: the pitfalls are exactly what a future run cannot
-    re-derive without paying the same cost.
-
-Turn count alone never triggers anything. Difficulty is not evidence that a
-task will repeat.
+Use skill_manage only on explicit request. Cautious mode queues verified, independently reviewed proposals. Background edits always require approval.
 
 ## SKILL.md format
 
@@ -190,10 +171,3 @@ Nothing is archived or pruned on a timer. Keeping the index small is an
 authoring decision (prefer updating a neighbour over creating a duplicate), not
 a background job — an automatic archiver once deleted a usable skill 30 days
 after it was written, before any task had ever been offered to it.
-
-Automatic capture: after a run that clears the floor AND carries a
-recurrence/intent/hard-won signal, one isolated background run
-(`source="skill_authoring"`, hidden from the session list) writes the skill
-through `skill_manage` and leaves a `[BoarAi_System]` card in the origin
-session. Reflective upgrades: every 3 uses of a skill, one improvement pass
-over the run that just used it.

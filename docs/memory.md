@@ -2,7 +2,7 @@
 
 # Memory System (core/memory)
 
-The synaptic memory mesh: pod storage, synapse retrieval, weaving, consolidation, reincarnation, idle-time distillation and lesson extraction.
+The synaptic memory mesh: pod storage, synapse retrieval, weaving, consolidation, reincarnation, idle-time distillation and candidate review.
 
 ## Layering
 
@@ -22,7 +22,7 @@ The synaptic memory mesh: pod storage, synapse retrieval, weaving, consolidation
 | `consolidation.py` | `ConsolidationEngine` memory self-evolution |
 | `reincarnation.py` | `ReincarnationEngine` memory lifecycle management |
 | `distill_worker.py` | Background idle-time distillation from trashed sessions/agents, with retry caps and distillation marks |
-| `lesson.py` | Failure-derived lesson extraction: turns run/tool/LLM failures into reusable lesson entries |
+| `lesson.py` | Optional diagnostics. Failed runs do not publish memories. |
 | `events.py` | Memory-domain event constants |
 
 ## Key contracts
@@ -30,4 +30,9 @@ The synaptic memory mesh: pod storage, synapse retrieval, weaving, consolidation
 - **Deletion defaults to soft delete**: memory entries go through the recycle bin (30-day TTL); hard deletes are forbidden; distillation consumes trash entries (trash_id threads through), and after the retry cap a `distill_failed` mark is set instead of looping forever.
 - The memory event family `memory.stored/deleted/accessed`, `memory.synapse.created/removed/orphaned/redirected`, `memory.consolidation.done`, `memory.insight.generated`, `memory.pod.recycled/marked`, `memory.reap.done`, `memory.skill.forge_request` is fully registered in the event catalogue.
 - Background work (distillation/consolidation) runs in idle windows and never inside a conversation turn's hot path.
-- Global lesson deduplication belongs to the curator subsystem (see its doc); this module only produces entries.
+
+## Learning
+
+Settings → Sessions → Learning configures skills and memories independently. Both default to cautious. Manual responds only to explicit requests. Cautious honors explicit requests and queues eligible suggestions. Autonomous can publish independently reviewed new procedures or preferences supported by at least three distinct conversations. Proposed skill edits always require approval.
+
+Ordinary session deletion never promotes memories. Distillation can propose a global insight for review. Forget removes newly learned memories sourced solely from the deleted session. The learning journal lives under learning/review.json outside active stores. The optional offline command `py -m boarai.core.learning_audit --data-dir <directory>` prints review flags without editing existing data.

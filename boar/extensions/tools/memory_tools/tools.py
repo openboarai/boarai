@@ -24,7 +24,7 @@ from boarai.core.extension.tool import (
     tool,
 )
 from boarai.core.memory import get_memory_manager
-from boarai.core.memory.types import EntryType, MemoryEntry, MemoryQuery
+from boarai.core.memory.types import EntryType, MemoryQuery
 
 logger = logging.getLogger(__name__)
 
@@ -32,30 +32,16 @@ logger = logging.getLogger(__name__)
 _VALID_ENTRY_TYPES = {e.value for e in EntryType}
 
 
-def _resolve_pod(pod: str, ctx, agent_name: Optional[str]) -> str:
-    """Map a user-friendly pod argument to a pod:// URI."""
-    p = (pod or "").strip().lower()
-    if not p or p == "global":
-        return "pod://global"
-    if p == "agent":
-        name = agent_name or "default"
-        return f"pod://agent/{name}"
-    if p == "session":
-        sid = getattr(ctx, "session_id", None)
-        if sid:
-            return f"pod://session/{sid}"
-        return "pod://global"
-    if p.startswith("pod://"):
-        return p
-    # Allow bare names for shared/session/agent pods
-    if p.startswith("shared/"):
-        return f"pod://shared/{p[len('shared/'):]}"
-    if p.startswith("session/"):
-        return f"pod://session/{p[len('session/'):]}"
-    if p.startswith("agent/"):
-        return f"pod://agent/{p[len('agent/'):]}"
-    logger.warning("Unrecognized pod '%s' — falling back to pod://global", pod)
-    return "pod://global"
+async def _resolve_pod(pod, ctx, agent_name):
+    from boarai.core import learning
+    session, _ = await learning.origin(ctx)
+    allowed = dict(learning.scopes(session), agent="pod://agent/" + session.agent_name,
+                   session="pod://session/" + session.session_id, **{"global": "pod://global"})
+    if pod in allowed.values():
+        return pod
+    if pod not in allowed:
+        raise ValueError("Unknown or inaccessible memory scope")
+    return allowed[pod]
 
 
 def _agent_name_from_kwargs(kwargs: Dict[str, Any]) -> Optional[str]:
@@ -104,7 +90,7 @@ def _format_entry(e: MemoryEntry, brief: bool = False,
                         description="Natural-language or keyword query (CJK/English tokens)"),
           ToolParameter(name="pod", type="string", required=False, default="global",
                         description="Pod scope: '' or 'global', 'agent', 'session', "
-                                    "or a pod:// URI"),
+                                    "user or project"),
           ToolParameter(name="limit", type="integer", required=False, default=10,
                         description="Max results to return (max 50)"),
           ToolParameter(name="min_importance", type="number", required=False, default=0.0,
@@ -123,7 +109,7 @@ async def memory_recall(ctx, **kwargs) -> Dict:
         return {"error": "Memory system unavailable"}
 
     agent_name = _agent_name_from_kwargs(kwargs)
-    pod_uri = _resolve_pod(pod, ctx, agent_name)
+    pod_uri = await _resolve_pod(pod, ctx, agent_name)
     mq = MemoryQuery(
         text=query,
         pod_uris=[pod_uri],
@@ -147,12 +133,8 @@ async def memory_recall(ctx, **kwargs) -> Dict:
 
 
 @tool(name="memory_remember",
-      description="Store a memory for future sessions — write immediately (no need "
-                  "to acknowledge first) when the user says 'remember this', or "
-                  "you learn a durable lesson, user preference, or design decision "
-                  "+ reason. Skip task progress, work logs, and anything stale "
-                  "within days. Write declarative facts ('User prefers concise "
-                  "replies'), never self-instructions. Duplicates are merged.",
+      description="Save the current user's exact durable statement only. Never infer facts from tools, "
+                  "quotes or temporary tasks. Pending means review required.",
       security_profile=SecurityProfile.NONE,
       compress_strategy=CompressStrategy.DEFAULT,
       suggested_category=SuggestedCategory.SAFE,
@@ -168,50 +150,19 @@ async def memory_recall(ctx, **kwargs) -> Dict:
                         description="Importance 0.0-1.0 (higher = more likely auto-injected)"),
           ToolParameter(name="tags", type="array", required=False,
                         description="Optional list of tag strings"),
-          ToolParameter(name="pod", type="string", required=False, default="global",
-                        description="Pod scope: 'global', 'agent', 'session', or a pod:// URI"),
+          ToolParameter(name="pod", type="string", required=False, default="user",
+                        description="Pod scope: 'global', 'agent', 'session', user or project"),
       ])
 async def memory_remember(ctx, **kwargs) -> Dict:
-    """Store a single memory entry (dedupe-aware)."""
-    content = str(kwargs.get("content") or "").strip()
-    topic = str(kwargs.get("topic") or "").strip()
-    entry_type = str(kwargs.get("entry_type") or "fact")
-    importance = kwargs.get("importance", 0.6)
-    tags = kwargs.get("tags") or []
-    pod = str(kwargs.get("pod") or "global")
-    if not content:
-        return {"error": "content is required"}
-    if entry_type not in _VALID_ENTRY_TYPES:
-        return {"error": f"Invalid entry_type: {entry_type} (expected one of "
-                         f"{sorted(_VALID_ENTRY_TYPES)})"}
-    mm = get_memory_manager()
-    if mm is None:
-        return {"error": "Memory system unavailable"}
-
-    agent_name = _agent_name_from_kwargs(kwargs)
-    pod_uri = _resolve_pod(pod, ctx, agent_name)
-    entry = MemoryEntry(
-        topic=topic,
-        content=content,
-        entry_type=entry_type,
-        importance=max(0.0, min(1.0, float(importance if importance is not None else 0.6))),
-        tags=list(tags or []),
-    )
+    from boarai.core import learning
     try:
-        entry_id = await mm.remember(pod_uri, entry)
-    except Exception as e:  # noqa: BLE001
-        logger.error("memory_remember failed: %s", e)
-        return {"error": f"Failed to store memory: {e}"}
-
-    return {
-        "status": "stored",
-        "entry_id": entry_id,
-        "pod": pod_uri,
-        "topic": entry.topic,
-        "entry_type": entry.entry_type,
-        "importance": entry.importance,
-        "duplicate_merged": entry_id != entry.entry_id,
-    }
+        session, text = await learning.origin(ctx)
+        item = await learning.remember(session, text, kwargs.get("pod") or "", kwargs.get("entry_type"))
+        return {"status": "stored" if item["status"] == "approved" else item["status"],
+                "entry_id": item.get("entry_id"), "pod": item["payload"].get("pod_uri"),
+                "content": item["payload"].get("content")}
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 @tool(name="memory_list",
@@ -224,7 +175,7 @@ async def memory_remember(ctx, **kwargs) -> Dict:
       llm_visible=False,
       parameters=[
           ToolParameter(name="pod", type="string", required=False, default="global",
-                        description="Pod scope: 'global', 'agent', 'session', or a pod:// URI"),
+                        description="Pod scope: 'global', 'agent', 'session', user or project"),
           ToolParameter(name="limit", type="integer", required=False, default=20,
                         description="Max entries per page (max 100)"),
           ToolParameter(name="offset", type="integer", required=False, default=0,
@@ -251,10 +202,10 @@ async def memory_list(ctx, **kwargs) -> Dict:
         return {"error": "Memory system unavailable"}
 
     agent_name = _agent_name_from_kwargs(kwargs)
-    pod_uri = _resolve_pod(pod, ctx, agent_name)
+    pod_uri = await _resolve_pod(pod, ctx, agent_name)
     key = sort_by if sort_by in ("updated_at", "created_at", "importance") else "updated_at"
 
-    entries = await mm._read_entries(pod_uri)  # noqa: SLF001 — extension may reuse core internals (v1.5)
+    entries = await mm.list_entries(pod_uri)
     if min_importance:
         entries = [e for e in entries if e.importance >= float(min_importance)]
     if key == "importance":
@@ -286,7 +237,7 @@ async def memory_list(ctx, **kwargs) -> Dict:
           ToolParameter(name="entry_id", type="string", required=True,
                         description="Memory entry id to forget"),
           ToolParameter(name="pod", type="string", required=False, default="global",
-                        description="Pod scope: 'global', 'agent', 'session', or a pod:// URI "
+                        description="Pod scope: 'global', 'agent', 'session', user or project "
                                     "(searches global+shared when empty)"),
       ])
 async def memory_forget(ctx, **kwargs) -> Dict:
@@ -300,7 +251,15 @@ async def memory_forget(ctx, **kwargs) -> Dict:
         return {"error": "Memory system unavailable"}
 
     agent_name = _agent_name_from_kwargs(kwargs)
-    pod_uri = _resolve_pod(pod, ctx, agent_name) if pod else None
+    from boarai.core import learning
+    import re
+    session, request = await learning.origin(ctx)
+    if learning.blocked(request) or not re.match(r"^(?:请)?(?:忘掉|忘记|删除记忆|forget|delete memory)", request, re.I):
+        return {"error": "Explicit forget request required"}
+    pod_uri = await _resolve_pod(pod, ctx, agent_name)
+    target = next((e for e in await mm.list_entries(pod_uri) if e.entry_id == entry_id), None)
+    if not target or not any(v and v in request for v in (entry_id, target.content, target.topic)):
+        return {"error": "Identify the memory by content, topic or ID"}
     try:
         ok = await mm.soft_delete_entry(entry_id, pod_uri=pod_uri)
     except Exception as e:  # noqa: BLE001
