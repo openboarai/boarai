@@ -12,6 +12,8 @@ function defaultForm() {
     max_retries: 0, timeout_seconds: 0,
     schedule_type: '', schedule_run_at: '', schedule_interval: '', schedule_cron: '',
     schedule_timezone: 'UTC', execute_now: false,
+    original_schedule: null,
+    reschedule_on_failure: true, max_consecutive_failures: 0, run_immediately: false,
     periodic_mode: 'daily',
     periodic_daily_hour: 9, periodic_daily_minute: 0,
     periodic_ndays_days: 1, periodic_ndays_hour: 0, periodic_ndays_minute: 0, periodic_ndays_second: 0,
@@ -195,7 +197,7 @@ const TasksPage = {
               <i data-lucide="git-branch" class="w-3 h-3 mr-1"></i>{{ t('tasks.sub') }}</span>
             <span v-if="task.schedule && task.schedule.next_run_at"
               class="${UiClasses.badge} bg-sun-100 dark:bg-sun-900/30 text-sun-700 dark:text-sun-300">
-              <i data-lucide="clock" class="w-3 h-3 mr-1"></i>{{ formatTime(task.schedule.next_run_at) }}</span>
+              <i data-lucide="clock" class="w-3 h-3 mr-1"></i>{{ formatScheduleTime(task.schedule) }}</span>
           </div>
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">{{ task.description||'-' }}</p>
         </div>
@@ -216,6 +218,8 @@ const TasksPage = {
             class="p-2 rounded-lg hover:bg-sun-100 dark:hover:bg-sun-900/30 text-sun-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="pause" class="w-4 h-4"></i></button>
           <button v-if="canResume(task)" @click.stop="resumeTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.resume')"
             class="p-2 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/30 text-primary-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="play" class="w-4 h-4"></i></button>
+          <button v-if="task.schedule && ['failed','cancelled'].includes(task.status)" @click.stop="reenableTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.reenable')"
+            class="p-2 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/30 text-primary-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="rotate-cw" class="w-4 h-4"></i></button>
           <button @click.stop="openEditModal(task)" :title="t('common.edit')"
             class="p-2 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/30 text-primary-500"><i data-lucide="pencil" class="w-4 h-4"></i></button>
           <button @click.stop="toggleDetail(task)"
@@ -234,7 +238,7 @@ const TasksPage = {
           <div><span class="text-gray-500">{{ t('tasks.maxRetries') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.max_retries }}</span></div>
           <div v-if="task.started_at"><span class="text-gray-500">{{ t('tasks.startedAt') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ formatTime(task.started_at) }}</span></div>
           <div v-if="task.completed_at"><span class="text-gray-500">{{ t('tasks.completedAt') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ formatTime(task.completed_at) }}</span></div>
-          <div v-if="task.schedule"><span class="text-gray-500">{{ t('tasks.schedule') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.schedule.type }} {{ task.schedule.next_run_at?formatTime(task.schedule.next_run_at):'' }}</span></div>
+          <div v-if="task.schedule"><span class="text-gray-500">{{ t('tasks.schedule') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.schedule.type }} {{ formatScheduleTime(task.schedule) }}</span></div>
         </div>
         <div v-if="task.error" class="mt-2 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
           <p class="text-xs text-red-600 dark:text-red-400">{{ task.error }}</p>
@@ -459,6 +463,13 @@ const TasksPage = {
           <div class="text-xs font-medium text-primary-700 dark:text-primary-300 mb-1">{{ t('tasks.schedulePreview') }}</div>
           <div class="text-sm text-primary-600 dark:text-primary-400">{{ schedulePreview }}</div>
         </div>
+        <div v-if="formData.schedule_type && formData.schedule_type!=='once'" class="grid grid-cols-2 gap-4">
+          <label class="text-sm"><input type="checkbox" v-model="formData.reschedule_on_failure"> {{ t('tasks.rescheduleOnFailure') || '失败后继续调度' }}</label>
+          <label class="text-sm">{{ t('tasks.maxConsecutiveFailures') || '连续失败上限（0 不限制）' }}
+            <input type="number" min="0" v-model.number="formData.max_consecutive_failures" class="${UiClasses.input}">
+          </label>
+          <label v-if="formData.schedule_type==='interval'||formData.schedule_type==='periodic'" class="text-sm"><input type="checkbox" v-model="formData.run_immediately"> {{ t('tasks.runImmediately') || '创建后立即运行' }}</label>
+        </div>
 
       </form>
 
@@ -541,6 +552,7 @@ const TasksPage = {
         { value: '', label: this.t('tasks.noSchedule'), icon: 'ban', color: 'text-gray-500' },
         { value: 'once', label: this.t('tasks.scheduleOnce'), icon: 'clock', color: 'text-sun-500' },
         { value: 'periodic', label: this.t('tasks.schedulePeriodic') || 'Periodic', icon: 'repeat', color: 'text-primary-500' },
+        { value: 'interval', label: this.t('tasks.scheduleInterval') || 'Interval', icon: 'timer', color: 'text-primary-500' },
         { value: 'cron', label: this.t('tasks.scheduleCron'), icon: 'calendar', color: 'text-mint-500' },
       ];
     },
@@ -567,7 +579,7 @@ const TasksPage = {
       const t = this.formData.schedule_type;
       const fmt = (v) => String(v).padStart(2, '0');
       if (t === 'once' && this.formData.schedule_run_at) {
-        return `${this.t('tasks.willRunAt')}: ${new Date(this.formData.schedule_run_at).toLocaleString()}`;
+        return `${this.t('tasks.willRunAt')}: ${this.formData.schedule_run_at.replace('T', ' ')} (${this.formData.schedule_timezone})`;
       }
       if (t === 'periodic') {
         const mode = this.formData.periodic_mode;
@@ -639,15 +651,15 @@ const TasksPage = {
 
   methods: {
     getMinDateTime() {
-      const d = new Date();
-      d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-      return d.toISOString().slice(0, 16);
+      return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: this.formData.schedule_timezone || 'UTC', year: 'numeric', month: '2-digit',
+        day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+      }).format(new Date()).replace(' ', 'T');
     },
 
     validateInterval(expr) {
       if (!expr || !String(expr).trim()) return false;
-      // Align with backend scheduler: 30m / 2h / 7d (no seconds)
-      return /^\d+\s*(m|min|h|hr|d|day)s?$/i.test(String(expr).trim());
+      return /^[1-9]\d*\s*(s|m|min|h|hr|d|day)s?$/i.test(String(expr).trim());
     },
 
     validateCron(expr) {
@@ -668,11 +680,17 @@ const TasksPage = {
 
     buildSchedulePayload() {
       const tz = this.formData.schedule_timezone || 'UTC';
+      const extras = {
+        reschedule_on_failure: this.formData.reschedule_on_failure,
+        max_consecutive_failures: Number(this.formData.max_consecutive_failures) || 0,
+        run_immediately: this.formData.run_immediately,
+      };
       if (this.formData.schedule_type === 'once' && this.formData.schedule_run_at) {
         return {
           type: 'once',
-          next_run_at: new Date(this.formData.schedule_run_at).toISOString(),
+          next_run_at: `${this.formData.schedule_run_at}:00`,
           timezone: tz,
+          ...extras,
         };
       }
       if (this.formData.schedule_type === 'periodic') {
@@ -705,6 +723,7 @@ const TasksPage = {
           type: 'interval',
           expression: expr,
           timezone: tz,
+          ...extras,
         };
       }
       if (this.formData.schedule_type === 'interval' && this.formData.schedule_interval) {
@@ -712,6 +731,7 @@ const TasksPage = {
           type: 'interval',
           expression: this.formData.schedule_interval.trim(),
           timezone: tz,
+          ...extras,
         };
       }
       if (this.formData.schedule_type === 'cron' && this.formData.schedule_cron) {
@@ -719,6 +739,7 @@ const TasksPage = {
           type: 'cron',
           expression: this.formData.schedule_cron.trim(),
           timezone: tz,
+          ...extras,
         };
       }
       return null;
@@ -762,18 +783,27 @@ const TasksPage = {
       if (request !== this._editRequest) return;
       const full = details || task;
       const s = full.schedule || {};
-      let runAt = '';
-      if (s.next_run_at) {
-        try {
-          const d = new Date(s.next_run_at);
-          if (!Number.isNaN(d.getTime())) {
-            d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-            runAt = d.toISOString().slice(0, 16);
-          }
-        } catch (e) {
-          runAt = String(s.next_run_at).slice(0, 16);
+      const periodic = {};
+      const expr = s.expression || '';
+      let scheduleType = s.type || '';
+      if (s.type === 'interval' && expr.includes('@')) {
+        const [head, tail] = expr.split('@');
+        const parts = (tail || '').split(':').map(Number);
+        const modes = { '1d': 'daily', '1h': 'hourly', '1w': 'weekly', '1M': 'monthly' };
+        if (modes[head]) {
+          scheduleType = 'periodic';
+          periodic.periodic_mode = modes[head];
+          const names = {
+            daily: ['periodic_daily_hour', 'periodic_daily_minute'],
+            hourly: ['periodic_hourly_minute'],
+            weekly: ['periodic_weekly_weekday', 'periodic_weekly_hour', 'periodic_weekly_minute', 'periodic_weekly_second'],
+            monthly: ['periodic_monthly_day', 'periodic_monthly_hour', 'periodic_monthly_minute', 'periodic_monthly_second'],
+          }[modes[head]];
+          names.forEach((name, i) => { periodic[name] = parts[i]; });
         }
       }
+      let runAt = '';
+      if (s.next_run_at) runAt = String(s.next_run_at).slice(0, 16);
 
       this.formData = Object.assign(defaultForm(), {
         isEdit: true,
@@ -790,12 +820,17 @@ const TasksPage = {
         model: full.model || '',
         max_retries: full.max_retries || 0,
         timeout_seconds: full.timeout_seconds || 0,
-        schedule_type: s.type || '',
+        schedule_type: scheduleType,
         schedule_run_at: runAt,
         schedule_interval: s.type === 'interval' ? (s.expression || '') : '',
         schedule_cron: s.type === 'cron' ? (s.expression || '') : '',
         schedule_timezone: s.timezone || 'UTC',
+        original_schedule: full.schedule || null,
+        reschedule_on_failure: s.reschedule_on_failure !== false,
+        max_consecutive_failures: s.max_consecutive_failures || 0,
+        run_immediately: !!s.run_immediately,
         execute_now: false,
+        ...periodic,
       });
       this.intervalValid = this.formData.schedule_interval
         ? this.validateInterval(this.formData.schedule_interval) : null;
@@ -878,6 +913,10 @@ const TasksPage = {
         }
 
         const schedule = this.buildSchedulePayload();
+        const previous = this.formData.original_schedule;
+        if (schedule && previous && schedule.type !== 'once' && schedule.type === previous.type &&
+            schedule.expression === previous.expression && schedule.timezone === previous.timezone &&
+            previous.next_run_at) schedule.next_run_at = previous.next_run_at;
         if (schedule) {
           payload.schedule = schedule;
         } else if (this.formData.isEdit && !this.formData.schedule_type) {
@@ -913,7 +952,8 @@ const TasksPage = {
     async executeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.executeTask(t.task_id);await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async cancelTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.cancelTask(t.task_id);t.status='cancelled';}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async pauseTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.pauseTask(t.task_id);t.status='paused';}catch(e){BoarAiStore.actions.error(e.message);} }); },
-    async resumeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.resumeTask(t.task_id);t.status='running';}catch(e){BoarAiStore.actions.error(e.message);} }); },
+    async resumeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.resumeTask(t.task_id);t.status=t.schedule?'pending':'running';}catch(e){BoarAiStore.actions.error(e.message);} }); },
+    async reenableTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.updateTask(t.task_id,{status:'pending',retry_count:0,result:null,error:null,progress:0});await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async confirmDelete(t) {
       const confirmed = await BoarAiStore.actions.confirm({
         title: window.i18n?.t('notifications.deleteConfirmTitle') || 'Delete?',
@@ -951,6 +991,7 @@ const TasksPage = {
     canPause(t){return t.status==='running';},
     canResume(t){return t.status==='paused';},
     formatTime(i){if(!i)return'-';try{return new Date(i).toLocaleString();}catch(e){return i;}},
+    formatScheduleTime(s){return s?.next_run_at ? `${String(s.next_run_at).replace('T',' ').slice(0,19)} (${s.timezone||'local'})` : '-';},
 
     // Unified status meta: one map instead of 5 parallel getStatus* methods.
     getStatusMeta(s) {

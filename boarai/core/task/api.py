@@ -13,6 +13,7 @@ from .manager import get_task_manager
 from .kind import TaskKind
 from .status import TaskStatus
 from .models import TaskStep, TaskSchedule
+from .schedule_expr import validate_schedule
 from boarai.core.runtime import parse_json_object, spawn
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ class TaskAPIHandler:
                     reschedule_on_failure=bool(s.get("reschedule_on_failure", True)),
                     max_consecutive_failures=int(s.get("max_consecutive_failures", 0) or 0),
                 )
+                validate_schedule(schedule)
 
             task = await self._task_manager.create_task(
                 title=data["title"],
@@ -122,6 +124,8 @@ class TaskAPIHandler:
                 spawn(self._task_manager.execute_task(task.task_id))
 
             return self._ok(task.to_dict())
+        except (ValueError, KeyError, TypeError) as e:
+            return self._err(400, "INVALID_REQUEST", str(e))
         except Exception as e:
             logger.error(f"Error creating task: {e}")
             return self._err(500, "INTERNAL_ERROR", str(e))
@@ -153,7 +157,7 @@ class TaskAPIHandler:
             simple_fields = [
                 "title", "description", "script_path", "script_args",
                 "script_env", "prompt", "model", "session_id", "session_mode",
-                "progress", "error", "max_retries", "timeout_seconds",
+                "progress", "error", "retry_count", "max_retries", "timeout_seconds",
                 "depends_on",
             ]
             for f in simple_fields:
@@ -161,7 +165,7 @@ class TaskAPIHandler:
                     val = data[f]
                     if f == "progress":
                         val = float(val or 0)
-                    if f == "max_retries" or f == "timeout_seconds":
+                    if f in ("retry_count", "max_retries", "timeout_seconds"):
                         val = int(val or 0)
                     update_fields[f] = val
 
@@ -172,7 +176,7 @@ class TaskAPIHandler:
             if "result" in data:
                 from .models import TaskResult
                 r = data["result"]
-                update_fields["result"] = TaskResult.from_dict(r) if isinstance(r, dict) else TaskResult.from_any(r)
+                update_fields["result"] = None if r is None else TaskResult.from_dict(r) if isinstance(r, dict) else TaskResult.from_any(r)
             if "schedule" in data:
                 s = data["schedule"]
                 if s is None:
@@ -189,11 +193,22 @@ class TaskAPIHandler:
                         reschedule_on_failure=bool(s.get("reschedule_on_failure", True)),
                         max_consecutive_failures=int(s.get("max_consecutive_failures", 0) or 0),
                     )
+                    validate_schedule(update_fields["schedule"])
+                    new_schedule = update_fields["schedule"]
+                    if new_schedule.type == "interval" and new_schedule.next_run_at is None:
+                        from .schedule_expr import interval_delta
+                        from .timeutil import now_for_schedule
+                        delta = interval_delta(new_schedule.expression)
+                        if delta:
+                            now = now_for_schedule(new_schedule.timezone)
+                            new_schedule.next_run_at = now if new_schedule.run_immediately else now + delta
 
             task = await self._task_manager.update_task(task_id, **update_fields)
             if not task:
                 return self._err(404, "NOT_FOUND", f"Task {task_id} not found")
             return self._ok(task.to_dict())
+        except (ValueError, TypeError) as e:
+            return self._err(400, "INVALID_REQUEST", str(e))
         except Exception as e:
             logger.error(f"Error updating task: {e}")
             return self._err(500, "INTERNAL_ERROR", str(e))
@@ -216,7 +231,7 @@ class TaskAPIHandler:
     async def handle_execute_task(self, request: web.Request) -> web.Response:
         try:
             task_id = request.match_info["task_id"]
-            task = await self._task_manager.execute_task(task_id)
+            task = await self._task_manager.execute_task(task_id, restart=True)
             return self._ok(task.to_dict())
         except ValueError as e:
             return self._err(400, "INVALID_REQUEST", str(e))

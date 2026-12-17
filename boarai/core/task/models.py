@@ -218,7 +218,7 @@ class Task:
     progress: float = 0.0
     max_retries: int = 0
     retry_count: int = 0
-    # Per-run timeout seconds (script); 0 = executor default
+    # Per-run timeout seconds (script and AI); 0 = executor default
     timeout_seconds: int = 0
 
     # --- Result ---

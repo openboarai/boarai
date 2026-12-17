@@ -98,6 +98,11 @@ class AIExecutor(BaseTaskExecutor):
         )
 
         try:
+            if context.task_manager and (
+                task.task_id in context.task_manager._cancel_intent
+                or task.task_id in context.task_manager._pause_intent
+            ):
+                return TaskResult(success=False, error="Task cancelled before run")
             session = await session_manager.get_session(session_id)
             if not session:
                 session = await session_manager.create_session(session_id=session_id)
@@ -144,10 +149,18 @@ class AIExecutor(BaseTaskExecutor):
             if hasattr(run_manager, "register_ws_callback"):
                 run_manager.register_ws_callback(run_id, on_chunk)
 
-            completed_run = await completion_future
-
-            if hasattr(run_manager, "unregister_ws_callback"):
-                run_manager.unregister_ws_callback(run_id, on_chunk)
+            timeout = task.timeout_seconds or 3600
+            try:
+                completed_run = await asyncio.wait_for(asyncio.shield(completion_future), timeout)
+            except asyncio.TimeoutError:
+                try:
+                    await asyncio.wait_for(run_manager.cancel_run(run_id), timeout=5)
+                except Exception:
+                    logger.warning("Could not cancel timed-out AI run %s", run_id)
+                return TaskResult(success=False, error=f"AI task timed out after {timeout}s")
+            finally:
+                if hasattr(run_manager, "unregister_ws_callback"):
+                    run_manager.unregister_ws_callback(run_id, on_chunk)
 
             run_status = getattr(completed_run, "status", None)
             run_status_str = run_status.value if hasattr(run_status, "value") else str(run_status or "completed")
@@ -200,6 +213,7 @@ class AIExecutor(BaseTaskExecutor):
             return TaskResult(success=False, error=str(e), exit_code=-1)
         finally:
             self._run_ids.pop(task.task_id, None)
+            self._cancelled.discard(task.task_id)
 
     @staticmethod
     async def _broadcast_title(session_id: str, title: str) -> None:
@@ -221,7 +235,8 @@ class AIExecutor(BaseTaskExecutor):
             logger.debug(f"Could not broadcast title for session {session_id}: {e}")
 
     async def cancel(self, task_id: str) -> bool:
-        self._cancelled.add(task_id)
+        if task_id in self._run_ids:
+            self._cancelled.add(task_id)
         try:
             from boarai.core.session import get_run_manager
             run_manager = get_run_manager()

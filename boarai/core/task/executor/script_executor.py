@@ -101,6 +101,8 @@ class ScriptExecutor(BaseTaskExecutor):
             popen_kwargs: Dict[str, Any] = {}
             if sys.platform == "win32":
                 popen_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+            else:
+                popen_kwargs["start_new_session"] = True
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
@@ -317,11 +319,11 @@ class ScriptExecutor(BaseTaskExecutor):
                     process.kill()
                     await process.wait()
             else:
-                process.send_signal(signal.SIGTERM)
+                os.killpg(process.pid, signal.SIGTERM)
                 try:
                     await asyncio.wait_for(process.wait(), timeout=grace_s)
                 except asyncio.TimeoutError:
-                    process.send_signal(signal.SIGKILL)
+                    os.killpg(process.pid, signal.SIGKILL)
                     await process.wait()
             logger.info(f"Killed process for task {task_id}")
             return True

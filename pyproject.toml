@@ -16,6 +16,8 @@ dependencies = [
     "pyyaml>=6.0",         # YAML configuration support
     "aiofiles>=23.0.0",    # async file operations
     "tiktoken>=0.5.0",     # accurate token counting (pre-call estimation)
+    "croniter>=2.0",       # scheduled cron and wall-clock tasks
+    "tzdata>=2024.1",     # IANA timezones on Windows
 ]
 
 [project.optional-dependencies]

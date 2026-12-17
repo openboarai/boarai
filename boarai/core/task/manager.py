@@ -23,6 +23,7 @@ from .kind import TaskKind
 from .status import TaskStatus
 from .models import Task, TaskStep, TaskResult, TaskSchedule, TaskRunRecord
 from .storage import TaskStorage
+from .schedule_expr import validate_schedule
 from .executor import (
     BaseTaskExecutor,
     ExecContext,
@@ -170,6 +171,10 @@ class TaskManager:
     ) -> Task:
         if isinstance(kind, str):
             kind = TaskKind(kind)
+        if not 0 <= max_retries <= 10 or timeout_seconds < 0:
+            raise ValueError("max_retries must be 0-10 and timeout_seconds nonnegative")
+        if schedule:
+            validate_schedule(schedule)
         async with self._lock:
             task_id = Task.generate_id()
 
@@ -268,6 +273,13 @@ class TaskManager:
         return task
 
     async def update_task(self, task_id: str, **fields: Any) -> Optional[Task]:
+        if fields.get("schedule") is not None:
+            validate_schedule(fields["schedule"])
+        if any(fields.get(name, 0) is not None and fields.get(name, 0) < 0
+               for name in ("max_retries", "timeout_seconds", "retry_count")):
+            raise ValueError("Task counters and timeout must be nonnegative")
+        if fields.get("max_retries") is not None and fields["max_retries"] > 10:
+            raise ValueError("max_retries must be 0-10")
         task = await self.get_task(task_id)
         if not task:
             return None
@@ -278,6 +290,8 @@ class TaskManager:
         fields.pop("status", None) if fields.get("status") is None else None
 
         async with self._lock:
+            if fields.get("status") in (TaskStatus.PENDING, "pending") and task.status == TaskStatus.RUNNING:
+                raise ValueError("Cannot re-enable a running task")
             if task.status.is_terminal and not status_given:
                 # A finished task keeps its final progress/result: rewriting
                 # them yields states like "completed at 40%".
@@ -299,7 +313,7 @@ class TaskManager:
                     value = TaskStatus(value)
                 if key == "kind" and isinstance(value, str):
                     value = TaskKind(value)
-                if key == "result":
+                if key == "result" and value is not None:
                     value = TaskResult.from_any(value)
                 if hasattr(task, key):
                     setattr(task, key, value)
@@ -337,6 +351,9 @@ class TaskManager:
         if not task:
             return False
 
+        if task.status.is_active:
+            await self.cancel_task(task_id)
+
         # Cancel running handles first (children too)
         for sub in task.sub_tasks:
             await self._cancel_handle(sub.task_id)
@@ -364,7 +381,7 @@ class TaskManager:
         status: Optional[TaskStatus] = None,
         kind: Optional[TaskKind] = None,
         parent_task_id: Optional[str] = None,
-        limit: int = 100,
+        limit: Optional[int] = 100,
         offset: int = 0,
         include_subtasks: bool = False,
     ) -> List[Task]:
@@ -399,7 +416,7 @@ class TaskManager:
             results.append(t)
 
         results.sort(key=lambda t: t.created_at, reverse=True)
-        return results[offset:offset + limit]
+        return results[offset:offset + limit] if limit is not None else results[offset:]
 
     # --- Sub-task management ---
 
@@ -484,16 +501,29 @@ class TaskManager:
 
     # --- Execution ---
 
-    async def execute_task(self, task_id: str, *, wait: bool = False) -> Task:
+    async def execute_task(self, task_id: str, *, wait: bool = False, restart: bool = False,
+                           trigger: str = "manual") -> Task:
         """Execute a task. The per-task lock spans the full run (prevents double-launch)."""
         lock = self._get_exec_lock(task_id)
         if wait:
-            async with lock:
-                return await self._execute_under_lock(task_id)
+            handle = asyncio.current_task()
+            if handle:
+                self._running_handles[task_id] = handle
+            try:
+                async with lock:
+                    return await self._execute_under_lock(task_id, restart=restart, trigger=trigger)
+            finally:
+                if self._running_handles.get(task_id) is handle:
+                    self._running_handles.pop(task_id, None)
         else:
+            existing = self._running_handles.get(task_id)
+            if (existing and not existing.done()) or lock.locked():
+                task = await self.get_task(task_id)
+                if task:
+                    return task
             async def _fire():
                 async with lock:
-                    await self._execute_under_lock(task_id)
+                    await self._execute_under_lock(task_id, restart=restart, trigger=trigger)
 
             handle = asyncio.create_task(_fire())
             self._running_handles[task_id] = handle
@@ -501,15 +531,24 @@ class TaskManager:
             t = await self.get_task(task_id)
             return t or Task(task_id="?", title="?", description="", kind=TaskKind.AI)
 
-    async def _execute_under_lock(self, task_id: str) -> Task:
+    async def _execute_under_lock(self, task_id: str, *, restart: bool = False,
+                                  trigger: str = "manual") -> Task:
         """Full execution lifecycle; must be called inside the per-task lock."""
 
         task = await self.get_task(task_id, include_tree=True)
         if not task:
             raise ValueError(f"Task not found: {task_id}")
 
+        if restart and task.status.is_terminal:
+            self._clear_intent(task_id)
+            await self.update_task(task_id, status=TaskStatus.PENDING, retry_count=0,
+                                   progress=0.0, result=None, error=None,
+                                   started_at=None, completed_at=None)
+
         # --- Gate: only startable states ---
         if not _can_start(task):
+            if task.status.is_terminal:
+                self._clear_intent(task_id)
             logger.warning(
                 f"Task {task_id} cannot start (status={task.status}, "
                 f"retries={task.retry_count}/{task.max_retries}), skip"
@@ -518,6 +557,9 @@ class TaskManager:
 
         # Check for cancellation intent before we proceed
         intent = self._consume_intent(task_id)
+        if intent == "pause":
+            self._clear_intent(task_id)
+            return task
         if intent == "cancel":
             if not task.status.is_terminal:
                 await self.update_task(task_id, status=TaskStatus.CANCELLED)
@@ -582,7 +624,7 @@ class TaskManager:
         validation_error = await executor.validate(task)
         if validation_error:
             await self.update_task(task_id, status=TaskStatus.FAILED, error=validation_error)
-            await self._record_run(task_id, success=False, error=validation_error, trigger="manual")
+            await self._record_run(task_id, success=False, error=validation_error, trigger=trigger)
             self._clear_intent(task_id)
             task = (await self.get_task(task_id)) or task
             return await self._handle_post_execute(task)
@@ -602,17 +644,25 @@ class TaskManager:
             else:
                 # Cancelled by system / handle cancel without explicit intent
                 await self.update_task(task_id, status=TaskStatus.CANCELLED)
-                await self._record_run(task_id, success=False, error="Cancelled", trigger="manual")
+                await self._record_run(task_id, success=False, error="Cancelled", trigger=trigger)
             task = (await self.get_task(task_id)) or task
             return await self._handle_post_execute(task)
         except Exception as exc:
             logger.error(f"Task {task_id} executor error: {exc}", exc_info=True)
             result = TaskResult(success=False, error=str(exc), exit_code=-1)
 
+        intent = self._consume_intent(task_id)
+        if intent in ("cancel", "pause"):
+            status = TaskStatus.CANCELLED if intent == "cancel" else TaskStatus.PAUSED
+            await self.update_task(task_id, status=status, error=intent.title())
+            await self._record_run(task_id, success=False, error=intent.title(), trigger=intent)
+            self._clear_intent(task_id)
+            return (await self.get_task(task_id)) or task
+
         # --- Outcome ---
         if result.success:
             await self.update_task(task_id, status=TaskStatus.COMPLETED, progress=1.0, result=result, error=None)
-            await self._record_run(task_id, success=True, output=result.output, trigger="manual")
+            await self._record_run(task_id, success=True, output=result.output, trigger=trigger)
         else:
             task = (await self.get_task(task_id)) or task
             if task.retry_count < task.max_retries:
@@ -624,26 +674,16 @@ class TaskManager:
                 )
                 await self._record_run(task_id, success=False, error=result.error, trigger="retry")
                 logger.info(f"Task {task_id} queued for retry {task.retry_count + 1}/{task.max_retries}")
-                spawn(self._process_retry_queue(task_id))
+                delay = min(2 ** max(task.retry_count, 0), _MAX_RETRY_BACKOFF)
+                await asyncio.sleep(delay)
+                return await self._execute_under_lock(task_id, trigger="retry")
             else:
                 await self.update_task(task_id, status=TaskStatus.FAILED, result=result, error=result.error)
-                await self._record_run(task_id, success=False, error=result.error, trigger="manual")
+                await self._record_run(task_id, success=False, error=result.error, trigger=trigger)
 
         self._clear_intent(task_id)
         task = (await self.get_task(task_id)) or task
         return await self._handle_post_execute(task)
-
-    async def _process_retry_queue(self, task_id: str) -> None:
-        """Re-execute a queued task after an exponential backoff delay."""
-        t = await self.get_task(task_id)
-        if not t or t.status != TaskStatus.QUEUED:
-            return
-        # Exponential backoff: 2**retry_count seconds (aligned with LLM retry policy)
-        delay = min(2 ** max(t.retry_count, 0), _MAX_RETRY_BACKOFF)
-        await asyncio.sleep(delay)
-        t = await self.get_task(task_id)
-        if t and t.status == TaskStatus.QUEUED:
-            await self.execute_task(task_id)
 
     # --- Reverse dependency index (III-2) ---
 
@@ -776,6 +816,8 @@ class TaskManager:
     async def _cancel_handle(self, task_id: str) -> None:
         handle = self._running_handles.pop(task_id, None)
         if handle and not handle.done():
+            if handle is asyncio.current_task():
+                return
             handle.cancel()
             try:
                 await handle
@@ -805,6 +847,8 @@ class TaskManager:
         if not task or task.status != TaskStatus.PAUSED:
             return False
         await self.update_task(task_id, status=TaskStatus.PENDING)
+        if task.schedule:
+            return True  # scheduler owns recurring execution and re-arming
         # Launch execution
         spawn(self._resume_after_lock(task_id))
         return True
@@ -1010,6 +1054,8 @@ class TaskManager:
             task = await self.get_task(tid)
             if not task or not task.status.is_terminal:
                 continue
+            if task.schedule:
+                continue  # stopped schedules remain available for review/re-enable
             check_time = task.completed_at or task.updated_at
             if check_time and check_time > cutoff:
                 continue

@@ -185,36 +185,6 @@
     ["path", { d: "M12 22V12" }]
   ];
 
-  const Boxes = [
-    [
-      "path",
-      {
-        d: "M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"
-      }
-    ],
-    ["path", { d: "m7 16.5-4.74-2.85" }],
-    ["path", { d: "m7 16.5 5-3" }],
-    ["path", { d: "M7 16.5v5.17" }],
-    [
-      "path",
-      {
-        d: "M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"
-      }
-    ],
-    ["path", { d: "m17 16.5-5-3" }],
-    ["path", { d: "m17 16.5 4.74-2.85" }],
-    ["path", { d: "M17 16.5v5.17" }],
-    [
-      "path",
-      {
-        d: "M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"
-      }
-    ],
-    ["path", { d: "M12 8 7.26 5.15" }],
-    ["path", { d: "m12 8 4.74-2.85" }],
-    ["path", { d: "M12 13.5V8" }]
-  ];
-
   const Brain = [
     ["path", { d: "M12 18V5" }],
     ["path", { d: "M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" }],
@@ -784,13 +754,6 @@
     ]
   ];
 
-  const Plug = [
-    ["path", { d: "M12 22v-5" }],
-    ["path", { d: "M15 8V2" }],
-    ["path", { d: "M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z" }],
-    ["path", { d: "M9 8V2" }]
-  ];
-
   const Plus = [
     ["path", { d: "M5 12h14" }],
     ["path", { d: "M12 5v14" }]
@@ -822,6 +785,11 @@
   const RotateCcw = [
     ["path", { d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }],
     ["path", { d: "M3 3v5h5" }]
+  ];
+
+  const RotateCw = [
+    ["path", { d: "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" }],
+    ["path", { d: "M21 3v5h-5" }]
   ];
 
   const Save = [
@@ -1008,6 +976,12 @@
     ["path", { d: "M3 5h18" }]
   ];
 
+  const Timer = [
+    ["line", { x1: "10", x2: "14", y1: "2", y2: "2" }],
+    ["line", { x1: "12", x2: "15", y1: "14", y2: "11" }],
+    ["circle", { cx: "12", cy: "14", r: "8" }]
+  ];
+
   const Trash2 = [
     ["path", { d: "M10 11v6" }],
     ["path", { d: "M14 11v6" }],
@@ -1147,7 +1121,6 @@
     BookOpen: BookOpen,
     Bot: Bot,
     Box: Box,
-    Boxes: Boxes,
     Brain: Brain,
     Calendar: Calendar,
     CalendarX2: CalendarX2,
@@ -1218,12 +1191,12 @@
     PencilLine: PencilLine,
     Pin: Pin,
     Play: Play,
-    Plug: Plug,
     Plus: Plus,
     Puzzle: Puzzle,
     RefreshCw: RefreshCw,
     Repeat: Repeat,
     RotateCcw: RotateCcw,
+    RotateCw: RotateCw,
     Save: Save,
     Search: Search,
     SearchX: SearchX,
@@ -1243,6 +1216,7 @@
     Star: Star,
     Terminal: Terminal,
     TerminalSquare: SquareTerminal,
+    Timer: Timer,
     Trash2: Trash2,
     TriangleAlert: TriangleAlert,
     Undo2: Undo2,

@@ -27,6 +27,12 @@ def now_for_schedule(timezone: Optional[str] = None) -> datetime:
     aware = datetime.now(tz)
     return aware.replace(tzinfo=None)
 
+
+def to_schedule_wall(dt: datetime, timezone: Optional[str] = None) -> datetime:
+    """Convert a stored local/aware instant to naive wall time in schedule TZ."""
+    target = resolve_tz(timezone)
+    return dt.astimezone(target).replace(tzinfo=None) if target else dt.astimezone().replace(tzinfo=None)
+
 def parse_iso_datetime(
     raw: Optional[str],
     timezone: Optional[str] = None,
