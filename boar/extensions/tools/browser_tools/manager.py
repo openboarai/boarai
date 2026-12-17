@@ -19,6 +19,7 @@ def settings(raw):
 
     source = raw.get("source")
     return dict(enabled=raw.get("enabled") is True,
+                interactive=raw.get("interactive", True) is True,
                 render=raw.get("render") is not False,
                 persistent=raw.get("persistent") is True,
                 headless=raw.get("headless") is not False,
@@ -177,9 +178,18 @@ class Manager:
 
     async def reset(self, raw=None, *, clear=False):
         async with self.lock:
+            if raw is not None:
+                updated = settings(raw)
+                restart = any(updated[k] != self.cfg[k] for k in
+                              ("enabled", "headless", "source", "persistent"))
+                if not restart and not clear:
+                    self.cfg = updated
+                    for session in self.sessions.values():
+                        session.context.set_default_timeout(updated["timeout"] * 1000)
+                    return
             await self.shutdown()
             if raw is not None:
-                self.cfg = settings(raw)
+                self.cfg = updated
             if clear:
                 folder = self.root / "profiles"
                 if folder.resolve() != self.root.resolve() / "profiles":
@@ -276,6 +286,8 @@ class Manager:
         async with self.lock:
             if not self.running or not self.cfg["enabled"]:
                 raise ValueError("Browser disabled")
+            if caller == "browser_tools" and not self.cfg["interactive"]:
+                raise ValueError("Chat browser tools disabled")
             if caller == "web_tools" and not self.cfg["render"]:
                 raise ValueError("Rendering disabled")
             if self.browser and not self.browser.is_connected():

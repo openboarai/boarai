@@ -1136,6 +1136,14 @@ class ExtensionLoader:
             logger.debug(f"Persisted config path for '{name}' unavailable: {e}")
             return {}
         if not cfg_file.is_file():
+            if name == "browser_tools":
+                legacy = self._read_persisted_config("browser_runtime")
+                if legacy:
+                    from .state_store import ExtensionStateStore
+                    from boarai.core.runtime import get_data_dir
+                    if ExtensionStateStore(get_data_dir()).is_disabled("browser_runtime", "system"):
+                        legacy["enabled"] = False
+                return legacy
             return {}
         try:
             import json

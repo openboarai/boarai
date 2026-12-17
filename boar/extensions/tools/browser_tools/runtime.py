@@ -7,8 +7,7 @@ import platform
 import sys
 from importlib.metadata import PackageNotFoundError, version
 
-from boarai.core.extension import ExtensionBase
-from boar.extensions.plugins.browser_runtime.manager import Manager
+from boar.extensions.tools.browser_tools.manager import Manager
 
 logger = logging.getLogger(__name__)
 
@@ -46,13 +45,17 @@ def diagnostic(exc):
     return "Browser operation failed. Check network, permissions, sandbox and system dependencies."
 
 
-class BrowserRuntime(ExtensionBase):
+class BrowserRuntimeMixin:
     @property
     def manifest(self):
         return self._manifest
 
     async def initialize(self, api):
-        self.manager = Manager(api.data_dir(), api.get_config())
+        root = api.data_dir()
+        # Reuse existing authenticated profiles without copying secrets.
+        if root and (root.parent / "browser_runtime" / "profiles").is_dir():
+            root = root.parent / "browser_runtime"
+        self.manager = Manager(root, api.get_config())
         self.job = self.reaper = None
         self.stage = "idleState"
         self.detail = ""
@@ -60,7 +63,7 @@ class BrowserRuntime(ExtensionBase):
         for action in ("status", "install", "test", "clear"):
             api.register_settings_action(action, getattr(self, action + "_action"), timeout=60)
 
-    def handler(self, method):
+    def service_handler(self, method):
         async def invoke(params):
             try:
                 args = params if params is not None else {}
@@ -73,6 +76,7 @@ class BrowserRuntime(ExtensionBase):
     async def info(self, _):
         m = self.manager
         return {"enabled": m.running and m.cfg["enabled"],
+                "interactive": m.cfg["interactive"],
                 "render": m.cfg["render"], "persistent": m.cfg["persistent"],
                 "active": len(m.sessions), "source": m.cfg["source"],
                 "running": bool(m.browser and m.browser.is_connected())}
@@ -89,7 +93,7 @@ class BrowserRuntime(ExtensionBase):
             await self.api.subscribe(event, self.owner_stopped)
         self.manager.running = True
         self.api.register_service({"status": self.info, **{
-            method: self.handler(method) for method in METHODS}})
+            method: self.service_handler(method) for method in METHODS}})
         self.reaper = asyncio.create_task(self.manager.reap())
         await self.notify()
 
@@ -112,11 +116,17 @@ class BrowserRuntime(ExtensionBase):
 
     async def on_config_changed(self, config):
         await super().on_config_changed(config)
+        previous = self.manager.cfg
         await self.manager.reset(config)
-        self.build = ""
-        if self.manager.running and not self.busy:
-            self.stage, self.detail = "idleState", ""
-        await self.notify()
+        current = self.manager.cfg
+        if any(previous[k] != current[k] for k in ("source", "headless", "enabled")):
+            self.build = ""
+            if self.manager.running and not self.busy:
+                self.stage, self.detail = "idleState", ""
+        if previous["interactive"] and not current["interactive"]:
+            await self.manager.release_owner("browser_tools")
+        if any(previous[k] != current[k] for k in ("enabled", "interactive")):
+            await self.notify()
 
     @property
     def busy(self):
@@ -124,7 +134,7 @@ class BrowserRuntime(ExtensionBase):
 
     async def status_action(self, _):
         if not self.manager.running:
-            return {"ok": False, "message": "Enable browser_runtime in Extensions"}
+            return {"ok": False, "message": "Enable browser_tools in Extensions"}
         data = await self.info(None)
         data.update(platform=f"{platform.system()} {platform.machine()}",
                     package=package_version(), browser=self.build, busy=self.busy,

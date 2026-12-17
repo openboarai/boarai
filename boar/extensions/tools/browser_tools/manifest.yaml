@@ -1,4 +1,14 @@
 name: browser_tools
-version: 1.0.0
+version: 1.1.0
 extension_type: tool
-description: Interactive browser tools for the current chat. Requires browser_runtime.
+description: Interactive browser tools and shared Playwright sessions. Configure in Settings / General.
+config_defaults:
+  interactive: true
+  enabled: false
+  source: chromium
+  headless: true
+  render: true
+  persistent: false
+  limit: 3
+  idle: 300
+  timeout: 30

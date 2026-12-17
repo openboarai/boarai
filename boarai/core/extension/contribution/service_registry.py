@@ -61,8 +61,15 @@ class ServiceRegistry:
             return True
         return False
 
-    def has_service(self, extension_id: str, method: str = "") -> bool:
+    def _resolve_services(self, extension_id: str):
+        # Keep old calls working without advertising a second extension.
         services = self._services.get(extension_id)
+        if services is None and extension_id == "browser_runtime":
+            services = self._services.get("browser_tools")
+        return services
+
+    def has_service(self, extension_id: str, method: str = "") -> bool:
+        services = self._resolve_services(extension_id)
         if not services:
             return False
         if method:
@@ -81,7 +88,7 @@ class ServiceRegistry:
     async def call(self, extension_id: str, method: str, params: Any = None,
                    *, timeout: float = DEFAULT_SERVICE_TIMEOUT) -> Any:
         """Call a service method provided by another extension."""
-        services = self._services.get(extension_id)
+        services = self._resolve_services(extension_id)
         if not services:
             raise ServiceNotFoundError(
                 f"Extension '{extension_id}' provides no services"

@@ -188,6 +188,7 @@ class PathGuardConfig:
     forbidden_read_paths: List[str] = field(default_factory=lambda: [
         ".boarai/credentials",
         "**/extensions/data/browser_runtime/profiles/",
+        "**/extensions/data/browser_tools/profiles/",
         "~/.ssh/", "~/.aws/", "~/.kube/", "~/.docker/",
         "~/.gitconfig", "~/.npmrc",
         "**/*.key", "**/id_rsa", "**/id_ed25519",
@@ -208,6 +209,7 @@ class PathGuardConfig:
         "**/.env", "**/.env.*",
         ".boarai/sessions/", ".boarai/agents/",
         "**/extensions/data/browser_runtime/profiles/",
+        "**/extensions/data/browser_tools/profiles/",
         "**/.git-credentials", "~/.netrc", "**/.pypirc",
         "**/auth.json",
     ])
@@ -277,7 +279,7 @@ class ShellSafetyConfig:
         r"Remove-Item\s+(?=[^;|&]*(?:~|\$HOME|%USERPROFILE%|\$env:USERPROFILE))(?=[^;|&]*(?:-Recurse|-r\b|-ri\b|-ra\b))",
         # Credential injection via redirect (recoverable: delete the line)
         r"(?:>>?|1>|2>)\s*~/\.(?:ssh|aws|kube|docker)/",
-        r"extensions[/\\]data[/\\]browser_runtime[/\\]profiles(?:[/\\]|\b)",
+        r"extensions[/\\]data[/\\](?:browser_runtime|browser_tools)[/\\]profiles(?:[/\\]|\b)",
         # Credential reads (pure read — exfiltration risk, user decides).
         # `[^;&|]*` tolerates flags between the verb and the path.
         r"(?:^|[\s;|&])(?:cat|type|Get-Content|gc)\s+[^;&|]*~/\.(?:ssh|aws|kube|docker)/",

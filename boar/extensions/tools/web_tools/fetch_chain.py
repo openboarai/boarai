@@ -378,10 +378,10 @@ async def fetch_url_chain(url: str, browser_api=None) -> Tuple[
         return None, None, err, "none"
     if browser_api and err.get("reason") in ("thin_or_interstitial", "javascript_required", "empty"):
         try:
-            status = await browser_api.call_service("browser_runtime", "status")
+            status = await browser_api.call_service("browser_tools", "status")
             if status["enabled"] and status["render"]:
                 rendered = await browser_api.call_service(
-                    "browser_runtime", "fetch", {"url": url}, timeout=45)
+                    "browser_tools", "fetch", {"url": url}, timeout=45)
                 if rendered.get("ok"):
                     clean = _evaluate_response(url, 200, "text/plain", rendered["text"])
                     if clean.ok:

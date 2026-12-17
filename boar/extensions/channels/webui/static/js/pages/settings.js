@@ -477,43 +477,80 @@ const SettingsPage = {
             </div>
           </card-section>
           <card-section icon="globe" :title="t('browser.title')" body-class="p-4 space-y-4">
-            <p class="text-xs ${UiClasses.statLabel}">{{ t('browser.hint') }}</p>
-            <div role="status" aria-live="polite" class="text-sm break-words">
-              <strong>{{ t('browser.' + browserState.stage) }}</strong>
-              <span v-if="browserState.platform"> · {{ browserState.platform }} · Playwright {{ browserState.package || t('browser.missing') }}
+            <div v-if="browserForm" class="flex items-center justify-between gap-4">
+              <div>
+                <div class="text-sm font-medium">{{ t('browser.enabled') }}</div>
+                <p class="text-xs ${UiClasses.statLabel}">{{ t('browser.hint') }}</p>
+              </div>
+              <toggle-switch :aria-label="t('browser.enabled')" :model-value="browserForm.enabled"
+                @update:model-value="browserAction('save', 'enabled', $event)" :disabled="browserBusy" size="lg"></toggle-switch>
+            </div>
+            <div role="status" aria-live="polite" class="text-sm break-words rounded-lg bg-gray-50 dark:bg-gray-800 p-3">
+              <strong :class="{'text-red-500': browserState.stage === 'failed', 'text-mint-700': browserState.stage === 'ready'}">
+                {{ t('browser.' + (browserSaving ? 'saving' : browserState.stage)) }}
+              </strong>
+              <span v-if="browserState.platform" class="text-xs ${UiClasses.statLabel}"> · {{ browserState.platform }} · Playwright {{ browserState.package || t('browser.missing') }}
                 <span v-if="browserState.browser"> · {{ browserState.browser }}</span>
                 · {{ t('browser.active') }} {{ browserState.active }}
               </span>
               <p v-if="browserError || browserState.detail" class="text-red-500">{{ browserError || browserState.detail }}</p>
+              <template v-if="browserState.platform && !browserState.busy">
+                <p v-if="!browserState.enabled">{{ t('browser.toolsOff') }}</p>
+                <p v-else-if="!browserState.interactive">{{ t('browser.interactiveOff') }}</p>
+                <p v-else-if="!browserState.registered">{{ t('browser.toolsUnknown') }}</p>
+                <p v-else-if="!browserState.registered.length" class="text-amber-600">{{ t('browser.toolsMissing') }}</p>
+                <details v-else class="mt-2">
+                  <summary class="cursor-pointer">{{ t('browser.registered') }} {{ browserState.registered.length }}</summary>
+                  <p class="text-xs mt-2">{{ browserState.registered.join(', ') }}</p>
+                  <p v-for="role in browserState.roles" :key="role.name" class="mt-1">
+                    {{ role.name }} · {{ t('browser.allowed') }} {{ role.count }}/{{ browserState.registered.length }}
+                  </p>
+                  <p v-if="browserState.roles?.some(r => r.count < browserState.registered.length)" class="text-amber-600">{{ t('browser.restricted') }}</p>
+                </details>
+              </template>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <base-button v-if="browserForm && browserState.package" size="sm" icon="play"
+                :loading="browserState.stage === 'testing'" :disabled="browserBusy" @click="browserAction('test')">{{ t('browser.test') }}</base-button>
+              <base-button v-if="browserForm && browserState.platform" size="sm" icon="download"
+                :variant="browserState.package ? 'secondary' : 'primary'" :disabled="browserBusy"
+                :loading="['installing','downloading'].includes(browserState.stage)" @click="browserAction('install')">{{ t('browser.install') }}</base-button>
+              <base-button variant="ghost" size="sm" icon="refresh-cw" :disabled="browserBusy"
+                @click="browserAction('status')">{{ t('browser.status') }}</base-button>
             </div>
             <template v-if="browserForm">
-              <div v-for="key in ['enabled','headless','render','persistent']" :key="key" class="flex items-center justify-between gap-4">
-                <div>
-                  <div class="text-sm font-medium">{{ t('browser.' + key) }}</div>
-                  <div v-if="key === 'persistent'" class="text-xs ${UiClasses.statLabel}">{{ t('browser.privacy') }}</div>
-                </div>
-                <toggle-switch :aria-label="t('browser.' + key)" v-model="browserForm[key]" :disabled="browserBusy" size="lg"></toggle-switch>
-              </div>
               <label class="block text-sm">{{ t('browser.source') }}
-                <select v-model="browserForm.source" :disabled="browserBusy" class="${UiClasses.input} mt-1">
+                <select :value="browserForm.source" @change="browserAction('save', 'source', $event.target.value)"
+                  :disabled="browserBusy" class="${UiClasses.input} mt-1">
                   <option value="chromium">Chromium · Playwright</option>
                   <option value="chrome">Google Chrome</option>
                   <option value="msedge">Microsoft Edge</option>
                 </select>
+                <span class="text-xs ${UiClasses.statLabel}">{{ t('browser.system') }}</span>
               </label>
+              <div v-for="key in ['headless','interactive','render','persistent']" :key="key" class="flex items-center justify-between gap-4">
+                <div>
+                  <div class="text-sm font-medium">{{ t('browser.' + key) }}</div>
+                  <div v-if="key === 'persistent'" class="text-xs ${UiClasses.statLabel}">{{ t('browser.privacy') }}</div>
+                </div>
+                <toggle-switch :aria-label="t('browser.' + key)" :model-value="browserForm[key]"
+                  @update:model-value="browserAction('save', key, $event)" :disabled="browserBusy" size="lg"></toggle-switch>
+              </div>
               <details>
                 <summary class="text-sm cursor-pointer">{{ t('browser.advanced') }}</summary>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
-                  <label v-for="key in ['limit','idle','timeout']" :key="key" class="text-xs">{{ t('browser.' + key) }}
-                    <input type="number" v-model.number="browserForm[key]" :disabled="browserBusy" class="${UiClasses.input} mt-1">
+                  <label v-for="(range, key) in browserRanges" :key="key" class="text-xs">{{ t('browser.' + key) }}
+                    <input type="number" :min="range[0]" :max="range[1]" :value="browserForm[key]"
+                      @change="browserNumber(key, $event.target)" @keydown.enter.prevent="$event.target.blur()"
+                      :disabled="browserBusy" class="${UiClasses.input} mt-1">
                   </label>
+                </div>
+                <div class="mt-4">
+                  <base-button variant="secondary" size="sm" icon="trash-2" :disabled="browserBusy"
+                    @click="browserAction('clear')">{{ t('browser.clear') }}</base-button>
                 </div>
               </details>
             </template>
-            <div class="flex flex-wrap gap-2">
-              <base-button v-for="action in (browserForm ? ['save','status','install','test','clear'] : ['status'])"
-                :key="action" size="sm" :disabled="browserBusy" @click="browserAction(action)">{{ t('browser.' + action) }}</base-button>
-            </div>
           </card-section>
         </div>
 
@@ -1139,7 +1176,8 @@ const SettingsPage = {
       siteTitle: '',
       siteTitleSaving: false,
       browserForm: null, browserState: { stage: 'idleState' }, browserError: '',
-      browserRequest: false, browserTimer: null, browserDisposed: false, browserSaved: '',
+      browserRequest: false, browserTimer: null, browserDisposed: false, browserSaving: false,
+      browserRanges: { limit: [1,8], idle: [30,3600], timeout: [5,60] },
       mirrorEnabled: null,
       mirrorBusy: false,
       // Security config state
@@ -1452,7 +1490,10 @@ const SettingsPage = {
 
     async loadSettingsTab(tab) {
       // Missing = not opened, true = pending, false = initialized. Never reload drafts on return.
-      if (tab in this.loadingTabs) return;
+      if (tab in this.loadingTabs) {
+        if (tab === 'general' && !this.browserBusy) await this.browserAction('status');
+        return;
+      }
       this.loadingTabs[tab] = true;
       try {
         if (tab === 'providers') await this.loadProviders();
@@ -2143,15 +2184,28 @@ const SettingsPage = {
       );
     },
 
-    // ==================== Page title (webui extension config) ====================
+    browserNumber(key, input) {
+      const value = input.valueAsNumber;
+      const [min, max] = this.browserRanges[key];
+      if (!Number.isInteger(value) || value < min || value > max) {
+        input.value = this.browserForm[key];
+        this.browserError = this.t('browser.' + key);
+        return;
+      }
+      this.browserAction('save', key, value);
+    },
 
-    async browserAction(action) {
-      if (this.browserRequest) return;
+    async browserAction(action, key, value) {
+      if (this.browserBusy && !(action === 'status' && !this.browserRequest)) return;
+      if (action === 'save' && this.browserForm[key] === value) return;
+      if (action === 'clear' && !window.confirm(this.t('browser.confirm'))) return;
       clearTimeout(this.browserTimer);
       this.browserRequest = true;
+      this.browserSaving = action === 'save';
       this.browserError = '';
+      const previous = this.browserForm?.[key];
       const request = async (path, method, body) => {
-        const r = await fetch('/api/extensions/browser_runtime' + path, {
+        const r = await fetch('/api/extensions/browser_tools' + path, {
           method, headers: { 'Content-Type': 'application/json' },
           body: body && JSON.stringify(body),
         });
@@ -2161,33 +2215,51 @@ const SettingsPage = {
         return j.data;
       };
       try {
-        if (!this.browserForm) {
+        const status = async () => (await request('/actions/status', 'POST', {})).view?.[0]?.data;
+        if (!this.browserForm || (action === 'status' && !this.browserState.busy)) {
           const data = await request('', 'GET');
           if (!data.settings?.loaded) throw Error(this.t('browser.unavailable'));
           this.browserForm = { ...data.settings.values };
-          this.browserSaved = JSON.stringify(this.browserForm);
         }
-        if (action === 'clear' && !window.confirm(this.t('browser.confirm'))) return;
-        if (['install', 'test', 'save'].includes(action) && JSON.stringify(this.browserForm) !== this.browserSaved) {
-          for (const [key, min, max] of [['limit',1,8],['idle',30,3600],['timeout',5,60]]) {
-            const v = this.browserForm[key];
-            if (!Number.isInteger(v) || v < min || v > max) throw Error(this.t('browser.' + key));
+        if (action === 'save') {
+          this.browserForm[key] = value;
+          if (['source','headless','persistent','enabled'].includes(key)) {
+            const current = await status();
+            if (!current) throw Error(this.t('browser.unavailable'));
+            if (current.active && !window.confirm(this.t('browser.restart'))) {
+              this.browserForm[key] = previous;
+              return;
+            }
           }
-          if (this.browserState.active && !window.confirm(this.t('browser.restart'))) return;
-          await request('/settings', 'PUT', { values: this.browserForm });
-          this.browserSaved = JSON.stringify(this.browserForm);
+          const saved = await request('/settings', 'PUT', { values: { [key]: value } });
+          this.browserForm = { ...saved.values };
+          this.browserSaving = false;
+          if (['limit','idle','timeout','render'].includes(key)) return;
+          action = this.browserForm.enabled && this.browserState.package &&
+            ['enabled','source','headless'].includes(key) ? 'test' : 'status';
         }
-        const result = await request('/actions/' + (action === 'save' ? 'status' : action), 'POST', {});
-        const state = result.view?.[0]?.data;
+        const state = action === 'status' ? await status() :
+          (await request('/actions/' + action, 'POST', {})).view?.[0]?.data;
         if (!state) throw Error(this.t('browser.unavailable'));
+        if (state.enabled && state.interactive && !state.busy) {
+          const read = path => fetch(path, { cache: 'no-store' }).then(r => r.json()).then(j => j.data).catch(() => null);
+          const [catalog, agents] = await Promise.all([read('/api/tools'), read('/api/agents')]);
+          state.registered = catalog?.tools?.filter(tool => tool.extension === 'browser_tools').map(tool => tool.name);
+          if (state.registered && agents?.agents) {
+            state.roles = agents.agents.map(({name, zone2_tool_names: allowed}) => ({
+              name, count: state.registered.filter(n => allowed?.includes('*') || allowed?.includes(n)).length,
+            }));
+          }
+        }
         this.browserState = state;
-        if (action === 'save') window.BoarAiStore?.actions?.success(this.t('browser.saved'));
         if (state.busy && !this.browserDisposed)
           this.browserTimer = setTimeout(() => this.browserAction('status'), 1500);
       } catch (err) {
+        if (this.browserSaving) this.browserForm[key] = previous;
         this.browserError = err.message;
-        this.browserState = { stage: 'failed' };
+        this.browserState = { ...this.browserState, busy: false, stage: 'failed' };
       } finally {
+        this.browserSaving = false;
         this.browserRequest = false;
       }
     },
