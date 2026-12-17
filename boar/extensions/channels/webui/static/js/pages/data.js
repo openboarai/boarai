@@ -176,58 +176,48 @@ const DataPage = {
                      concern (session.security_overrides), so an agent only
                      narrows *which* tools it may use. -->
                 <div class="space-y-3 border-t border-gray-100 dark:border-gray-700 pt-3">
-                  <div>
-                    <div class="flex items-center justify-between mb-1">
-                      <label class="${UiClasses.label}">{{ t('agents.allowedTools') || 'Allowed Tools' }}</label>
-                      <span class="text-[11px]"
-                            :class="!isAllTools && selectedToolCount === 0 ? 'text-sun-500' : 'text-gray-500 dark:text-gray-400'">
-                        {{ isAllTools
-                          ? (t('agents.allTools') || 'All tools')
-                          : (selectedToolCount === 0
-                              ? (t('agents.noToolSelected') || 'No tool selected — this agent cannot call any tool.')
-                              : t('agents.selectedCount', { count: selectedToolCount })) }}
+                  <fieldset class="min-w-0 space-y-2">
+                    <legend class="${UiClasses.label}">{{ t('agents.allowedTools') }}</legend>
+                    <label class="flex items-center gap-3 p-3 rounded-lg border cursor-pointer"
+                           :class="isAllTools ? 'bg-primary/5 border-primary/30' : 'border-gray-200 dark:border-gray-600'">
+                      <input type="checkbox" class="accent-primary" :checked="isAllTools" @change="toggleAllTools($event.target.checked)">
+                      <span class="flex-1">
+                        <span class="block text-sm font-medium">{{ t('agents.allTools') }}</span>
+                        <span class="block text-xs text-gray-500 dark:text-gray-400">{{ t('agents.allToolsHint') }}</span>
                       </span>
-                    </div>
-                    <!-- Pick from the live tool catalogue instead of typing
-                         names: a typo used to remove a tool silently. Compact
-                         chips keep 35 tools scannable without a tall list. -->
-                    <div class="flex items-center gap-2 mb-2">
-                      <label class="flex items-center gap-1.5 px-2 py-1 text-xs rounded-lg border cursor-pointer select-none shrink-0"
-                             :title="t('agents.allToolsHint') || 'Allow every tool, including ones added later'"
-                             :class="isAllTools
-                               ? 'bg-primary/5 border-primary/30 text-primary'
-                               : 'bg-gray-50 dark:bg-gray-700/50 border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-400'">
-                        <input type="checkbox" :checked="isAllTools" @change="toggleAllTools($event.target.checked)" class="accent-primary">
-                        {{ t('agents.allTools') || 'All tools' }}
-                      </label>
-                      <input v-if="!isAllTools" v-model="toolSearch" type="text"
-                             :placeholder="t('agents.searchTools') || 'Search tools...'"
-                             class="flex-1 min-w-0 px-2 py-1 text-xs bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg focus:ring-1 focus:ring-primary/50 focus:border-primary">
-                    </div>
-                    <div v-if="!isAllTools" class="rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 p-2 max-h-48 overflow-y-auto space-y-2">
-                      <div v-if="toolLoading" class="px-1 py-2 text-xs text-gray-500">{{ t('common.loading') }}</div>
-                      <template v-else>
-                        <div v-for="group in groupedTools" :key="group.key">
-                          <div class="mb-1 text-[10px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-400">{{ group.label }}</div>
-                          <div class="flex flex-wrap gap-1">
-                            <button v-for="tool in group.tools" :key="tool.name" type="button"
-                                    :title="tool.description"
-                                    :aria-pressed="isToolSelected(tool.name)"
-                                    @click="toggleTool(tool.name, !isToolSelected(tool.name))"
-                                    class="px-2 py-0.5 text-[11px] font-mono rounded-md border transition-colors"
-                                    :class="isToolSelected(tool.name)
-                                      ? 'bg-primary/10 text-primary border-primary/40'
-                                      : 'bg-gray-50 dark:bg-gray-700/40 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-600 hover:border-primary/40 hover:text-primary'">
-                              {{ tool.name }}
-                            </button>
+                    </label>
+                    <template v-if="showToolPicker">
+                      <div class="flex items-center gap-2">
+                        <input v-model="toolSearch" type="search" :aria-label="t('agents.searchTools')"
+                               :placeholder="t('agents.searchTools')" class="${UiClasses.inputSm} min-w-0 flex-1">
+                        <span class="text-xs shrink-0" aria-live="polite">{{ t('agents.selectedCount', {count: selectedTools.size}) }}</span>
+                      </div>
+                      <p v-if="!selectedTools.size" class="text-xs text-sun-500">{{ t('agents.noToolSelected') }}</p>
+                      <div class="rounded-lg border border-gray-200 dark:border-gray-600 p-2 max-h-48 overflow-y-auto space-y-2">
+                        <div v-if="toolLoading" class="text-xs text-gray-500">{{ t('common.loading') }}</div>
+                        <div v-else-if="!groupedTools.length" class="py-3 text-center text-xs text-gray-500">{{ t('agents.noToolMatch') }}</div>
+                        <template v-else>
+                          <div v-for="group in groupedTools" :key="group.key">
+                            <label class="flex items-center gap-2 px-2 py-1 text-xs font-medium cursor-pointer">
+                              <input type="checkbox" class="accent-primary" :checked="group.count === group.tools.length"
+                                     :indeterminate="group.count > 0 && group.count < group.tools.length"
+                                     @change="toggleToolGroup(group.tools, $event.target.checked)">
+                              {{ group.label }}
+                              <span class="text-gray-500 dark:text-gray-400">{{ group.count }} / {{ group.tools.length }}</span>
+                            </label>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                              <label v-for="tool in group.tools" :key="tool.name" :title="tool.description"
+                                     class="flex items-center gap-2 px-2 py-1 rounded-md cursor-pointer text-xs font-mono"
+                                     :class="selectedTools.has(tool.name) ? 'bg-primary/10 text-primary' : 'hover:bg-gray-50 dark:hover:bg-gray-700'">
+                                <input type="checkbox" class="accent-primary" :checked="selectedTools.has(tool.name)" @change="toggleTool(tool.name)">
+                                <span style="overflow-wrap:anywhere">{{ tool.name }}</span>
+                              </label>
+                            </div>
                           </div>
-                        </div>
-                        <div v-if="filteredTools.length === 0" class="px-1 py-3 text-center text-xs text-gray-500">
-                          {{ t('agents.noToolMatch') || 'No matching tools' }}
-                        </div>
-                      </template>
-                    </div>
-                  </div>
+                        </template>
+                      </div>
+                    </template>
+                  </fieldset>
                   <div>
                     <label class="${UiClasses.label} mb-1">{{ t('agents.allowedPaths') || 'Allowed File Paths' }}</label>
                     <textarea v-model="agentForm.allowed_paths_text" rows="1"
@@ -726,6 +716,9 @@ const DataPage = {
   // Icons hydrate automatically via app.js MutationObserver (childList + attr).
 
   watch: {
+    showToolPicker(show) {
+      if (show && !this.toolLoading) this.loadTools();
+    },
     // Unified range selector refetches range-filtered breakdowns
     statRange() {
       this.fetchStats();
@@ -861,12 +854,15 @@ const DataPage = {
       }
       return this.t('agents.deleteAgent') || 'Delete agent';
     },
+    showToolPicker() {
+      return this.activeTab === 'roleManagement' && !this.isAllTools;
+    },
+    selectedTools() {
+      return new Set(this.agentForm.zone2_tool_names);
+    },
     /** "*" = every tool, including ones registered later. */
     isAllTools() {
-      return (this.agentForm.zone2_tool_names || []).includes('*');
-    },
-    selectedToolCount() {
-      return (this.agentForm.zone2_tool_names || []).filter(n => n && n !== '*').length;
+      return this.selectedTools.has('*');
     },
     filteredTools() {
       const q = this.toolSearch.trim().toLowerCase();
@@ -884,10 +880,12 @@ const DataPage = {
           groups.set(key, {
             key,
             label: tool.extension || (this.t('agents.coreTools') || 'Core'),
-            tools: [],
+            tools: [], count: 0,
           });
         }
-        groups.get(key).tools.push(tool);
+        const group = groups.get(key);
+        group.tools.push(tool);
+        if (this.selectedTools.has(tool.name)) group.count++;
       }
       return Array.from(groups.values());
     },
@@ -907,7 +905,7 @@ const DataPage = {
       if (this._visited.has(tab)) return;
       this._visited.add(tab);
       if (tab === 'ownerSettings') return this.loadOwnerSettings();
-      if (tab === 'roleManagement') return Promise.all([this.loadAgents(), this.loadTools()]);
+      if (tab === 'roleManagement') return this.loadAgents();
       if (tab === 'usageStats') return this.fetchStats();
     },
 
@@ -1081,21 +1079,25 @@ const DataPage = {
       }
     },
 
-    isToolSelected(name) {
-      const list = this.agentForm.zone2_tool_names || [];
-      return list.includes('*') || list.includes(name);
+    toggleToolGroup(tools, checked) {
+      const names = new Set(this.selectedTools);
+      for (const {name} of tools) {
+        if (checked) names.add(name);
+        else names.delete(name);
+      }
+      this.agentForm.zone2_tool_names = [...names];
     },
 
     toggleAllTools(checked) {
+      this.toolSearch = '';
       this.agentForm.zone2_tool_names = checked ? ['*'] : [];
     },
 
-    toggleTool(name, checked) {
-      const list = (this.agentForm.zone2_tool_names || []).filter(n => n && n !== '*');
-      const idx = list.indexOf(name);
-      if (checked && idx < 0) list.push(name);
-      if (!checked && idx >= 0) list.splice(idx, 1);
-      this.agentForm.zone2_tool_names = list;
+    toggleTool(name) {
+      const tools = this.agentForm.zone2_tool_names;
+      const index = tools.indexOf(name);
+      if (index < 0) tools.push(name);
+      else tools.splice(index, 1);
     },
 
     async loadAgents() {
@@ -1120,13 +1122,15 @@ const DataPage = {
     selectAgent(agent) {
       this.isNewAgent = false;
       this.agentNameError = '';
+      this.toolSearch = '';
       this.selectedAgent = agent;
+      const tools = agent.zone2_tool_names;
       this.agentForm = {
         name: agent.name,
         avatar: agent.avatar || 'bot',
         zone1_identity: agent.zone1_identity || '',
         zone1_rules: agent.zone1_rules || '',
-        zone2_tool_names: Array.isArray(agent.zone2_tool_names) ? [...agent.zone2_tool_names] : ['*'],
+        zone2_tool_names: !Array.isArray(tools) || tools.includes('*') ? ['*'] : [...new Set(tools.filter(Boolean))],
         allowed_paths_text: (agent.allowed_paths || []).join('\n'),
       };
       this.agentSnapshot = JSON.stringify(this.agentForm);
@@ -1189,7 +1193,6 @@ const DataPage = {
         const payload = { ...this.agentForm, name };
         // The picker owns the tool array; an empty selection means "no tools",
         // which the UI warns about explicitly. Paths are one glob per line.
-        payload.zone2_tool_names = (this.agentForm.zone2_tool_names || []).filter(Boolean);
         payload.allowed_paths = payload.allowed_paths_text
           ? payload.allowed_paths_text.split('\n').map(s => s.trim()).filter(Boolean)
           : [];

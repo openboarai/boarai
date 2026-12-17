@@ -79,8 +79,8 @@ class SessionPromptCache:
             safe_id = safe_id.replace(char, "_")
         return self._sessions_dir / safe_id / _CACHE_FILENAME
 
+    @staticmethod
     def compute_signature(
-        self,
         agent_name: str,
         agent_config: Any = None,
         extension_manager: Any = None,
@@ -108,19 +108,18 @@ class SessionPromptCache:
                 pass
         sig["extensions_key"] = ",".join(ext_names)
 
-        # Tools key
-        tool_names: List[str] = []
-        if tool_registry:
-            try:
-                defs = tool_registry.get_tool_definitions()
-                for t in defs:
-                    name = t.get("function", {}).get("name", "")
-                    if name:
-                        tool_names.append(name)
-                tool_names.sort()
-            except Exception:
-                pass
-        sig["tools_key"] = ",".join(tool_names)
+        # A role can change within the same timestamp.
+        allowed = getattr(agent_config, "zone2_tool_names", None)
+        sig["agent_tools"] = list(allowed) if allowed is not None else None
+        try:
+            if hasattr(type(tool_registry), "visible_tools_key"):
+                sig["tools_key"] = tool_registry.visible_tools_key()
+            else:
+                defs = tool_registry.get_tool_definitions() if tool_registry else ()
+                names = (t.get("function", {}).get("name") for t in defs)
+                sig["tools_key"] = ",".join(sorted(filter(None, names)))
+        except Exception:
+            sig["tools_key"] = ""
 
         # System core prompt mtime
         try:

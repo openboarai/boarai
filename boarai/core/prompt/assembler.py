@@ -230,15 +230,12 @@ class PromptAssembler:
         cache: Optional[SessionPromptCache] = None,
     ) -> tuple:
         """Get or build cached Layer 1 prefix."""
-        if cache:
-            signature = cache.compute_signature(
-                agent_name=agent_name,
-                agent_config=agent_config,
-                extension_manager=extension_manager,
-                tool_registry=tool_registry,
-            )
-        else:
-            signature = {}
+        signature = (cache or SessionPromptCache).compute_signature(
+            agent_name=agent_name,
+            agent_config=agent_config,
+            extension_manager=extension_manager,
+            tool_registry=tool_registry,
+        )
 
         # Check in-memory cache
         if session_id in self._prefix_cache:

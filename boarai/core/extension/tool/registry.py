@@ -358,6 +358,7 @@ class ToolRegistry:
     def __init__(self, event_bus: Optional[EventBus] = None):
         self._event_bus = event_bus or get_event_bus()
         self._tools: Dict[str, Tool] = {}
+        self._visible_tools_key = None
         self._middlewares: List = []  # onion middleware list
         self._async_lock = asyncio.Lock()
         self._sync_lock = threading.Lock()
@@ -379,26 +380,26 @@ class ToolRegistry:
 
     def register_tool_sync(self, definition: ToolDefinition, handler: ToolHandler) -> Tool:
         """Synchronous registration (used during module import, no event loop needed)."""
+        return self._register(definition, handler, strict=False)
+
+    def _register(self, definition: ToolDefinition, handler: ToolHandler, *, strict: bool) -> Tool:
         with self._sync_lock:
             if definition.name in self._tools:
+                if strict:
+                    raise ToolError(f"Tool {definition.name} is already registered")
                 logger.warning(f"Tool {definition.name} already registered, skipping")
                 return self._tools[definition.name]
             tool = Tool(definition=definition, handler=handler)
             self._tools[definition.name] = tool
-            # Structural noise: import-time registrations are fixed by code
-            # and identical every startup (dozens of lines). Runtime
-            # (re)registrations go through register_tool/unregister_tool,
-            # which stay at INFO because they reflect dynamic state.
-            logger.debug(f"Registered tool: {definition.name}")
+            self._visible_tools_key = None
+            if not strict:
+                logger.debug(f"Registered tool: {definition.name}")
             return tool
 
     async def register_tool(self, definition: ToolDefinition, handler: ToolHandler) -> Tool:
         """Async registration (used during runtime, publishes event)."""
         async with self._async_lock:
-            if definition.name in self._tools:
-                raise ToolError(f"Tool {definition.name} is already registered")
-            tool = Tool(definition=definition, handler=handler)
-            self._tools[definition.name] = tool
+            tool = self._register(definition, handler, strict=True)
             logger.info(f"Registered tool: {definition.name}")
             await publish_event(EventType.TOOL_REGISTERED,
                                 {"tool": definition.name, "definition": definition.to_dict()}, "tool_registry")
@@ -406,9 +407,11 @@ class ToolRegistry:
 
     async def unregister_tool(self, tool_name: str) -> bool:
         async with self._async_lock:
-            if tool_name not in self._tools:
-                return False
-            del self._tools[tool_name]
+            with self._sync_lock:
+                if tool_name not in self._tools:
+                    return False
+                del self._tools[tool_name]
+                self._visible_tools_key = None
             logger.info(f"Unregistered tool: {tool_name}")
             await publish_event(EventType.TOOL_UNREGISTERED, {"tool": tool_name}, "tool_registry")
             return True
@@ -897,6 +900,15 @@ class ToolRegistry:
 
     def get_tools_by_status(self, status: ToolStatus) -> List[Tool]:
         return [t for t in self._tools.values() if t.status == status]
+
+    def visible_tools_key(self) -> str:
+        """Same sorted names as the prompt cache, without building schemas."""
+        if self._visible_tools_key is None:
+            with self._sync_lock:
+                self._visible_tools_key = ",".join(sorted(
+                    name for name, tool in self._tools.items() if name and tool.definition.llm_visible
+                ))
+        return self._visible_tools_key
 
     def get_tool_definitions(self) -> List[Dict[str, Any]]:
         """LLM-facing tool schemas — hidden tools (llm_visible=False) excluded."""
