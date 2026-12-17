@@ -36,9 +36,15 @@ services:
         ENV PYTHONUNBUFFERED=1 \
             BOARAI_DATA_DIR=/data \
             TIKTOKEN_CACHE_DIR=/data/.tiktoken \
+            PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers \
             TZ=CST-8
         RUN apt-get update \
          && apt-get install -y --no-install-recommends git \
+         && rm -rf /var/lib/apt/lists/*
+        RUN apt-get update \
+         && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk \
+         && pip install 'playwright>=1.58,<2' \
+         && python -m playwright install --with-deps chromium \
          && rm -rf /var/lib/apt/lists/*
         ARG BOARAI_GIT_REPO=https://github.com/openboarai/boarai.git
         ARG BOARAI_GIT_REF=main
@@ -54,6 +60,8 @@ services:
     container_name: boarai
     # tini as PID 1: the kernel spawns subprocesses (shell tools AND git).
     init: true
+    environment:
+      BOARAI_BROWSER_DISABLE_SANDBOX: "1"
     ports:
       - "${BOARAI_HOST_PORT:-26620}:26620"
     volumes:

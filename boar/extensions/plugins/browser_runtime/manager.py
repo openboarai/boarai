@@ -151,7 +151,8 @@ class Manager:
             source = self.cfg["source"]
             self.browser = await self.driver.chromium.launch(
                 channel=None if source == "chromium" else source,
-                headless=self.cfg["headless"], chromium_sandbox=True,
+                headless=self.cfg["headless"],
+                chromium_sandbox=os.environ.get("BOARAI_BROWSER_DISABLE_SANDBOX") != "1",
                 proxy=await self.proxy.start(), timeout=20000,
                 args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                       "--disable-background-networking"])

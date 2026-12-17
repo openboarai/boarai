@@ -11,7 +11,7 @@ include requirements.txt
 include README.md README_zh.md
 include LICENSE
 include CODE_STANDARDS.md CODE_STANDARDS_zh.md
-include Dockerfile Dockerfile.browser .dockerignore
+include Dockerfile .dockerignore
 include docker-compose.yml docker-compose.github.yml docker-compose.pypi.yml
 include .gitignore .gitattributes
 recursive-include boar *

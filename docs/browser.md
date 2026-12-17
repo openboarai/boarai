@@ -2,7 +2,9 @@
 
 Use **Settings → General → Browser environment**. Enable it, select Chromium and choose **Install / repair**. The launch test clicks a local test page on the server. Install and test save edits first. Changing settings closes active contexts. The optional Chrome and Edge channels require a local browser on the BoarAI host. Keep headless mode for servers.
 
-Playwright is optional. Install it in the server's Python environment with `python -m pip install "playwright>=1.58,<2"` and `python -m playwright install chromium` if automatic pip installation is disabled. Browser downloads use Playwright's own cache. Linux may require [system packages](https://playwright.dev/python/docs/browsers). Build the optional image with `docker build -f Dockerfile.browser -t boarai:browser .`. Give UID 10001 write access to /data and allow the [Chromium sandbox](https://playwright.dev/python/docs/docker). Rebuild to upgrade the read-only application.
+Playwright is optional. Install it in the server's Python environment with `python -m pip install "playwright>=1.58,<2"` and `python -m playwright install chromium` if automatic pip installation is disabled. Browser downloads use Playwright's own cache. Linux may require [system packages](https://playwright.dev/python/docs/browsers). Docker system dependencies installed inside a running container are lost on recreation, so install them when building the image for persistence. The [Chromium sandbox](https://playwright.dev/python/docs/docker) requires a non-root user and compatible host configuration.
+
+The three Compose builds install Playwright, Chromium and Linux dependencies in the image. They run as root and set `BOARAI_BROWSER_DISABLE_SANDBOX=1`, disabling Chromium's own sandbox while retaining container isolation. This reduces isolation. To enable the sandbox, run as a non-root user with access to the data directory, configure host namespaces and seccomp, and remove the environment variable. PyPI and GitHub builds require a BoarAI version that supports this setting.
 
 ```python
 status = await api.call_service("browser_runtime", "status")

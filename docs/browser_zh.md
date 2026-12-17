@@ -9,7 +9,9 @@ python -m pip install "playwright>=1.58,<2"
 python -m playwright install chromium
 ```
 
-Linux 缺少动态库时，由管理员按 [Playwright 安装说明](https://playwright.dev/python/docs/browsers) 安装系统依赖。Docker 可选用 `docker build -f Dockerfile.browser -t boarai:browser .`。镜像使用 UID 10001，需要对挂载的 /data 有写权限，建议使用 init 进程。宿主机需要允许 Chromium 沙箱所需的用户命名空间和系统调用，见 [官方 Docker 配置](https://playwright.dev/python/docs/docker)。镜像中源码只读，升级请重建镜像。
+Linux 缺少动态库时，由管理员按 [Playwright 安装说明](https://playwright.dev/python/docs/browsers) 安装系统依赖。Docker 直接安装到容器的系统依赖会在重建后丢失，需在镜像构建阶段安装才能保留。Chromium 沙箱还需要非 root 用户以及宿主机允许的用户命名空间和系统调用，见 [官方 Docker 配置](https://playwright.dev/python/docs/docker)。
+
+项目提供的三个 Compose 构建入口预装 Playwright、Chromium 和 Linux 依赖。构建镜像需要联网并增加镜像体积。默认容器使用 root，因此 Compose 设置了 `BOARAI_BROWSER_DISABLE_SANDBOX=1`，关闭 Chromium 自身的沙箱，Docker 容器隔离仍然生效，但整体隔离强度会降低。需要 Chromium 沙箱时，请改用非 root 用户、确保数据目录可写、配置宿主机用户命名空间和 seccomp，并移除此环境变量。容器必须使用包含此环境变量支持的 BoarAI 版本，PyPI 与 GitHub 构建使用各自下载的版本。
 
 ## 扩展调用
 

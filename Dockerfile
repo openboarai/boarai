@@ -14,6 +14,7 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 \
     BOARAI_DATA_DIR=/data \
     TIKTOKEN_CACHE_DIR=/data/.tiktoken \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers \
     TZ=CST-8
 
 WORKDIR /opt/boarai
@@ -24,6 +25,13 @@ COPY requirements.txt ./
 # the first build (COPY layers cache on file checksums anyway).
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements.txt
+
+# Browser dependencies are part of the image and survive container recreation.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk \
+    && pip install 'playwright>=1.58,<2' \
+    && python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 # The source tree (entry main.py + kernel boarai/ + resource tree boar/).
 COPY main.py MANIFEST.in pyproject.toml README.md ./

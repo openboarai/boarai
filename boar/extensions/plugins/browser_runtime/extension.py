@@ -1,6 +1,7 @@
 """Optional Playwright installation and shared browser service."""
 import asyncio
 import importlib
+import logging
 import os
 import platform
 import sys
@@ -8,6 +9,8 @@ from importlib.metadata import PackageNotFoundError, version
 
 from boarai.core.extension import ExtensionBase
 from boar.extensions.plugins.browser_runtime.manager import Manager
+
+logger = logging.getLogger(__name__)
 
 METHODS = ("fetch", "session_create", "session_close", "navigate", "snapshot",
            "click", "fill", "press", "scroll", "wait", "extract", "tabs",
@@ -29,6 +32,13 @@ def diagnostic(exc):
     if isinstance(exc, (ValueError, KeyError, TypeError)):
         return str(exc)[:120]
     detail = str(exc)
+    lower = detail.lower()
+    if "missing dependencies" in lower or "host system is missing" in lower or "error while loading shared libraries" in lower or "libatomic.so" in lower:
+        return "浏览器缺少 Linux 系统依赖。请安装 libatomic1 和 Playwright Chromium 系统依赖。"
+    if "running as root without --no-sandbox" in lower:
+        return "Chromium 沙箱不能以 root 身份启动。请使用非 root 用户和支持沙箱的容器配置。"
+    if "no usable sandbox" in lower or "failed to move to new namespace" in lower or "failed to launch the browser process" in lower and "sandbox" in lower:
+        return "Chromium 沙箱启动失败。请检查 Docker 的用户命名空间和 seccomp 配置。"
     if "Executable doesn't exist" in detail or "not found at" in detail:
         return "Browser missing. Install Chromium or check Chrome / Edge."
     if "DISPLAY" in detail or "XServer" in detail:
@@ -171,6 +181,7 @@ class BrowserRuntime(ExtensionBase):
             self.stage = "ready"
         except Exception as exc:
             self.stage = "failed"
+            logger.error("Browser environment preparation failed (%s): %s", type(exc).__name__, diagnostic(exc))
             if "pip_auto_install" in str(exc):
                 self.detail = "Blocked by plugin.pip_auto_install"
             elif "pip install" in str(exc):

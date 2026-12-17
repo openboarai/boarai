@@ -54,6 +54,7 @@ services:
         ENV PYTHONUNBUFFERED=1 \
             BOARAI_DATA_DIR=/data \
             TIKTOKEN_CACHE_DIR=/data/.tiktoken \
+            PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers \
             TZ=CST-8
         # Dependency layer - CACHED across rebuilds: an ordinary rebuild never
         # resolves, downloads or reinstalls these. Keep the list in sync with
@@ -61,6 +62,11 @@ services:
         # intentionally busts this layer.
         RUN --mount=type=cache,target=/root/.cache/pip \
             pip install "aiohttp>=3.8.0" "pyyaml>=6.0" "aiofiles>=23.0.0" "tiktoken>=0.5.0"
+        RUN apt-get update \
+         && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk \
+         && pip install 'playwright>=1.58,<2' \
+         && python -m playwright install --with-deps chromium \
+         && rm -rf /var/lib/apt/lists/*
         # Freshness probe: BuildKit re-checksums this URL on every build, so a
         # new PyPI release invalidates ONLY the layers below - base image and
         # the dependency layer above stay cached.
@@ -88,6 +94,8 @@ services:
     # tini as PID 1: the kernel spawns subprocesses (shell tools), so signals
     # must be forwarded and orphans reaped.
     init: true
+    environment:
+      BOARAI_BROWSER_DISABLE_SANDBOX: "1"
     ports:
       - "${BOARAI_HOST_PORT:-26620}:26620"
     volumes:
