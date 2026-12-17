@@ -1532,7 +1532,8 @@ class SessionAPIHandler:
                     session.ensure_session_capability_inject()
                     msg = session.add_message("user", content, metadata=metadata)
                     # First user message -> auto title from content (backend authority)
-                    titled = session.maybe_auto_title_from_user(content)
+                    attachment_name = attachments[0]["name"] if attachments else ""
+                    titled = session.maybe_auto_title_from_user(content, attachment_name)
                     # --- EventBus broadcast (SESSION_MESSAGE) ---
                     await self._publish_session_message(
                         session_id, msg, "user", content, metadata,

@@ -12,6 +12,37 @@
 // overhead during streaming. DOMParser is stateless and safe to reuse.
 const MD_PARSER = new DOMParser();
 
+// Keep file handles in this tab only. Text survives a reload in sessionStorage.
+const composerDrafts = new Map();
+let lastComposerId = null;
+
+function composerFor(id) {
+  if (!composerDrafts.has(id)) {
+    let text = '';
+    try { text = sessionStorage.getItem('boarui.draft.' + id) || ''; } catch {}
+    composerDrafts.set(id, Vue.reactive({ text, files: [], uploading: false }));
+  }
+  return composerDrafts.get(id);
+}
+
+function saveDraftText(id, text) {
+  const draft = composerFor(id);
+  draft.text = text;
+  try {
+    const key = 'boarui.draft.' + id;
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch { /* In-memory drafts still work with storage disabled. */ }
+}
+
+function discardDraft(id) {
+  for (const item of composerDrafts.get(id)?.files || []) {
+    if (item.file && item._previewUrl) URL.revokeObjectURL(item._previewUrl);
+  }
+  saveDraftText(id, '');
+  composerDrafts.delete(id);
+}
+
 // ── Markdown render cache ───────────────────────────────────────────────────
 // renderMarkdown is a Vue method bound via v-html inside the message v-for:
 // it re-executes for EVERY message on EVERY component re-render, including
@@ -47,22 +78,19 @@ const MUTATION_BATCH_MS = 60;
 // long session. Data stays full; the window only bounds layout/diff cost.
 const RENDER_WINDOW = 200;
 
-// Cache keys carry the `plain` variant flag: a streamed render skips token
-// highlighting, so the same content yields two different HTML strings. Keying
-// on content alone would let whichever variant landed first win permanently
-// (a streamed reply would keep plain code forever after it finished).
-function mdCacheKey(content, plain) {
-  return (plain ? 'p\u0000' : 'h\u0000') + content;
+// Streaming skips highlighting, and local image URLs carry the session ID.
+function mdCacheKey(content, plain, sessionId) {
+  return (plain ? 'p\u0000' : 'h\u0000') + sessionId + '\u0000' + content;
 }
 
-function mdCacheGet(content, plain) {
+function mdCacheGet(content, plain, sessionId) {
   const lang = (window.i18n && window.i18n.getCurrentLanguage) ? window.i18n.getCurrentLanguage() : 'en';
   if (lang !== MD_CACHE_LANG) {
     MD_CACHE.clear();
     MD_CACHE_BYTES = 0;
     MD_CACHE_LANG = lang;
   }
-  const key = mdCacheKey(content, plain);
+  const key = mdCacheKey(content, plain, sessionId);
   const hit = MD_CACHE.get(key);
   if (hit !== undefined) {
     // Refresh LRU position: Map preserves insertion order.
@@ -73,8 +101,8 @@ function mdCacheGet(content, plain) {
   return undefined;
 }
 
-function mdCachePut(content, html, plain) {
-  const key = mdCacheKey(content, plain);
+function mdCachePut(content, html, plain, sessionId) {
+  const key = mdCacheKey(content, plain, sessionId);
   MD_CACHE.set(key, html);
   MD_CACHE_BYTES += key.length + html.length;
   while (MD_CACHE.size > MD_CACHE_MAX || MD_CACHE_BYTES > MD_CACHE_MAX_BYTES) {
@@ -101,10 +129,10 @@ function mdCachePut(content, html, plain) {
 const MD_STREAM_CACHE = new WeakMap();
 
 /** Render the still-growing tail of a streaming answer, reusing closed blocks. */
-function mdRenderStreaming(message, text) {
+function mdRenderStreaming(message, text, sessionId) {
   let state = MD_STREAM_CACHE.get(message);
-  if (!state || state.cut > text.length || !text.startsWith(state.prefix)) {
-    state = { cut: 0, prefix: '', html: '', fence: false, prevBlank: false };
+  if (!state || state.sessionId !== sessionId || state.cut > text.length || !text.startsWith(state.prefix)) {
+    state = { sessionId, cut: 0, prefix: '', html: '', fence: false, prevBlank: false };
     MD_STREAM_CACHE.set(message, state);
   }
 
@@ -136,7 +164,7 @@ function mdRenderStreaming(message, text) {
 
   if (cut > state.cut) {
     const closed = text.slice(state.cut, cut);
-    state.html += mdParseToHtml(closed, true);
+    state.html += mdParseToHtml(closed, true, sessionId);
     state.prefix = text.slice(0, cut);
     state.cut = cut;
   }
@@ -144,7 +172,7 @@ function mdRenderStreaming(message, text) {
   state.prevBlank = prevBlank;
 
   const tail = text.slice(cut);
-  return state.html + (tail ? mdParseToHtml(tail, true) : '');
+  return state.html + (tail ? mdParseToHtml(tail, true, sessionId) : '');
 }
 
 // i18n label for the oversized-message fallback. `t` is the global declared by
@@ -169,7 +197,23 @@ function mdRenderOversized(text) {
     + '</div>';
 }
 
-function sanitizeMarkdownHtml(html) {
+function markdownLocalFile(href) {
+  try {
+    let path = '';
+    if (/^[a-z]:[\\/]/i.test(href)) path = decodeURIComponent(href);
+    if (/^sandbox:\//i.test(href)) path = decodeURIComponent(href.slice('sandbox:'.length));
+    if (/^file:\/\//i.test(href)) {
+      const url = new URL(href);
+      if (!url.hostname) path = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, '');
+    }
+    return /^[\\/]{2}/.test(path) ? '' : path;
+  } catch (_) {
+    // Malformed paths are left to the URL allowlist.
+  }
+  return '';
+}
+
+function sanitizeMarkdownHtml(html, sessionId) {
   const documentFragment = MD_PARSER.parseFromString(String(html), 'text/html');
   const allowedTags = new Set([
     'A', 'B', 'BLOCKQUOTE', 'BR', 'CODE', 'DEL', 'EM', 'H1', 'H2', 'H3',
@@ -208,6 +252,7 @@ function sanitizeMarkdownHtml(html) {
       continue;
     }
 
+    let localImage = '';
     for (const attribute of Array.from(element.attributes)) {
       const name = attribute.name.toLowerCase();
       let keep = name === 'title';
@@ -221,6 +266,21 @@ function sanitizeMarkdownHtml(html) {
           /^language-[a-zA-Z0-9_+-]+$/.test(value)
         );
       }
+      if (keep && name === 'href') {
+        const path = markdownLocalFile(attribute.value.trim());
+        if (path) {
+          element.setAttribute('data-local-file', path);
+          element.setAttribute('href', '#');
+          continue;
+        }
+      }
+      if (keep && name === 'src' && sessionId) {
+        localImage = markdownLocalFile(attribute.value.trim());
+        if (localImage) {
+          element.setAttribute('src', '/api/fs/raw?' + new URLSearchParams({ path: localImage, session_id: sessionId }));
+          continue;
+        }
+      }
       if (keep && ['href', 'src'].includes(name)) {
         try {
           const parsed = new URL(attribute.value, window.location.href);
@@ -233,6 +293,23 @@ function sanitizeMarkdownHtml(html) {
         }
       }
       if (!keep || name.startsWith('on')) element.removeAttribute(attribute.name);
+    }
+    if (element.tagName === 'A' && element.hasAttribute('href') && !element.hasAttribute('data-local-file')) {
+      element.target = '_blank';
+      element.rel = 'noopener noreferrer';
+    }
+    if (element.tagName === 'IMG' && element.hasAttribute('src') && !element.closest('a[href]')) {
+      const link = documentFragment.createElement('a');
+      if (localImage) {
+        link.setAttribute('href', '#');
+        link.dataset.localFile = localImage;
+      } else {
+        link.href = element.getAttribute('src');
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      }
+      element.replaceWith(link);
+      link.append(element);
     }
   }
   return documentFragment.body.innerHTML;
@@ -397,7 +474,7 @@ function mdEscapeHtml(text) {
 // `plain` skips token highlighting and is ONLY for streaming: a fence still
 // being typed would be re-tokenized on every chunk. It was hardcoded to true
 // here, which meant finished replies were never highlighted either.
-function mdParseToHtml(text, plain) {
+function mdParseToHtml(text, plain, sessionId) {
   if (!window.marked) return mdEscapeHtml(text).replace(/\n/g, '<br>');
   if (!MD_MARKED_READY) {
     window.marked.setOptions({ breaks: true, gfm: true });
@@ -405,7 +482,7 @@ function mdParseToHtml(text, plain) {
   }
   const normalized = mdNormalizeTableDelimiters(text);
   return mdEnhanceCodeBlocks(
-    sanitizeMarkdownHtml(window.marked.parse(normalized)),
+    sanitizeMarkdownHtml(window.marked.parse(normalized), sessionId),
     !!plain,
   );
 }
@@ -1315,7 +1392,7 @@ const SessionsPage = {
                       class="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors">
                 <i data-lucide="check-square" class="w-3.5 h-3.5"></i>
               </button>
-              <button @click="createSession"
+              <button @click="startNewDraft"
                       class="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors text-xs font-medium">
                 <i data-lucide="plus" class="w-3.5 h-3.5"></i>
                 {{ t('sessions.newSession') }}
@@ -1400,9 +1477,9 @@ const SessionsPage = {
                 <div class="w-full h-full flex flex-col justify-center"
                      :class="{ 'invisible': editingSessionId === session.id || deletingSessionId === session.id }">
                   <div class="flex items-center justify-between">
-                    <div class="text-sm font-medium truncate flex-1 flex items-center gap-1.5">
+                    <div class="text-sm font-medium min-w-0 flex-1 flex items-center gap-1.5">
                       <i v-if="session.hasError" data-lucide="alert-circle" class="w-3.5 h-3.5 text-red-500 dark:text-red-400 shrink-0"></i>
-                      <span class="truncate" :class="{ 'italic text-gray-400 dark:text-gray-400': title !== session.title }">{{ title }}</span>
+                      <span class="truncate" :title="title">{{ title }}</span>
                     </div>
                     <!-- Row actions. Desktop reveals them on hover; touch
                          devices have no hover, so they are always visible
@@ -1517,26 +1594,24 @@ const SessionsPage = {
       <!-- Main Chat Area -->
       <div class="flex-1 flex flex-col min-w-0">
         <!-- Chat Header -->
-        <div class="session-chat-header flex items-center justify-between px-4 h-12 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
-          <div class="flex items-center gap-2 min-w-0">
+        <div class="session-chat-header flex items-center justify-between gap-3 px-4 h-12 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+          <div class="flex items-center gap-2.5 min-w-0">
             <button v-if="isMobile" @click="toggleSidebar" 
                     class="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors mr-1 shrink-0">
               <i data-lucide="menu" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
             </button>
-            <i data-lucide="message-square" class="w-5 h-5 text-primary shrink-0"></i>
-            <span class="font-medium text-gray-900 dark:text-white truncate">
-              {{ activeSession ? activeSession.title : t('sessions.newSession') }}
+            <span class="session-chat-title-icon" aria-hidden="true">
+              <i data-lucide="message-square" class="w-4 h-4"></i>
             </span>
+            <h1 class="session-chat-title truncate" :title="activeSessionTitle">{{ activeSessionTitle }}</h1>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button v-if="!selectMode" :title="t('dashboard.findChat')" :aria-label="t('dashboard.findChat')"
                     @click="sidebarExpanded=true; $nextTick(() => $refs.chatSearch?.focus())" class="hidden md:flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
               <i data-lucide="search" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
             </button>
-            <!-- File viewer pane toggle (desktop only; the pane itself is
-                 hidden below lg together with the tree). -->
-            <button @click="fmToggleViewer"
-                    class="hidden lg:flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+            <button v-if="!isMobile || fmViewerOpen" @click="fmToggleViewer"
+                    class="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     :class="{ 'bg-primary/10': fmViewerOpen }"
                     :title="t('files.viewerToggle') || 'Toggle file viewer'">
               <i data-lucide="folder-open" class="w-4 h-4"
@@ -1554,10 +1629,11 @@ const SessionsPage = {
              the chat column (messages + changes panel + toolbar + composer). -->
         <div class="flex-1 flex min-h-0">
           <keep-alive>
-            <file-viewer-pane v-if="fmViewerOpen && !isMobile"
+            <file-viewer-pane v-if="fmViewerOpen"
                               ref="fileViewer"
                               :session-id="activeSession ? activeSession.id : ''"
-                              :style="{ width: fmViewerW + 'px' }"
+                              :style="isMobile ? null : { width: fmViewerW + 'px' }"
+                              :class="{ 'fm-viewer-mobile': isMobile }"
                               class="flex-shrink-0"
                               @close="fmToggleViewer"></file-viewer-pane>
           </keep-alive>
@@ -1568,8 +1644,10 @@ const SessionsPage = {
         <!-- Messages Area -->
         <div class="relative flex-1 min-h-0 flex flex-col">
         <div class="session-messages scroll-thin flex-1 overflow-y-scroll px-4 pt-4 pb-6 relative" ref="messagesContainer"
-             @scroll="onMessagesScroll">
-          <!-- Welcome pane (no active session): title + hint + centered input.
+             @scroll="onMessagesScroll" @click="onMessageLinkClick"
+             @pointerover="onMessageImageEnter" @pointerout="onMessageImageLeave"
+             @focusin="onMessageImageEnter" @focusout="onMessageImageLeave">
+          <!-- Welcome pane (no active session): title and hint.
                Typing here auto-creates a session and sends (see sendMessage). -->
           <div v-if="!activeSession" class="session-welcome flex flex-col items-center justify-center h-full px-4 pb-20">
             <div class="session-welcome-icon w-16 h-16 flex items-center justify-center mb-4">
@@ -1581,29 +1659,6 @@ const SessionsPage = {
             <p class="text-sm leading-6 text-gray-500 dark:text-gray-400 text-center px-4 mb-6">
               {{ sessions.length > 0 ? t('sessions.welcomeBackHint') : t('sessions.welcomeHint') }}
             </p>
-            <!-- Pre-session toolbar: same selectors as the bottom toolbar, so
-                 thinking / approval / agent / model can be chosen before the first
-                 message; createSession() persists them onto the new session. -->
-            <div class="session-toolbar w-full max-w-xl flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 mb-4 text-xs select-none"
-                 @click.self="showModelPopover = false; showAgentPopover = false; showThinkingPopover = false; showApprovalPopover = false; showDisplayPopover = false; hoveredProvider = null">
-              ${SESSION_TOOLBAR_SNIPPET}
-            </div>
-            <div class="session-welcome-composer w-full max-w-xl">
-              <div class="flex gap-2 items-end">
-                <textarea
-                       ref="welcomeInput"
-                       :placeholder="t('sessions.inputPlaceholder')"
-                       class="flex-1 px-3 sm:px-4 py-2.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary resize-none"
-                       style="min-height: 2.5rem"
-                       rows="1"
-                       @input="autoResize"
-                       @keydown.enter.exact.prevent="sendMessage"></textarea>
-                <button @click="sendMessage"
-                        class="flex items-center justify-center w-10 h-10 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors flex-shrink-0">
-                  <i data-lucide="send" class="w-4 h-4"></i>
-                </button>
-              </div>
-            </div>
           </div>
           
           <!-- Round wheel navigator: one dash per user round; the round in
@@ -1861,28 +1916,27 @@ const SessionsPage = {
                   <template v-else>
                     <div v-if="userBubbleContent(message).trim() || (message.attachments && message.attachments.length)" class="flex flex-col items-end gap-1">
                     <div class="session-user-bubble text-sm rounded-lg p-3 break-words inline-block bg-primary/70 text-white selection:bg-white/30">
-                      <!-- Attachment previews: images inline, files as download chips -->
                       <div v-if="message.attachments && message.attachments.length"
-                           class="mb-2 flex flex-wrap gap-2 justify-end">
-                        <template v-for="(att, ai) in message.attachments" :key="ai">
-                          <div v-if="att.kind === 'image'"
-                               @click.stop="openImagePreview(att)"
-                               :title="att.name || ''"
-                               class="block rounded-lg overflow-hidden border border-white/20 bg-white/10 cursor-zoom-in hover:opacity-90 transition-opacity">
-                            <img :src="attachmentDownloadUrl(att.stored_name)"
-                                 class="max-w-[180px] max-h-[160px] object-cover"
-                                 :alt="att.name">
-                          </div>
-                          <a v-else
-                             :href="attachmentDownloadUrl(att.stored_name)"
-                             class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white/15 hover:bg-white/25 transition-colors">
-                            <i data-lucide="file-text" class="w-3.5 h-3.5 shrink-0"></i>
-                            <span class="max-w-[140px] truncate">{{ att.name }}</span>
-                            <span class="opacity-70 shrink-0">{{ formatBytes(att.size) }}</span>
-                          </a>
-                        </template>
+                           class="flex flex-wrap gap-2 justify-end"
+                           :class="{ 'mb-2': userBubbleContent(message).trim() }">
+                        <button v-for="att in message.attachments" :key="att.stored_name" type="button"
+                                class="session-attachment inline-flex items-center gap-2 rounded-lg px-2 py-1.5"
+                                :aria-label="t('files.openAttachment', { name: att.name })"
+                                :title="t('files.openAttachment', { name: att.name })"
+                                @click.stop="openMessageAttachment(att)">
+                          <img v-if="att.kind === 'image'" :src="attachmentDownloadUrl(att.stored_name)"
+                               class="w-8 h-8 rounded object-cover" alt="">
+                          <i v-else data-lucide="file-text" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                          <span class="min-w-0 flex flex-col text-left leading-tight">
+                            <span class="truncate">{{ att.name }}</span>
+                            <span v-if="att.size != null" class="text-xs opacity-75">{{ formatBytes(att.size) }}</span>
+                          </span>
+                          <i data-lucide="folder-open" class="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true"></i>
+                        </button>
                       </div>
-                      {{ userBubbleContent(message) }}
+                      <template v-for="(part, partIndex) in userMessageParts(message)" :key="partIndex"><a
+                        v-if="part.url" :href="part.url" target="_blank" rel="noopener noreferrer"
+                        class="underline underline-offset-2">{{ part.text }}</a><template v-else>{{ part.text }}</template></template>
                     </div>
                     <!-- Actions: always visible, directly under the bubble.
                          Ghost icon buttons: no fill, border or shadow, so the
@@ -2346,15 +2400,14 @@ const SessionsPage = {
         </div>
 
         <!-- Toolbar: status | thinking pills | model | token | context | stop -->
-        <div v-if="activeSession" ref="sessionToolbar"
+        <div ref="sessionToolbar"
              class="session-toolbar flex flex-wrap items-center justify-start gap-x-2 gap-y-1.5 px-4 py-2 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 text-xs select-none"
              :class="{ 'fm-compact': toolbarCompact }"
              @click.self="showModelPopover = false; showAgentPopover = false; showThinkingPopover = false; showApprovalPopover = false; showDisplayPopover = false; hoveredProvider = null">
 ${SESSION_TOOLBAR_SNIPPET}
         </div>
 
-        <!-- Input Area (only with an active session; the welcome pane owns the input otherwise) -->
-        <div v-if="activeSession" class="session-composer relative border-t border-gray-200 dark:border-gray-700 p-3 sm:p-4 bg-white dark:bg-gray-800"
+        <div class="session-composer relative border-t border-gray-200 dark:border-gray-700 p-3 sm:p-4 bg-white dark:bg-gray-800"
              @dragover.prevent @drop.prevent="handleDrop">
           <!-- Slash-command popup: chat-scope commands are intercepted by the
                server BEFORE any LLM run. Catalog: GET /api/commands?scope=chat -->
@@ -2399,7 +2452,7 @@ ${SESSION_TOOLBAR_SNIPPET}
               <i data-lucide="x" class="w-3.5 h-3.5"></i>
             </button>
           </div>
-          <!-- Pending attachment chips (uploaded, not yet sent) -->
+          <!-- Draft files are uploaded on send. -->
           <div v-if="pendingAttachments.length || isUploadingAttachment" class="flex flex-wrap gap-2 mb-2">
             <div v-for="(att, i) in pendingAttachments" :key="i"
                  class="inline-flex items-center gap-2 px-2 py-1 rounded-lg bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-xs text-gray-700 dark:text-gray-300">
@@ -2437,6 +2490,8 @@ ${SESSION_TOOLBAR_SNIPPET}
             <input ref="attachInput" type="file" multiple class="hidden" @change="handleFileSelect">
             <textarea
                    ref="messageInput"
+                   :value="composerDraft.text"
+                   :readonly="sendGuard"
                    :placeholder="t('sessions.inputPlaceholder')"
                    class="flex-1 px-3 sm:px-4 py-2.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary resize-none"
                    style="min-height: 2.5rem"
@@ -2629,7 +2684,13 @@ ${SESSION_TOOLBAR_SNIPPET}
         </template>
       </directory-picker-modal>
 
-      <!-- Image lightbox: click a thumbnail to preview full-size -->
+      <teleport to="body">
+        <div v-if="hoverImage" class="session-image-hover" :style="hoverImage.position" aria-hidden="true">
+          <img :src="hoverImage.src" alt="" :style="{ maxHeight: hoverImage.maxHeight }">
+        </div>
+      </teleport>
+
+      <!-- Full-size preview for images in the composer. -->
       <div v-if="previewImage"
            class="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 md:p-8"
            @click.self="closeImagePreview">
@@ -2723,9 +2784,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       changesPanelOpen: !window.matchMedia('(max-height: 800px), (max-width: 767px)').matches,
       // In-flight guard for the Keep/Undo batch buttons (double-click shield).
       changesBusy: false,
-      // Uploaded-but-unsent attachment references (with local preview for images)
-      pendingAttachments: [],
-      isUploadingAttachment: false,
       // Slash-command popup (chat-scope commands, intercepted server-side
       // before any LLM run; catalog from GET /api/commands?scope=chat)
       slashCmds: [],
@@ -2733,8 +2791,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       slashPopupVisible: false,
       slashFilter: '',
       slashSelectedIndex: 0,
-      // Image lightbox: { src, name } or null. Click a message/pending image
-      // thumbnail to preview it full-size in an overlay.
+      hoverImage: null,
       previewImage: null,
       // Agent selector
       agentOptions: [],
@@ -2803,11 +2860,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       interrupting: false,
       _interruptingRunIds: new Set(),
       _creatingLock: false,
+      _leftSessions: false,
       // Prevent double-send / double-retry.
       // Note: Vue 3 does NOT expose data keys starting with _/$ to templates.
       sendGuard: false,
-      // After HTTP create: wait for WS session.created to insert list row (avoid double flash)
-      _pendingCreateId: null,
       models: [],
       // Capability definitions used to render multimodal icons on model rows
       // (keys match the flags stored per model in llm.yaml).
@@ -2880,6 +2936,15 @@ ${SESSION_TOOLBAR_SNIPPET}
   },
   
   computed: {
+    composerDraft() {
+      return composerFor(this.activeSession?.id || '');
+    },
+    pendingAttachments() {
+      return this.composerDraft.files;
+    },
+    isUploadingAttachment() {
+      return this.composerDraft.uploading;
+    },
     // Slash popup rows: name/alias prefix wins, then substring, then
     // description match (a typed query searches; a bare "/" browses all).
     slashFiltered() {
@@ -2999,6 +3064,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       ];
     },
     
+    activeSessionTitle() {
+      return this.sessionTitleDisplay(this.activeSession);
+    },
+
     // Keep date parsing and row labels out of the search and streaming paths.
     sessionRows() {
       const today = new Date();
@@ -3547,7 +3616,11 @@ ${SESSION_TOOLBAR_SNIPPET}
     document.addEventListener('keydown', this._closePopoversOnEsc);
     // Close image lightbox with Escape.
     this._onPreviewKeydown = (e) => {
-      if (e.key === 'Escape' && this.previewImage) this.closeImagePreview();
+      if (e.key === 'Escape') {
+        this.hoverImage = null;
+        if (this.previewImage) this.closeImagePreview();
+        else if (this.isMobile && this.fmViewerOpen) this.fmToggleViewer();
+      }
     };
     window.addEventListener('keydown', this._onPreviewKeydown);
     
@@ -4085,6 +4158,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     // Session deleted (local batch/single or another client)
     this._onSessionDeleted = (sessionId) => {
+      discardDraft(sessionId);
       // Local delete path already updated UI; ignore echo broadcasts to avoid
       // loadSessions → auto-select → getMessages 404 races mid-batch.
       if (this._pendingDeleteIds && this._pendingDeleteIds.has(sessionId)) {
@@ -4101,8 +4175,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       this.loadSessions().catch(() => {});
     };
 
-    // Session created — single source of truth for list insert (WS broadcast).
-    // createSession() must NOT optimistically prepend; that double-flashes with this handler.
+    // Creation broadcasts update the list without taking focus from a draft.
     this._onSessionCreated = (payload) => {
       const raw = payload?.data || payload || {};
       const session = this._mapServerSession(raw);
@@ -4120,22 +4193,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         if (row) Object.assign(row, session);
       }
 
-      const pending = this._pendingCreateId;
-      if (pending && pending === session.id) {
-        this._pendingCreateId = null;
-        // Already selected after HTTP create — keep selection, sync fields
-        if (this.activeSession?.id === session.id) {
-          Object.assign(this.activeSession, session);
-          if (session.model) this.selectedModel = session.model;
-          this._applySessionThinkingMode(session);
-          this._applySessionApprovalMode(session);
-        } else {
-          this.selectSession(session, true);
-        }
-      } else if (!this.activeSession) {
-        // Created from another tab/channel
-        this.selectSession(session, true);
-      } else if (this.activeSession.id === session.id) {
+      if (this.activeSession?.id === session.id) {
         Object.assign(this.activeSession, session);
       }
       // Do not call loadSessions() here — replaces list and causes a second flash
@@ -4362,7 +4420,10 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     '$route.params.id': {
       handler(newId) {
-        if (!newId) return;
+        if (!newId) {
+          if (this.$route.name === 'sessions' && this.activeSession) this.startNewDraft(false);
+          return;
+        }
         if (this._pendingDeleteIds && this._pendingDeleteIds.has(newId)) return;
         if (this.activeSession?.id === newId) return;
         if (this.sessions.length > 0) {
@@ -4374,13 +4435,13 @@ ${SESSION_TOOLBAR_SNIPPET}
       },
       immediate: false
     },
-    // The composer input (messageInput) is rendered under v-if="activeSession"
-    // and is created after loadSessions() resolves — mounted's $nextTick only
-    // normalized whatever input existed at that moment. Without this, the empty
-    // composer uses the browser's rows="1" intrinsic height (a couple px taller
-    // than the scrollHeight autoResize applies), so it visibly shrinks on the
-    // first keystroke. Re-normalize whenever the session changes.
     activeSession(session, previous) {
+      if (session?.id !== previous?.id) {
+        this.slashPopupVisible = false;
+        this.hoverImage = null;
+        this.closeImagePreview();
+        if (this.isMobile) this.fmViewerOpen = false;
+      }
       // Restore the configured approval mode when returning to the welcome pane.
       if (!session && previous) this._loadDefaultApprovalMode();
       this.$nextTick(() => {
@@ -4391,6 +4452,7 @@ ${SESSION_TOOLBAR_SNIPPET}
   },
   
   beforeUnmount() {
+    this._leftSessions = true;
     if (this._toolbarRO) this._toolbarRO.disconnect();
     window.removeEventListener('resize', this.checkMobile);
     document.removeEventListener('keydown', this._closePopoversOnEsc);
@@ -4735,12 +4797,13 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     renderMarkdown(content, isStreaming, message) {
       const text = String(content ?? '');
+      const sessionId = this.activeSession?.id || '';
       // Finished messages are immutable HTML: serve from the LRU cache. Every
       // streaming chunk re-renders the whole message list, and without this
       // each history bubble re-runs the full parse/sanitize/highlight pipeline
       // on every chunk (O(messages × frames)).
       if (!isStreaming) {
-        const cached = mdCacheGet(text, false);
+        const cached = mdCacheGet(text, false, sessionId);
         if (cached !== undefined) return cached;
       }
       // Oversized message: skip the parse/sanitize/highlight pipeline entirely
@@ -4748,15 +4811,15 @@ ${SESSION_TOOLBAR_SNIPPET}
       // renders, so the O(n) escape pass runs at most once per message.
       if (text.length > MD_MAX_CHARS) {
         const html = mdRenderOversized(text);
-        if (!isStreaming) mdCachePut(text, html, false);
+        if (!isStreaming) mdCachePut(text, html, false, sessionId);
         return html;
       }
       // Streaming: reuse the closed prefix and parse only the pending tail.
       if (isStreaming && message) {
-        return mdRenderStreaming(message, text);
+        return mdRenderStreaming(message, text, sessionId);
       }
-      const html = mdParseToHtml(text, false);
-      if (!isStreaming) mdCachePut(text, html, false);
+      const html = mdParseToHtml(text, false, sessionId);
+      if (!isStreaming) mdCachePut(text, html, false, sessionId);
       return html;
     },
 
@@ -4774,41 +4837,45 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     // ── Attachment upload helpers (file picker / drag-drop / paste) ──
-    async uploadFiles(fileList) {
-      if (!fileList || !fileList.length) return;
-      if (!this.activeSession) {
-        window.BoarAiStore.actions.error(this.t('sessions.attachNoSession') || 'Start a session first');
-        return;
+    queueFiles(fileList) {
+      if (this.sendGuard) return;
+      for (const file of fileList) {
+        const image = file.type.startsWith('image/');
+        this.pendingAttachments.push({
+          file, name: file.name, size: file.size, kind: image ? 'image' : 'file',
+          _previewUrl: image ? URL.createObjectURL(file) : '',
+        });
       }
-      const sessionId = this.activeSession.id;
-      this.isUploadingAttachment = true;
+    },
+
+    async uploadDraftFiles(draft, sessionId) {
+      draft.uploading = true;
       try {
-        for (const file of fileList) {
-          try {
-            const ref = await window.BoarAiStore.api.uploadAttachment(sessionId, file);
-            if (ref.kind === 'image') {
-              ref._previewUrl = window.BoarAiStore.api.attachmentUrl(sessionId, ref.stored_name);
-            }
-            this.pendingAttachments.push(ref);
-          } catch (err) {
-            console.error('Attachment upload failed:', err);
-            window.BoarAiStore.actions.error(err.message || (this.t('sessions.uploadFailed') || 'Upload failed'));
-          }
+        for (const [index, item] of draft.files.entries()) {
+          if (!item.file) continue;
+          const ref = await window.BoarAiStore.api.uploadAttachment(sessionId, item.file);
+          if (item._previewUrl) URL.revokeObjectURL(item._previewUrl);
+          ref._previewUrl = window.BoarAiStore.api.attachmentUrl(sessionId, ref.stored_name);
+          draft.files[index] = ref;
         }
+        return true;
+      } catch (error) {
+        window.BoarAiStore.actions.error(error.message || this.t('sessions.uploadFailed'));
+        return false;
       } finally {
-        this.isUploadingAttachment = false;
+        draft.uploading = false;
       }
     },
 
     handleFileSelect(event) {
       const files = Array.from(event.target.files || []);
-      this.uploadFiles(files);
+      this.queueFiles(files);
       event.target.value = ''; // allow re-picking the same file
     },
 
     handleDrop(event) {
       const files = Array.from(event.dataTransfer?.files || []);
-      this.uploadFiles(files);
+      this.queueFiles(files);
     },
 
     // Paste an image (or file) straight into the composer
@@ -4816,11 +4883,13 @@ ${SESSION_TOOLBAR_SNIPPET}
       const files = Array.from(event.clipboardData?.files || []);
       if (!files.length) return;
       event.preventDefault();
-      this.uploadFiles(files);
+      this.queueFiles(files);
     },
 
     removePendingAttachment(index) {
-      this.pendingAttachments.splice(index, 1);
+      if (this.sendGuard) return;
+      const [item] = this.pendingAttachments.splice(index, 1);
+      if (item.file && item._previewUrl) URL.revokeObjectURL(item._previewUrl);
     },
 
     attachmentDownloadUrl(storedName) {
@@ -4828,8 +4897,63 @@ ${SESSION_TOOLBAR_SNIPPET}
       return window.BoarAiStore.api.attachmentUrl(this.activeSession.id, storedName);
     },
 
-    // Open the full-size image lightbox. `storedName` may be undefined for
-    // in-flight optimistic user messages — fall back to the raw URL if present.
+    openMessageAttachment(att) {
+      if (!this.activeSession || !att.stored_name) return;
+      this.hoverImage = null;
+      this.fmOpenFile({ ...att, path: this.attachmentDownloadUrl(att.stored_name), attachment: true });
+    },
+
+    onMessageLinkClick(event) {
+      const link = event.target.closest('.session-assistant-message a[href]');
+      if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (link.dataset.localFile && this.activeSession) {
+        event.preventDefault();
+        this.hoverImage = null;
+        this.fmOpenFile({ path: link.dataset.localFile });
+        return;
+      }
+      if (!this.activeSession || link.origin !== location.origin) return;
+      const prefix = this.attachmentDownloadUrl('');
+      const storedName = link.pathname.startsWith(prefix) ? link.pathname.slice(prefix.length) : '';
+      if (!storedName || storedName.includes('/')) return;
+      let name;
+      try {
+        name = decodeURIComponent(storedName);
+      } catch (_) {
+        return;
+      }
+      if (/[\\/]/.test(name)) return;
+      event.preventDefault();
+      this.openMessageAttachment({ stored_name: name, name });
+    },
+
+    onMessageImageEnter(event) {
+      if (event.pointerType === 'touch') return;
+      const anchor = event.target.closest('.session-attachment, .session-assistant-message a[href]');
+      const image = anchor?.querySelector('img');
+      if (!image?.getAttribute('src') || !image.naturalWidth || anchor.contains(event.relatedTarget)) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.min(400, Math.max(160, image.naturalWidth + 12), window.innerWidth - 24);
+      const above = rect.top - 16;
+      const below = window.innerHeight - rect.bottom - 16;
+      const showAbove = above > below;
+      this.hoverImage = {
+        src: image.currentSrc || image.src,
+        maxHeight: Math.min(300, Math.max(above, below) - 12) + 'px',
+        position: {
+          width: width + 'px',
+          left: Math.max(12, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 12)) + 'px',
+          ...(showAbove ? { bottom: window.innerHeight - rect.top + 8 + 'px' } : { top: rect.bottom + 8 + 'px' }),
+        },
+      };
+    },
+
+    onMessageImageLeave(event) {
+      const anchor = event.target.closest('.session-attachment, .session-assistant-message a[href]');
+      if (anchor && !anchor.contains(event.relatedTarget)) this.hoverImage = null;
+    },
+
+    // Open the full-size image lightbox for the composer.
     openImagePreview(att) {
       if (!att) return;
       const storedName = att.stored_name || att.storedName;
@@ -5013,8 +5137,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     autoResize() {
-      // Welcome pane and composer each own one input ref; normalize whichever is live.
-      const el = this.$refs.messageInput || this.$refs.welcomeInput;
+      const el = this.$refs.messageInput;
       if (!el) return;
       el.style.height = 'auto';
       el.style.height = Math.min(el.scrollHeight, 120) + 'px';
@@ -5038,6 +5161,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     // runtime-compiled render (`with(_ctx)`) treats reserved-prefix keys as
     // absent and falls through to a global ReferenceError.
     onComposerInput() {
+      saveDraftText(this.activeSession?.id || '', this.$refs.messageInput.value);
       this.autoResize();
       this._updateSlashPopup();
     },
@@ -5098,6 +5222,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       const input = this.$refs.messageInput;
       if (input) {
         input.value = `/${cmd.name} `;
+        saveDraftText(this.activeSession?.id || '', input.value);
         input.focus();
         this.autoResize();
       }
@@ -5230,7 +5355,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
         // Re-run via the shared send path (edited bubble stays; no new user bubble,
         // and no duplicate user message — reuse the edited one as this run's input).
-        const input = this.$refs.messageInput || this.$refs.welcomeInput;
+        const input = this.$refs.messageInput;
         await this._sendMessageToAPI(input, content, { skipUserBubble: true, reuseLastUser: true });
       } catch (error) {
         console.error('Failed to edit message:', error);
@@ -5310,6 +5435,24 @@ ${SESSION_TOOLBAR_SNIPPET}
       const c = String((msg && msg.content) || '');
       return c.replace(/^\s*\[BoarAi_System\][^\n]*\n?/, '');
     },
+    userMessageParts(msg) {
+      const content = this.userBubbleContent(msg);
+      const parts = [];
+      let end = 0;
+      for (const match of content.matchAll(/https?:\/\/[^\s<>"，。！？；）]+/gi)) {
+        let url = match[0].replace(/[.,!?;:]+$/, '');
+        for (const [open, close] of [['(', ')'], ['[', ']'], ['{', '}']]) {
+          if (!url.endsWith(close)) continue;
+          let excess = url.split(close).length - url.split(open).length;
+          while (excess-- > 0 && url.endsWith(close)) url = url.slice(0, -1);
+        }
+        if (url.length <= url.indexOf('://') + 3) continue;
+        parts.push({ text: content.slice(end, match.index) }, { text: url, url });
+        end = match.index + url.length;
+      }
+      parts.push({ text: content.slice(end) });
+      return parts;
+    },
     // Skill records and authoring instructions ARE [BoarAi_System] injections
     // but already render their own row (outcome chip / collapsible task line).
     // Rendering the generic context toggle too stacked two misaligned rows for
@@ -5320,16 +5463,14 @@ ${SESSION_TOOLBAR_SNIPPET}
       return !!this.userMetaLine(msg);
     },
 
-    // Untitled sessions all read "New Session" in the list and are impossible
-    // to tell apart; label still-default titles as an empty placeholder.
     sessionTitleDisplay(session) {
       const title = String((session && session.title) || '').trim();
       const defaults = ['New Session', 'new session', 'New session', 'New', 'new',
         '新建会话', '新建', '新会话', 'Untitled', 'untitled', '未命名'];
       if (!title || defaults.includes(title)) {
-        return '(' + (this.t('sessions.emptySession') || 'empty') + ')';
+        return this.t('sessions.untitledSession');
       }
-      return String(session.title);
+      return title;
     },
 
     // Which channel/adapter created this session. `webui` sessions get no
@@ -5345,6 +5486,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     checkMobile() {
+      this.hoverImage = null;
       const wasMobile = this.isMobile;
       this.isMobile = window.innerWidth < 1024;
       // Only close the drawer when the viewport CROSSES into the mobile
@@ -5664,7 +5806,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Delete via HTTP with optional distill flag
       try {
         const url = `/api/sessions/${session.id}${distill ? '?distill=true' : ''}`;
-        await fetch(url, { method: 'DELETE' });
+        const response = await fetch(url, { method: 'DELETE' });
+        if (response.ok) discardDraft(session.id);
       } catch (e) {
         console.error('Delete session error:', e);
       } finally {
@@ -5749,7 +5892,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       try {
         for (const id of ids) {
           try {
-            await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+            const response = await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+            if (response.ok) discardDraft(id);
           } catch (e) {
             console.error('Batch delete error for', id, e);
           }
@@ -5764,6 +5908,8 @@ ${SESSION_TOOLBAR_SNIPPET}
     selectSession(session, navigate = true) {
       this._flushMessageMutationsNow();
       const prevId = this.activeSession?.id;
+      lastComposerId = session.id;
+      this._suppressAutoSelect = false;
       this.activeSession = session;
       this._coldProbeDone = false;
       // Clear pending workspace change message when switching sessions
@@ -5877,6 +6023,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         
         // If there's a session ID in route params, auto-select it
         const routeId = this.$route.params.id;
+        if (this._leftSessions || (this._suppressAutoSelect && !this.activeSession)) return;
         if (routeId && !(this._pendingDeleteIds && this._pendingDeleteIds.has(routeId))) {
           const session = this.sessions.find(s => s.id === routeId);
           if (session) {
@@ -5895,7 +6042,11 @@ ${SESSION_TOOLBAR_SNIPPET}
         } else if (!this.activeSession && this.sessions.length > 0 && !this._suppressAutoSelect) {
           // Prefer most recently updated session so empty-pane + API list don't fight.
           // Suppressed after intentional delete-clear so mid-batch reloads don't reopen sessions.
-          this.selectSession(this.sessions[0], true);
+          const previous = this.sessions.find(row => row.id === lastComposerId);
+          if (previous) this.selectSession(previous, true);
+          else if (lastComposerId !== '' && !this.composerDraft.text && !this.pendingAttachments.length) {
+            this.selectSession(this.sessions[0], true);
+          }
         }
       } catch (error) {
         console.error('Failed to load sessions:', error);
@@ -6367,6 +6518,32 @@ ${SESSION_TOOLBAR_SNIPPET}
       return this.$route.params.id || null;
     },
     
+    startNewDraft(navigate = true) {
+      lastComposerId = '';
+      this._suppressAutoSelect = true;
+      if (this.activeSession) {
+        this._flushMessageMutationsNow();
+        this._cancelPendingSoftReloads();
+        this._clearRunTimeout();
+        this.activeSession = null;
+        this.messages = [];
+        this._resetMessagePagination();
+        this._activeRunId = null;
+        this.toolExecuting = false;
+        this.interrupting = false;
+        this.pendingTools = null;
+        this.liveRetryInfo = null;
+        this.visionNotice = null;
+        this.visionRoute = null;
+        this._pendingWorkspaceChangeMessage = null;
+        this.fmViewerOpen = false;
+        this.rightSidebarExpanded = false;
+      }
+      if (navigate && this.$route.params.id) this.$router.push({ name: 'sessions' });
+      if (this.isMobile) this.sidebarExpanded = false;
+      this.$nextTick(() => this.$refs.messageInput?.focus());
+    },
+
     async createSession() {
       if (this._creatingLock) return;  // 防连点锁
       this._creatingLock = true;
@@ -6391,9 +6568,6 @@ ${SESSION_TOOLBAR_SNIPPET}
         const json = await res.json();
         if (!json.success) throw new Error(json.error?.message || 'Failed');
         const data = json.data;
-        // List row is added only via WS session.created (_onSessionCreated).
-        // HTTP path only opens the session so the user can type immediately.
-        this._pendingCreateId = data.session_id;
         const newSession = this._mapServerSession(data);
         // Persist welcome-pane selections BEFORE opening the session, so the
         // loadMessages fetch inside selectSession already sees them (avoids a
@@ -6423,26 +6597,21 @@ ${SESSION_TOOLBAR_SNIPPET}
             console.warn('Failed to persist preselected approval mode:', e);
           }
         }
-        this.selectedModel = newSession.model || null;
-        this._applySessionThinkingMode(newSession);
-        this.currentAgentName = newSession.agent_name || 'default';
+        if (this._leftSessions || this.activeSession) return;
+        const draft = composerFor('');
+        const target = composerFor(newSession.id);
+        saveDraftText(newSession.id, draft.text);
+        target.files = draft.files;
+        draft.files = [];
+        saveDraftText('', '');
         this.chatQuery = '';
+        if (!this.sessions.some(row => row.id === newSession.id)) this.sessions.unshift(newSession);
         this.selectSession(newSession);
-        // If WS broadcast is late/missing, ensure list still gets the row once
-        setTimeout(() => {
-          if (this._pendingCreateId !== data.session_id) return;
-          this._pendingCreateId = null;
-          if (!this.sessions.some(s => s.id === data.session_id)) {
-            this.sessions = [newSession, ...this.sessions];
-            this._sessionVersion++;
-          }
-        }, 1500);
-        window.BoarAiStore.actions.success(this.t('notifications.sessionCreated'));
         // Lazy update discovery on user activity (2h TTL bounds the network rate).
         window.BoarAiStore.actions.refreshUpdateStatus();
+        return newSession.id;
       } catch (error) {
         console.error('Failed to create session:', error);
-        this._pendingCreateId = null;
         window.BoarAiStore.actions.error(this.t('notifications.createSessionFailed'));
       } finally {
         this._creatingLock = false;
@@ -6481,7 +6650,9 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     
     async sendMessage(event) {
-      const input = this.$refs.messageInput || this.$refs.welcomeInput;
+      const input = this.$refs.messageInput;
+      const originalDraft = this.composerDraft;
+      if (originalDraft.uploading || event?.isComposing) return;
       const content = input?.value?.trim() || '';
       // Allow sending attachments without any text (empty prompt + files).
       if (!content && !this.pendingAttachments.length) return;
@@ -6498,18 +6669,15 @@ ${SESSION_TOOLBAR_SNIPPET}
           this.interrupting = false;
         }
 
-        // 无活动会话时先建会话再发，避免 then 竞态与内容丢失
+        if (this.composerDraft !== originalDraft || this._leftSessions) return;
         if (!this.activeSession) {
-          await this.createSession();
-          if (!this.activeSession) return;
+          const createdId = await this.createSession();
+          if (!createdId || this.activeSession?.id !== createdId || this._leftSessions) return;
         }
-
+        const draft = this.composerDraft;
+        if (draft.files.length && !await this.uploadDraftFiles(draft, this.activeSession.id)) return;
+        if (this.composerDraft !== draft || this._leftSessions) return;
         await this._sendMessageToAPI(input, content);
-
-        // Sent from the welcome pane: hand focus to the composer for follow-ups.
-        if (this.$refs.messageInput && this.$refs.messageInput !== input) {
-          this.$refs.messageInput.focus();
-        }
       } finally {
         this.sendGuard = false;
       }
@@ -7114,7 +7282,9 @@ ${SESSION_TOOLBAR_SNIPPET}
           this.messages.push(userMessage);
         });
       }
-      if (input) {
+      const sentDraft = this.composerDraft;
+      if (input && !skipUserBubble) {
+        saveDraftText(sessionId, '');
         input.value = '';
         this.autoResize();
       }
@@ -7155,7 +7325,8 @@ ${SESSION_TOOLBAR_SNIPPET}
           reuseLastUser ? { reuse_last_user: true } : undefined,
           pendingRefs,
         );
-        if (!skipUserBubble) this.pendingAttachments = [];
+        if (!skipUserBubble) sentDraft.files = [];
+        if (this._leftSessions || this.activeSession?.id !== sessionId) return;
         // Chat-command turn: the server intercepted the message BEFORE any
         // LLM run, persisted both turns and answered in place. Paint the
         // reply into the placeholder bubble and go idle — there is no run
@@ -7184,7 +7355,12 @@ ${SESSION_TOOLBAR_SNIPPET}
         }
         
       } catch (error) {
+        if (!skipUserBubble && !sentDraft.text && composerDrafts.get(sessionId) === sentDraft) {
+          saveDraftText(sessionId, content);
+          this.$nextTick(() => this.autoResize());
+        }
         console.error('Failed to send message via WS:', error);
+        if (this._leftSessions || this.activeSession?.id !== sessionId) return;
         this._forceSessionIdle(sessionId, null, { error: true });
         // Keep user bubble; put error in assistant reply slot
         assistantMessage._error = true;
@@ -7199,6 +7375,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Scroll listener on messages container: toggle floating button + clear unread
     // + lazy-load older history when the user scrolls near the top.
     onMessagesScroll() {
+      if (this.hoverImage) this.hoverImage = null;
       const container = this.$refs.messagesContainer;
       if (!container) return;
       const now = Date.now();

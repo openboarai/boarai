@@ -704,16 +704,19 @@ class Session:
             if m.role == "user" and not self.is_system_inject(m)
         )
 
-    def maybe_auto_title_from_user(self, content: str) -> bool:
+    def maybe_auto_title_from_user(self, content: str, attachment_name: str = "") -> bool:
         """If still default title and this is the first user message, set title."""
         if not self.is_default_title:
             return False
         if self.user_message_count() != 1:
             return False
         text = self._user_text_for_title(content)
-        if not text:
-            return False
-        new_title = self.generate_title(text)
+        if text:
+            new_title = self.generate_title(text)
+        else:
+            new_title = " ".join(attachment_name.split())
+            if len(new_title) > 40:
+                new_title = new_title[:39].rstrip() + "…"
         if not new_title or new_title.strip() in self._DEFAULT_TITLES:
             return False
         self.title = new_title

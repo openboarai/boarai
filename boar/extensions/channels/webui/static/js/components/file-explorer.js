@@ -377,7 +377,8 @@ const FileViewerPane = {
     },
     rawSrc() {
       const tab = this.activeTab;
-      return tab && tab.image ? (tab.objectUrl || '') : '';
+      if (!tab?.image) return '';
+      return tab.attachment ? tab.path : (tab.objectUrl || '');
     },
   },
   watch: {
@@ -404,12 +405,17 @@ const FileViewerPane = {
       const existing = this.tabs.find((x) => x.path === file.path);
       if (existing) {
         this.activePath = file.path;
+        if (existing.image && existing.error) this.load(existing);
         return;
       }
+      const name = file.name || (file.attachment
+        ? decodeURIComponent(file.path.split('/').pop())
+        : String(file.path).split(/[\\/]/).pop());
       const tab = {
         path: file.path,
-        name: file.name || String(file.path).split(/[\\/]/).pop(),
-        lang: fmLang(file.name || file.path),
+        name,
+        lang: fmLang(name),
+        attachment: !!file.attachment,
         content: null,
         draft: '',
         dirty: false,
@@ -419,7 +425,7 @@ const FileViewerPane = {
         binary: false,
         truncated: false,
         stale: false,
-        image: fmIsImage(file.name || file.path),
+        image: file.kind ? file.kind === 'image' : fmIsImage(name),
         size: file.size ?? null,
         mtime: null,
       };
@@ -434,6 +440,16 @@ const FileViewerPane = {
       if (!tab) return;
       tab.loading = true;
       tab.error = '';
+      if (tab.attachment) {
+        try {
+          if (!tab.image) await this.loadAttachmentText(tab);
+        } catch (e) {
+          tab.error = String((e && e.message) || e);
+        } finally {
+          tab.loading = false;
+        }
+        return;
+      }
       if (tab.image) {
         // <img src> cannot carry the Authorization header, so the bytes are
         // fetched (auth.js injects the bearer) and served via objectURL.
@@ -477,8 +493,35 @@ const FileViewerPane = {
         tab.loading = false;
       }
     },
+    async loadAttachmentText(tab) {
+      const limit = 256 * 1024;
+      const response = await fetch(tab.path, { headers: { Range: 'bytes=0-' + (limit - 1) } });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error?.message || 'HTTP ' + response.status);
+      }
+      const range = response.headers.get('Content-Range');
+      tab.size = Number(range?.split('/').pop() || response.headers.get('Content-Length')) || tab.size;
+      if (response.status !== 206 && (tab.size == null || tab.size > limit)) {
+        await response.body?.cancel();
+        tab.binary = true;
+        return;
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      tab.truncated = tab.size > bytes.length;
+      try {
+        if (bytes.includes(0)) {
+          tab.binary = true;
+          return;
+        }
+        tab.content = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: tab.truncated });
+        tab.binary = false;
+      } catch (_) {
+        tab.binary = true;
+      }
+    },
     canEdit(tab) {
-      return !!tab && tab.content != null && !tab.binary && !tab.truncated && !tab.loading;
+      return !!tab && !tab.attachment && tab.content != null && !tab.binary && !tab.truncated && !tab.loading;
     },
     toggleEdit() {
       const tab = this.activeTab;
@@ -621,6 +664,10 @@ const FileViewerPane = {
           </div>
         </div>
         <div class="flex items-center gap-0.5 px-1.5 flex-shrink-0 border-l border-gray-200 dark:border-gray-700">
+          <a v-if="activeTab?.attachment" :href="activeTab.path" :download="activeTab.name"
+             class="fm-icon-btn" :title="t('files.downloadAttachment')" :aria-label="t('files.downloadAttachment')">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          </a>
           <button v-if="activeTab && activeTab.content != null && !activeTab.binary" type="button"
                   class="fm-icon-btn" :title="t('files.wrap') || 'Wrap'"
                   :class="{ 'text-primary': wrap }" @click="wrap = !wrap">
@@ -699,7 +746,7 @@ const FileViewerPane = {
           {{ t('files.retry') || 'Retry' }}
         </button>
       </div>
-      <!-- Inline image preview (raster only; bytes come from /api/fs/raw) -->
+      <!-- Inline image preview -->
       <div v-else-if="activeTab.image"
            class="flex-1 min-h-0 flex items-center justify-center p-4 overflow-auto fm-img-wrap">
         <img :src="rawSrc" class="max-w-full max-h-full object-contain rounded shadow-sm"
