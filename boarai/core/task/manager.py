@@ -168,6 +168,7 @@ class TaskManager:
         max_retries: int = 0,
         timeout_seconds: int = 0,
         depends_on: Optional[List[str]] = None,
+        agent_id: Optional[str] = None,
     ) -> Task:
         if isinstance(kind, str):
             kind = TaskKind(kind)
@@ -194,7 +195,7 @@ class TaskManager:
                 script_args=script_args,
                 script_env=script_env,
                 prompt=prompt,
-                model=model,
+                model=model, agent_id=agent_id,
                 session_id=session_id or "",
                 session_mode=session_mode,
                 parent_task_id=parent_task_id,
@@ -298,7 +299,7 @@ class TaskManager:
                 fields = {k: v for k, v in fields.items() if k not in ("progress", "result")}
             # None-able fields (allow clearing)
             none_ok = frozenset({
-                "schedule", "error", "result", "prompt",
+                "schedule", "error", "result", "prompt", "agent_id", "model",
                 "script_path", "session_id", "session_mode", "depends_on",
                 "started_at", "completed_at",
                 "parent_task_id", "root_task_id",

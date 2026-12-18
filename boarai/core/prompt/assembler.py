@@ -161,13 +161,22 @@ class PromptAssembler:
         registry = get_agent_registry()
         agent = registry.get(agent_name)
         if agent:
-            identity = agent.resolve_identity(registry)
-            if identity:
-                parts.append(_wrap_xml("agent-identity", identity))
-            rules = agent.resolve_rules(registry)
-            if rules:
-                parts.append(_wrap_xml("agent-rules", rules))
-
+            parts.append(_wrap_xml("agent-identity", agent.instructions()))
+            if agent.is_default and agent.permits("subagent"):
+                team = [f"role:{a.name} — {a.description[:160]}" +
+                        (" [recent failures]" if a.name in registry.unreliable else "")
+                        for a in registry.list_all()
+                        if a.delegatable and a.name != agent.name]
+                if team:
+                    guide = (
+                        "Handle simple work directly. For specialties call subagent with "
+                        "preset='role:NAME' and a scoped instruction with acceptance criteria. "
+                        "Parallelize independent tasks only. Serialize edits to shared files. "
+                        "For equal expertise prefer specialists without recent failures. "
+                        "Verify evidence, request targeted corrections and report gaps. "
+                        "Suggest missing roles for user approval."
+                    )
+                    parts.append(_wrap_xml("team", "\n".join([guide, *team])))
         return "\n\n".join(parts)
 
     @staticmethod
@@ -237,6 +246,10 @@ class PromptAssembler:
             tool_registry=tool_registry,
         )
 
+        signature["team"] = get_agent_registry().team_key
+        if agent_config and agent_config.skills:
+            from hashlib import sha256
+            signature["skills"] = sha256(agent_config.instructions().encode()).hexdigest()
         # Check in-memory cache
         if session_id in self._prefix_cache:
             cached = self._prefix_cache[session_id]

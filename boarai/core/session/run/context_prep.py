@@ -144,14 +144,17 @@ class ContextPrep:
         ext_mgr = self._extension_manager or get_extension_manager()
         tool_reg = self._tool_registry or get_tool_registry()
 
-        agent_config = None
-        try:
-            from boarai.core.prompt.agent import get_agent_registry
-
-            reg = get_agent_registry()
-            agent_config = reg.get(agent_name)
-        except Exception:
-            pass
+        from boarai.core.prompt.agent import get_agent_registry
+        reg = get_agent_registry()
+        agent_config = reg.get(agent_name)
+        if not agent_config and agent_name == "default":
+            agent_config = reg.get_default()
+            if agent_config:
+                agent_name = run._agent_name = agent_config.name
+        if not agent_config and reg.list():
+            raise ValueError(f"Unknown role: {agent_name}")
+        if agent_config and agent_config.model and not (getattr(run, "task_id", None) and run.model):
+            model = run.model = agent_config.model
 
         memory_horizon = ""
         user_input = ""
@@ -192,16 +195,16 @@ class ContextPrep:
             mgr = self._memory_manager or get_memory_manager()
             weaver = self._memory_weaver or get_memory_weaver()
             if mgr and weaver and user_input:
-                context = f"session:{run.session_id}"
+                context = f"session:{run.session_id}" + (f":role:{agent_name}" if agent_config else "")
                 # Auto-mount global + agent memory to this session context
                 # (idempotent) so weave can actually recall stored memories.
                 # Go through the provider's session hook rather than a concrete
                 # backend's ensure_default_mounts: what memory prep a session
                 # start needs is the backend's own decision.
                 await mgr.on_session_start(run.session_id, agent_name, context)
-                from boarai.core.learning import scopes
+                from boarai.core.learning import scopes, experience_scope
                 result = await weaver.weave(
-                    scoped_pods=tuple(scopes(session).values()),
+                    scoped_pods=(*scopes(session).values(), experience_scope(session, agent_name)),
                     context=context,
                     user_input=user_input,
                     turns_elapsed=turns_elapsed,

@@ -605,7 +605,7 @@ const SettingsPage = {
                 </summary>
                 <div class="space-y-2 pt-3 text-sm break-words">
                   <p>{{ new Date(i.created*1000).toLocaleString(currentLanguage) }} · {{ t('learn.sources') }} {{ i.sources.join(', ') }}</p>
-                  <p>{{ i.kind==='skill' ? i.reason : t('learn.'+i.reason) }}</p>
+                  <p>{{ i.kind==='skill' ? i.reason : i.reason.startsWith('role:') ? t('agents.growth') : t('learn.'+i.reason) }}</p>
                   <p v-if="i.before">{{ i.before.description }} → {{ i.payload.description }}</p>
                   <p v-else>{{ i.payload.description || learningScope(i.payload.pod_uri) }}</p>
                   <pre v-if="i.status!=='rejected'" class="whitespace-pre-wrap break-all rounded-lg bg-gray-100 dark:bg-gray-800 p-3 max-h-96 overflow-auto">{{ i.diff || i.payload.body || i.payload.content }}</pre>
@@ -1538,6 +1538,7 @@ const SettingsPage = {
 
     learningScope(uri) {
       if (!uri) return '';
+      if (uri.includes('learn-role-')) return this.t('agents.experience');
       const scope = uri.includes('learn-project-') ? 'project' : uri.includes('learn-user-') ? 'user' : uri.slice(6).split('/')[0];
       return this.t('learn.scope_' + scope);
     },

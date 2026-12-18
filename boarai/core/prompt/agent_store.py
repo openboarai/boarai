@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
-from .agent import AgentConfig, AgentRegistry, get_agent_registry
+from .agent import AgentConfig, get_agent_registry
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ class AgentStore:
     """Folder-based agent persistence using soul.md + agent.yaml."""
 
     def __init__(self, agents_dir: Path):
+        self._cache = {}
         self._agents_dir = agents_dir
         self._agents_dir.mkdir(parents=True, exist_ok=True)
 
@@ -47,16 +48,7 @@ class AgentStore:
 
     def initialize_defaults(self) -> None:
         """Load existing agent files from .boarai/agents/ into registry."""
-        registry = get_agent_registry()
-        for name in self.list_agents():
-            config = self.load_agent(name)
-            if config:
-                registry.register(config)
-                logger.debug(f"Loaded agent: {name}")
-        logger.info(
-            f"Agent store initialized with {len(registry.list())} agents "
-            f"at {self._agents_dir}"
-        )
+        self.load_all()
 
     # --- CRUD Operations ---
 
@@ -74,20 +66,34 @@ class AgentStore:
         agent_dir = self._agents_dir / name
         config_path = agent_dir / _CONFIG_FILE
         soul_path = agent_dir / _SOUL_FILE
-        if not config_path.exists():
-            return None
         try:
-            return self._load_agent(config_path, soul_path)
+            stamp = config_path.stat().st_mtime_ns, self._modified(soul_path)
+            if self._cache.get(name, (None,))[0] != stamp:
+                config = self._load_agent(config_path, soul_path)
+                if config.name != name:
+                    raise ValueError("Agent folder/name mismatch")
+                self._cache[name] = stamp, config
+                get_agent_registry().register(config)
+            return self._cache[name][1]
+        except FileNotFoundError:
+            return None
         except Exception as e:
             logger.error(f"Failed to load agent '{name}': {e}")
             return None
 
+    @staticmethod
+    def _modified(path):
+        try:
+            return path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return None
+
     def load_all(self) -> List[AgentConfig]:
-        """Load all agents from disk."""
-        return [
-            config for name in self.list_agents()
-            if (config := self.load_agent(name)) is not None
-        ]
+        names = self.list_agents()
+        for removed in self._cache.keys() - set(names):
+            self._cache.pop(removed)
+            get_agent_registry().unregister(removed)
+        return [c for name in names if (c := self.load_agent(name)) is not None]
 
     def save_agent(self, config: AgentConfig) -> None:
         """Save a single agent to its folder."""
@@ -100,6 +106,8 @@ class AgentStore:
 
         self._save_agent(config, agent_dir / _CONFIG_FILE, agent_dir / _SOUL_FILE)
 
+        stamp = (agent_dir / _CONFIG_FILE).stat().st_mtime_ns, (agent_dir / _SOUL_FILE).stat().st_mtime_ns
+        self._cache[config.name] = stamp, config
         get_agent_registry().register(config)
         logger.info(f"Saved agent: {config.name}")
 
@@ -109,6 +117,7 @@ class AgentStore:
         No name is special-cased: removing the default agent is allowed, and
         the API layer reassigns the flag to a remaining agent afterwards.
         """
+        self._cache.pop(name, None)
         agent_dir = self._agents_dir / name
         if not agent_dir.exists():
             return False
@@ -142,39 +151,25 @@ class AgentStore:
         return True
 
     def set_default(self, name: str) -> Optional[str]:
-        """Set an agent as the default (persist to all agent files)."""
+        """Update just the previous and next team leads."""
         registry = get_agent_registry()
-        # A role restored from the recycle bin (or otherwise not yet in the
-        # registry) must be registered first — otherwise set_default silently
-        # flags nothing and the instance reports "no default agent".
-        if registry.get(name) is None:
-            config = self.load_agent(name)
-            if config is not None:
-                registry.register(config)
-        old_default = registry.set_default(name)
-
-        now = datetime.now().isoformat()
-        for agent in registry.list_all():
-            agent_dir = self._agents_dir / agent.name
-            if agent_dir.exists():
-                agent.updated_at = now
-                self._save_agent(agent, agent_dir / _CONFIG_FILE, agent_dir / _SOUL_FILE)
-
-        logger.info(f"Set default agent: {name} (was: {old_default})")
-        return old_default
+        if not self.load_agent(name):
+            raise ValueError("Unknown role")
+        changed = {a.name for a in registry.list_all() if a.is_default} | {name}
+        previous = registry.set_default(name)
+        for key in changed:
+            if (self._agents_dir / key).is_dir():
+                self.save_agent(registry.get(key))
+        return previous
 
     def get_default(self) -> Optional[AgentConfig]:
         """Get the default agent config."""
         return get_agent_registry().get_default()
 
-    # --- Sync Registry from Store ---
-
     def sync_to_registry(self) -> None:
-        """Load all agents from disk into the in-memory registry."""
-        registry = get_agent_registry()
-        for config in self.load_all():
-            registry.register(config)
-        logger.info(f"Synced {len(registry.list())} agents to registry")
+        self.load_all()
+        for _, agent in self._cache.values():
+            get_agent_registry().register(agent)
 
     # --- File I/O ---
 
@@ -186,18 +181,9 @@ class AgentStore:
         # Extract persona text → soul.md
         identity = data.pop("zone1_identity", "") or ""
         rules = data.pop("zone1_rules", "") or ""
-        soul_parts = []
-        if identity:
-            soul_parts.append("## Identity\n")
-            soul_parts.append(identity.strip())
-        if rules:
-            soul_parts.append("")
-            soul_parts.append("## Behavior Rules\n")
-            soul_parts.append(rules.strip())
-        soul_content = "\n".join(soul_parts) + "\n" if soul_parts else ""
-
-        # Write soul.md
-        soul_path.write_text(soul_content, "utf-8")
+        sections = [f"## {title}\n\n{text.strip()}" for title, text in
+                    (("Identity", identity), ("Behavior Rules", rules)) if text.strip()]
+        soul_path.write_text("\n\n".join(sections) + "\n", "utf-8")
 
         # Write agent.yaml (all remaining fields)
         yaml_str = yaml.dump(
@@ -216,46 +202,15 @@ class AgentStore:
         raw = config_path.read_text("utf-8")
         data: Dict[str, Any] = yaml.safe_load(raw) or {}
 
-        # Read soul.md — extract identity and rules
-        if soul_path.exists():
-            soul_text = soul_path.read_text("utf-8")
-            identity, rules = AgentStore._parse_soul(soul_text)
-            data["zone1_identity"] = identity
-            data["zone1_rules"] = rules
-        else:
-            data["zone1_identity"] = ""
-            data["zone1_rules"] = ""
-
+        body = soul_path.read_text("utf-8") if soul_path.exists() else ""
+        data["zone1_identity"], data["zone1_rules"] = AgentStore._parse_soul(body)
         return AgentConfig.from_dict(data)
 
     @staticmethod
     def _parse_soul(body: str) -> tuple:
         """Parse soul.md body into zone1_identity and zone1_rules."""
-        if not body.strip():
-            return "", ""
-
-        lines = body.split("\n")
-        identity = ""
-        rules = ""
-        in_identity = False
-        in_rules = False
-
-        for line in lines:
-            stripped = line.strip()
-            if stripped == "## Identity":
-                in_identity = True
-                in_rules = False
-                continue
-            elif stripped == "## Behavior Rules":
-                in_identity = False
-                in_rules = True
-                continue
-
-            if in_identity:
-                identity += ("\n" + line) if identity else line
-            elif in_rules:
-                rules += ("\n" + line) if rules else line
-
+        text = body.strip().removeprefix("## Identity\n")
+        identity, _, rules = ("\n" + text).partition("\n## Behavior Rules\n")
         return identity.strip(), rules.strip()
 
 

@@ -878,7 +878,9 @@ const ToolCallCard = {
       let str = typeof this.toolArgs === 'string' ? this.toolArgs : JSON.stringify(this.toolArgs);
       try {
         const parsed = JSON.parse(str);
-        // Prefer human-visible command/path fields while running
+        if (this.toolName === 'subagent' && parsed?.preset) {
+          return [parsed.preset.replace(/^role:/, ''), parsed.instruction].join(' · ');
+        }
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const preferred = ['command', 'cmd', 'path', 'query', 'pattern', 'file', 'filepath', 'glob'];
           for (const k of preferred) {
@@ -1236,8 +1238,8 @@ const SESSION_TOOLBAR_SNIPPET = `
                           :title="currentAgentName" :aria-label="'Agent: ' + currentAgentName"
                           :caret="false" panel-class="session-popover-agent min-w-[120px] max-h-[200px] overflow-y-auto"
                           @toggle="closeOtherToolbarPopovers('agent'); showAgentPopover = !showAgentPopover">
-              <button v-for="a in agentOptions" :key="a.name"
-                      @click="currentAgentName = a.name; changeAgent(); showAgentPopover = false"
+              <button v-for="a in agentOptions" :key="a.name" :title="a.description" :disabled="switchingRole"
+                      @click="changeAgent(a.name); showAgentPopover = false"
                       class="${UiClasses.popoverItem} items-center truncate"
                       :class="(currentAgentName === a.name) ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300'">
                 <i data-lucide="bot" class="w-3 h-3 shrink-0" :class="a.is_default ? 'text-sun-500' : 'text-gray-500'"></i>
@@ -2797,7 +2799,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       previewImage: null,
       // Agent selector
       agentOptions: [],
-      currentAgentName: 'default',
+      currentAgentName: 'default', switchingRole: false,
       // Tool confirmation
       pendingTools: null,
       pendingRunId: null,
@@ -8564,46 +8566,36 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     async loadAgents() {
       try {
-        const res = await fetch('/api/agents');
+        const res = await fetch('/api/agents?summary=1');
         const result = await res.json();
         if (result.success) {
           this.agentOptions = result.data.agents || [];
           // Set default agent
           const def = this.agentOptions.find(a => a.is_default);
-          if (def) this.currentAgentName = def.name;
+          if (def && !this.activeSession?.agent_name) this.currentAgentName = def.name;
         }
       } catch (e) {
         console.warn('Failed to load agents:', e);
       }
     },
 
-    async changeAgent() {
-      if (!this.activeSession) return;
+    async changeAgent(name) {
+      if (this.switchingRole || name === this.currentAgentName) return;
+      const session = this.activeSession;
+      if (!session) { this.currentAgentName = name; return; }
+      this.switchingRole = true;
       try {
-        await window.BoarAiStore.api.renameSession(this.activeSession.id, this.activeSession.title);
-        // Optional: seed session thinking_mode from agent default when switching agent
-        let newThinkingMode = 'none';
-        const newAgent = this.agentOptions.find(a => a.name === this.currentAgentName);
-        if (newAgent && newAgent.thinking_mode) {
-          newThinkingMode = String(newAgent.thinking_mode).toLowerCase();
-        }
-        const res = await fetch(`/api/sessions/${this.activeSession.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            agent_name: this.currentAgentName,
-            thinking_mode: newThinkingMode,
-          }),
+        const res = await fetch('/api/sessions/' + encodeURIComponent(session.id), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({agent_name:name}),
         });
-        const result = await res.json();
-        if (result.success) {
-          this._applySessionThinkingMode({ thinking_mode: newThinkingMode });
-          this._syncThinkingModeToSessionList(this.activeSession.id, this.thinkingMode);
-          window.BoarAiStore.actions.success(this.t('notifications.agentChanged', { name: this.currentAgentName }));
-        }
-      } catch (e) {
-        console.error('Failed to change agent:', e);
-      }
+        if (!(await res.json()).success) throw Error();
+        session.agent_name = name;
+        if (this.activeSession?.id === session.id) this.currentAgentName = name;
+        window.BoarAiStore.actions.success(this.t('notifications.agentChanged', {name}));
+      } catch {
+        window.BoarAiStore.actions.error(this.t('notifications.saveFailed'));
+      } finally { this.switchingRole = false; }
     },
 
     // ==================== Tool Confirmation ====================

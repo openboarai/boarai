@@ -314,7 +314,7 @@ class TurnFinalizeMixin:
             "message_count": session.message_count if session else 0,
             "duration_seconds": round(time.time() - run.created_at, 1),
             "model": run.model or "unknown",
-            "agent_name": session.agent_name if session else "default",
+            "agent_name": getattr(run, "_agent_name", None) or getattr(session, "agent_name", "default"),
             **metrics_dict,
         }
         if run.task_id:
@@ -426,9 +426,7 @@ class TurnFinalizeMixin:
                         "run_id": f"{run.run_id}#t0",
                         "session_id": run.session_id,
                         "session_title": getattr(session, "title", "") or "",
-                        "agent_name": (
-                            getattr(session, "agent_name", "") or "default"
-                        ),
+                        "agent_name": getattr(run, "_agent_name", None) or getattr(session, "agent_name", "default"),
                         "model": model or "unknown",
                         "input_tokens": prompt,
                         "completion_tokens": int(

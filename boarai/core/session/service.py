@@ -98,7 +98,7 @@ def apply_session_defaults(session) -> None:
 
         registry = get_agent_registry()
         default_agent = registry.get_default() if registry else None
-        if default_agent and default_agent.name:
+        if default_agent and default_agent.name and getattr(session, "agent_name", "") in ("", "default", None):
             # Thinking level is a session concern only — a new session starts
             # at "auto" and follows the global thinking.default_mode.
             session.agent_name = default_agent.name

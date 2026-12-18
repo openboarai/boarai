@@ -93,7 +93,9 @@ const DataPage = {
                          ? 'bg-primary/10 text-primary ring-1 ring-primary/20'
                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'">
                     <i :data-lucide="agent.avatar || 'bot'" class="w-4 h-4 shrink-0"></i>
-                    <span class="truncate font-medium">{{ agent.name }}</span>
+                    <span class="min-w-0"><span class="block truncate font-medium">{{ agent.name }}</span>
+                      <span class="block truncate text-xs text-gray-500">{{ agent.description || t('agents.' + (agent.is_default ? 'default' : agent.delegatable ? 'available' : 'direct')) }}</span>
+                    </span>
                     <span v-if="agent.is_default" class="ml-auto text-[11px] text-primary">⭐</span>
                   </div>
                   <div v-if="filteredAgents.length === 0" class="text-center py-4 text-xs text-gray-500">
@@ -131,7 +133,7 @@ const DataPage = {
                           class="px-2.5 py-1.5 text-xs font-medium bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                     <i data-lucide="trash-2" class="w-3 h-3 inline"></i>
                   </button>
-                  <button v-if="selectedAgent && !selectedAgent.is_default" @click="setAsDefault(selectedAgent)"
+                  <button v-if="!isNewAgent && selectedAgent && !selectedAgent.is_default" @click="setAsDefault(selectedAgent)"
                           :disabled="agentSaving"
                           :title="t('agents.setDefault')"
                           :aria-label="t('agents.setDefault')"
@@ -147,8 +149,15 @@ const DataPage = {
                   </button>
                 </div>
               </div>
-              <!-- Editor Body -->
+              <div class="flex gap-4 px-4 border-b border-gray-200 dark:border-gray-700 overflow-x-auto shrink-0">
+                <button v-for="tab in ['profile','access','growth']" :key="tab" @click="roleTab=tab"
+                  class="py-2 text-sm whitespace-nowrap border-b-2" :class="roleTab===tab ? 'border-primary text-primary font-semibold' : 'border-transparent text-gray-500'">{{ t('agents.'+tab) }}</button>
+              </div>
               <div class="p-4 space-y-4 flex-1 overflow-y-auto min-h-0">
+                <template v-if="roleTab==='profile'">
+                <div v-if="isNewAgent" class="flex flex-wrap gap-2">
+                  <button v-for="key in ['developer','reviewer','researcher','writer','analyst']" :key="key" class="rounded-lg px-3 py-2 text-xs bg-primary/10 text-primary" @click="applyRoleTemplate(key)">{{ t('agents.'+key) }}</button>
+                </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label class="${UiClasses.label} mb-1">{{ t('agents.name') }} <span class="text-error">*</span></label>
@@ -166,16 +175,42 @@ const DataPage = {
                     </select>
                   </div>
                 </div>
-                <!-- Soul (Personality) -->
-                <div>
-                  <label class="${UiClasses.label} mb-1">{{ t('agents.soul') || 'Personality (soul.md)' }}</label>
-                  <textarea v-model="agentForm.zone1_identity" rows="5" :placeholder="t('agents.identityPlaceholder')"
-                            class="w-full px-2.5 py-1.5 text-xs font-mono bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg focus:ring-1 focus:ring-primary/50 focus:border-primary resize-y"></textarea>
-                </div>
-                <!-- Tool & path bounds. Approval prompting is a session
-                     concern (session.security_overrides), so an agent only
-                     narrows *which* tools it may use. -->
-                <div class="space-y-3 border-t border-gray-100 dark:border-gray-700 pt-3">
+                <label class="block text-sm">{{ t('agents.duties') }}
+                  <input v-model.trim="agentForm.description" maxlength="160" class="mt-1 w-full ${UiClasses.inputSm}">
+                </label>
+                <label v-for="field in ['zone1Identity','zone1Rules']" :key="field" class="block text-sm">{{ t('agents.'+field) }}
+                  <textarea v-model="agentForm[field==='zone1Identity' ? 'zone1_identity' : 'zone1_rules']" rows="4" class="mt-1 w-full ${UiClasses.inputSm}"></textarea>
+                </label>
+                <label class="block text-sm">{{ t('agents.model') }}
+                  <input v-model.trim="agentForm.model" class="mt-1 w-full ${UiClasses.inputSm}">
+                </label>
+                </template>
+                <template v-else-if="roleTab==='growth'">
+                  <label class="block text-sm">{{ t('agents.knowledge') }}
+                    <textarea v-model="agentForm.knowledge" maxlength="4000" rows="6" class="mt-1 w-full ${UiClasses.inputSm}"></textarea>
+                  </label>
+                  <router-link to="/settings?tab=learning" class="block text-sm text-primary">{{ t('agents.review') }} →</router-link>
+                  <h4 class="text-sm font-semibold">{{ t('agents.history') }}</h4>
+                  <div v-for="event in teamActivity.filter(e=>e.agent===agentForm.name)" :key="event.started" class="text-xs flex gap-4">
+                    <span>{{ new Date(event.started*1000).toLocaleString() }}</span><strong>{{ t('agents.'+event.status) }}</strong>
+                    <span v-if="event.tokens">{{ event.tokens }} tokens</span>
+                    <span v-if="event.seconds!=null">{{ event.seconds }}s · {{ t('agents.calls',{count:event.calls}) }}</span>
+                  </div>
+                </template>
+                <div v-else class="space-y-3">
+                  <p v-if="selectedAgent.is_default" class="text-sm text-primary">{{ t('agents.leadHint') }}</p>
+                  <label v-else class="flex gap-2 text-sm"><input type="checkbox" v-model="agentForm.delegatable">{{ t('agents.delegate') }}</label>
+                  <fieldset><legend class="text-sm mb-2">{{ t('agents.skills') }}</legend>
+                    <div class="flex gap-2 flex-wrap">
+                      <label v-for="skill in [...new Set([...teamSkills,...agentForm.skills])]" :key="skill" class="text-xs px-2 py-1 rounded-lg border">
+                        <input type="checkbox" :value="skill" v-model="agentForm.skills" :disabled="agentForm.skills.length>=6 && !agentForm.skills.includes(skill)"> {{ skill }}
+                      </label>
+                      <small v-if="!teamSkills.length">{{ t('agents.noSkills') }}</small>
+                    </div>
+                  </fieldset>
+                  <label class="block text-sm">{{ t('agents.limit') }}
+                    <input type="number" min="0" step="1" v-model.number="agentForm.max_tool_calls" class="w-full ${UiClasses.inputSm}">
+                  </label>
                   <fieldset class="min-w-0 space-y-2">
                     <legend class="${UiClasses.label}">{{ t('agents.allowedTools') }}</legend>
                     <label class="flex items-center gap-3 p-3 rounded-lg border cursor-pointer"
@@ -655,7 +690,7 @@ const DataPage = {
       
       // Agent management state
       agentSearchQuery: '',
-      agentList: [],
+      agentList: [], teamSkills: [], teamActivity: [], roleTab: 'profile',
       agentLoading: true,
       agentSaving: false,
       agentNameError: '',
@@ -718,7 +753,7 @@ const DataPage = {
 
   watch: {
     showToolPicker(show) {
-      if (show && !this.toolLoading) this.loadTools();
+      if (show && !this.toolLoading && !this.toolList?.length) this.loadTools();
     },
     // Unified range selector refetches range-filtered breakdowns
     statRange() {
@@ -841,8 +876,7 @@ const DataPage = {
     },
     filteredAgents() {
       const q = this.agentSearchQuery.toLowerCase().trim();
-      if (!q) return this.agentList;
-      return this.agentList.filter(a => a.name.toLowerCase().includes(q));
+      return this.agentList.filter(a => [a.name,a.description].join(' ').toLowerCase().includes(q)).sort((a,b)=>Number(b.is_default)-Number(a.is_default));
     },
     /** True when the editor holds edits that are not on disk yet. */
     agentDirty() {
@@ -856,7 +890,7 @@ const DataPage = {
       return this.t('agents.deleteAgent') || 'Delete agent';
     },
     showToolPicker() {
-      return this.activeTab === 'roleManagement' && !this.isAllTools;
+      return this.activeTab === 'roleManagement' && !!this.selectedAgent && !this.isAllTools;
     },
     selectedTools() {
       return new Set(this.agentForm.zone2_tool_names);
@@ -1003,7 +1037,8 @@ const DataPage = {
         avatar: 'bot',
         zone1_identity: '',
         zone1_rules: '',
-        zone2_tool_names: ['*'],
+        description: '', model: '', knowledge: '', skills: [], delegatable: false, max_tool_calls: 0,
+        zone2_tool_names: [],
         // Security (tool/path bounds only — approval is per-session)
         allowed_paths_text: '',
       };
@@ -1104,10 +1139,13 @@ const DataPage = {
     async loadAgents() {
       this.agentLoading = true;
       try {
-        const res = await fetch('/api/agents');
+        const res = await fetch('/api/agents?team=1');
         const result = await res.json();
         if (result.success) {
+          this.teamSkills = result.data.skills || [];
+          this.teamActivity = result.data.activity || [];
           this.agentList = result.data.agents || [];
+          if (!this.selectedAgent && this.agentList.length) this.selectAgent(this.agentList.find(a=>a.is_default) || this.agentList[0]);
         } else {
           console.error('Failed to load agents:', result.error);
           window.BoarAiStore?.actions?.error(this.t('notifications.loadFailed'));
@@ -1120,13 +1158,23 @@ const DataPage = {
       }
     },
 
+    applyRoleTemplate(key) {
+      const read = ['file_read','file_search','file_glob','file_grep'];
+      const tools = {reviewer:read, developer:[...read,'file_write','file_edit'], researcher:['web_search','web_fetch'], analyst:read};
+      Object.assign(this.agentForm, {name:this.t('agents.'+key), description:this.t('agents.'+key+'Hint'),
+        zone1_rules:this.t('agents.'+key+'Rules'), zone2_tool_names:tools[key] || []});
+    },
+
     selectAgent(agent) {
+      this.roleTab = 'profile';
       this.isNewAgent = false;
       this.agentNameError = '';
       this.toolSearch = '';
       this.selectedAgent = agent;
       const tools = agent.zone2_tool_names;
       this.agentForm = {
+        description: agent.description || '', model: agent.model || '', knowledge: agent.knowledge || '',
+        max_tool_calls: agent.max_tool_calls || 0, skills: [...(agent.skills || [])], delegatable: !!agent.delegatable,
         name: agent.name,
         avatar: agent.avatar || 'bot',
         zone1_identity: agent.zone1_identity || '',
@@ -1139,6 +1187,7 @@ const DataPage = {
 
     async createNewAgent() {
       if (!(await this.confirmDiscardIfDirty())) return;
+      this.roleTab = 'profile';
       this.isNewAgent = true;
       this.agentNameError = '';
       this.selectedAgent = { name: '', is_default: false };
@@ -1191,7 +1240,7 @@ const DataPage = {
       }
       this.agentSaving = true;
       try {
-        const payload = { ...this.agentForm, name };
+        const payload = { ...this.agentForm, name, max_tool_calls: this.agentForm.max_tool_calls || 0 };
         // The picker owns the tool array; an empty selection means "no tools",
         // which the UI warns about explicitly. Paths are one glob per line.
         payload.allowed_paths = payload.allowed_paths_text
@@ -1207,20 +1256,10 @@ const DataPage = {
           window.BoarAiStore?.actions?.success(
             this.isNewAgent ? this.t('notifications.agentCreated') : this.t('notifications.agentUpdated')
           );
-          // Reset new-agent flag so the next save is an update.
-          this.isNewAgent = false;
-          const savedName = (result.data && result.data.name) || name;
-          await this.loadAgents();
-          // Re-bind the selection to the freshly loaded record: without this
-          // the editor kept the synthetic {name: ''} new-agent stub, so the
-          // header title was blank and the next save PUT /api/agents/<empty>.
-          const fresh = this.agentList.find(a => a.name === savedName);
-          if (fresh) {
-            this.selectAgent(fresh);
-          } else {
-            this.selectedAgent = result.data || { name: savedName, is_default: false };
-            this.agentForm.name = savedName;
-          }
+          const saved = result.data;
+          const index = this.agentList.findIndex(a => a.name === saved.name);
+          this.agentList.splice(index < 0 ? this.agentList.length : index, index < 0 ? 0 : 1, saved);
+          this.selectAgent(saved);
         } else {
           window.BoarAiStore?.actions?.error(result.error?.message || this.t('notifications.saveFailed'));
         }
@@ -1299,11 +1338,8 @@ const DataPage = {
         const result = await res.json();
         if (result.success) {
           window.BoarAiStore?.actions?.success(this.t('notifications.defaultSet'));
-          await this.loadAgents();
-          // Re-bind so the "Default" badge and the star button reflect the new
-          // state without a page reload (selectedAgent held a stale copy).
-          const fresh = this.agentList.find(a => a.name === agent.name);
-          if (fresh) this.selectAgent(fresh);
+          this.agentList.forEach(a => { a.is_default = a.name === agent.name; });
+          this.selectedAgent.is_default = true;
         } else {
           window.BoarAiStore?.actions?.error(result.error?.message || this.t('notifications.saveFailed'));
         }

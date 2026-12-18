@@ -16,9 +16,9 @@ Data flow:
     HTTP API        →  AgentAPIHandler → AgentRegistry → AgentStore
 """
 
+from hashlib import sha256
 import logging
 from dataclasses import dataclass, field, asdict
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,27 @@ class AgentConfig:
     can_auto_approve: bool = False                               # auto-approve tool calls?
     max_tool_calls: int = 0                                      # 0=inherit global default
 
+    description: str = ""
+    model: str = ""
+    skills: List[str] = field(default_factory=list)
+    delegatable: bool = False
+    knowledge: str = ""
+
+    def instructions(self) -> str:
+        parts = [self.description, self.zone1_identity, self.zone1_rules, self.knowledge]
+        if self.skills:
+            from boarai.core.extension.skill.store import get_skill_store
+            store = get_skill_store()
+            for name in self.skills:
+                skill = store.get(name)
+                if skill and not skill.disabled:
+                    # Long procedures are fetched on demand instead of cutting off steps.
+                    if len(skill.body) > 3000 and self.permits("skill_view"):
+                        parts.append(f"Use skill_view for {skill.index_line()}")
+                    else:
+                        parts.append(f"Skill {name}: {skill.body[:3000]}")
+        return "\n\n".join(filter(None, parts))
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to dictionary (excludes None defaults)."""
         d = asdict(self)
@@ -58,21 +79,16 @@ class AgentConfig:
         """Deserialize from dictionary."""
         return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
 
-    def resolve_identity(self, registry: "AgentRegistry") -> str:
-        """Final Zone 1 identity."""
-        return self.zone1_identity
-
-    def resolve_rules(self, registry: "AgentRegistry") -> str:
-        """Final Zone 1 rules (own text only — no inheritance)."""
-        return self.zone1_rules
-
     def filter_tools(self, all_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Filter tool list to only allowed tools for this agent."""
-        if "*" in self.zone2_tool_names:
-            return all_tools
-
         allowed = set(self.zone2_tool_names)
-        return [t for t in all_tools if t.get("function", {}).get("name", "") in allowed]
+        return [t for t in all_tools if self.permits(t["function"]["name"], allowed)]
+
+    def permits(self, name, allowed=None):
+        if name in ("subagent", "get_subagent_result") and not self.is_default:
+            return False
+        allowed = self.zone2_tool_names if allowed is None else allowed
+        return "*" in allowed or name in allowed
 
 
 # ==================== Agent Registry ====================
@@ -83,26 +99,47 @@ class AgentRegistry:
 
     def __init__(self):
         self._agents: Dict[str, AgentConfig] = {}
+        self._recent = {}
+        self.unreliable = set()
+        self._team_key = ""
+
+    @property
+    def team_key(self):
+        if self._team_key:
+            return self._team_key
+        # Persisted prefix caches must also notice edits to another team member.
+        values = [(a.name, a.description, a.is_default, a.delegatable, a.zone1_identity,
+                   a.zone1_rules, a.knowledge, a.skills) for a in self._agents.values()]
+        self._team_key = sha256(repr((values, sorted(self.unreliable))).encode()).hexdigest()
+        return self._team_key
+
+    def record_execution(self, role, success):
+        """Use repeated execution failures only to break ties between suitable roles."""
+        if self.get(role.name) is not role:
+            return
+        recent = self._recent[role.name] = (self._recent.get(role.name, []) + [success])[-5:]
+        failing = recent.count(False) >= 3
+        if failing != (role.name in self.unreliable):
+            self.unreliable.symmetric_difference_update({role.name})
+            self._team_key = ""
 
     def register(self, config: AgentConfig) -> None:
         """Register (or update) an agent config."""
         if not config.name:
             raise ValueError("Agent name cannot be empty")
+        self._recent.pop(config.name, None)
+        self.unreliable.discard(config.name)
         self._agents[config.name] = config
+        self._team_key = ""
         logger.info(f"Registered agent: {config.name}")
 
     def unregister(self, name: str) -> bool:
-        """Unregister an agent.
-
-        Any agent may be removed: the default role is chosen by ``is_default``,
-        not by a hardcoded name. When the default one is deleted the API layer
-        hands the flag to a remaining agent.
-        """
-        if name in self._agents:
-            del self._agents[name]
-            logger.info(f"Unregistered agent: {name}")
-            return True
-        return False
+        self._recent.pop(name, None)
+        self.unreliable.discard(name)
+        if self._agents.pop(name, None) is None:
+            return False
+        self._team_key = ""
+        return True
 
     def get(self, name: str) -> Optional[AgentConfig]:
         """Get an agent config by name."""
@@ -118,15 +155,11 @@ class AgentRegistry:
 
     def set_default(self, name: str) -> Optional[str]:
         """Set an agent as the default (clear others)."""
-        old_default = None
+        previous = self.get_default()
         for agent in self._agents.values():
-            if agent.is_default:
-                old_default = agent.name
-                agent.is_default = False
-        agent = self._agents.get(name)
-        if agent:
-            agent.is_default = True
-        return old_default
+            agent.is_default = agent.name == name
+        self._team_key = ""
+        return previous.name if previous else None
 
     def get_default(self) -> Optional[AgentConfig]:
         """Get the default (main) agent.

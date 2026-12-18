@@ -762,6 +762,7 @@ class ToolRegistry:
             run_id=run_id,
             tool_call_id=tool_call_id,
         )
+        ctx.agent_name = agent_name
 
         try:
             await publish_event(

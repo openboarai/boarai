@@ -63,6 +63,11 @@ def scopes(session):
     return pods
 
 
+def experience_scope(session, agent_name):
+    pods = scopes(session)
+    return "pod://shared/learn-role-" + digest([pods.get("project", pods["user"]), agent_name])[:24]
+
+
 async def origin(ctx):
     from boarai.core.session import get_run_manager, get_session_manager
     sid = getattr(ctx, "session_id", "")

@@ -60,7 +60,11 @@ class AIExecutor(BaseTaskExecutor):
             return TaskResult(success=False, error="Run manager not available")
 
         prompt = task.prompt or task.description
-        model = task.model
+        from boarai.core.prompt.agent import get_agent_registry
+        registry = get_agent_registry()
+        target = getattr(task, "agent_id", None)
+        if target and not registry.get(target):
+            return TaskResult(success=False, error=f"Unknown role: {target}")
 
         # Resolve session based on session_mode
         session_mode = getattr(task, "session_mode", "once") or "once"
@@ -107,6 +111,12 @@ class AIExecutor(BaseTaskExecutor):
             if not session:
                 session = await session_manager.create_session(session_id=session_id)
 
+            name = target or getattr(session, "agent_name", "")
+            role = registry.get(name)
+            if name and name != "default" and not role:
+                return TaskResult(success=False, error=f"Unknown role: {name}")
+            model = task.model or (role.model if role else "")
+
             # Add prompt as user message
             if hasattr(session, "add_message"):
                 if hasattr(session, "ensure_session_capability_inject"):
@@ -140,7 +150,7 @@ class AIExecutor(BaseTaskExecutor):
 
             run_id = await run_manager.create_run(
                 session_id=session_id,
-                model=model,
+                model=model, **({"agent_name": role.name} if role else {}),
                 task_id=task.task_id,
                 completion_future=completion_future,
             )

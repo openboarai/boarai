@@ -106,7 +106,7 @@ class TaskAPIHandler:
                 script_args=data.get("script_args"),
                 script_env=data.get("script_env"),
                 prompt=data.get("prompt"),
-                model=data.get("model"),
+                model=data.get("model"), agent_id=data.get("agent_id"),
                 steps=steps,
             session_id=data.get("session_id", ""),
             session_mode=data.get("session_mode", "once"),
@@ -156,7 +156,7 @@ class TaskAPIHandler:
             update_fields = {}
             simple_fields = [
                 "title", "description", "script_path", "script_args",
-                "script_env", "prompt", "model", "session_id", "session_mode",
+                "script_env", "prompt", "model", "agent_id", "session_id", "session_mode",
                 "progress", "error", "retry_count", "max_retries", "timeout_seconds",
                 "depends_on",
             ]

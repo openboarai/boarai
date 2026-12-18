@@ -8,7 +8,7 @@ function defaultForm() {
     isEdit: false, editTaskId: null, saving: false,
     title: '', description: '', kind: 'ai', script_path: '',
     script_args: '', session_id: '', session_mode: 'once', prompt: '',
-    model_mode: 'default', model: '',
+    agent_id: '', model_mode: 'default', model: '',
     max_retries: 0, timeout_seconds: 0,
     schedule_type: '', schedule_run_at: '', schedule_interval: '', schedule_cron: '',
     schedule_timezone: 'UTC', execute_now: false,
@@ -305,6 +305,12 @@ const TasksPage = {
           <p class="text-xs text-gray-400 mt-1">{{ t('tasks.characters', {count: formData.prompt?.length||0}) }}</p>
         </div>
         <div v-if="formData.kind==='ai'">
+          <label class="block mb-3 text-sm">{{ t('agents.executor') }}
+            <select v-model="formData.agent_id" class="${UiClasses.input}">
+              <option value="">{{ t('agents.inherit') }}</option>
+              <option v-for="a in teamRoles" :key="a.name" :value="a.name">{{ a.name }}</option>
+            </select>
+          </label>
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.model') }}</label>
           <div class="mb-3">
             <segmented-control :model-value="formData.model_mode" :options="modelModeOptions"
@@ -483,7 +489,6 @@ const TasksPage = {
         </div>
       </template>
     </base-modal>
-  </div>
 </div>
   `,
 
@@ -501,7 +506,7 @@ const TasksPage = {
       cronValid: null,
       availableModels: [],
       loadingModels: false,
-      formData: defaultForm(),
+      formData: defaultForm(), teamRoles: [],
       busyTaskIds: {},
       // Static descriptor table for the periodic editor (shared by the modal's
       // option list and its v-for field groups).
@@ -629,6 +634,7 @@ const TasksPage = {
 
   mounted() {
     this.loadTasks();
+    fetch('/api/agents?summary=1').then(r=>r.json()).then(r=>{ this.teamRoles=r.data?.agents || []; }).catch(()=>{});
     // Listen for real-time task events via WebSocket (debounced)
     this._onTaskEventStore = (eventType, payload) => {
       if (this._isDestroyed) return;
@@ -816,6 +822,7 @@ const TasksPage = {
         session_id: full.session_id || '',
         session_mode: full.session_mode || 'once',
         prompt: full.prompt || '',
+        agent_id: full.agent_id || '',
         model_mode: full.model ? 'specify' : 'default',
         model: full.model || '',
         max_retries: full.max_retries || 0,
@@ -895,10 +902,9 @@ const TasksPage = {
         };
 
         if (this.formData.kind === 'ai') {
+          payload.agent_id = this.formData.agent_id || null;
           payload.prompt = this.formData.prompt.trim();
-          if (this.formData.model_mode === 'specify' && this.formData.model?.trim()) {
-            payload.model = this.formData.model.trim();
-          }
+          payload.model = this.formData.model_mode === 'specify' ? this.formData.model?.trim() || null : null;
         }
         if (this.formData.kind === 'script') {
           payload.script_path = this.formData.script_path.trim();
