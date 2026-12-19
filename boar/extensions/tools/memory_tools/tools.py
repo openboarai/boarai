@@ -24,7 +24,7 @@ from boarai.core.extension.tool import (
     tool,
 )
 from boarai.core.memory import get_memory_manager
-from boarai.core.memory.types import EntryType, MemoryQuery
+from boarai.core.memory.types import EntryType, MemoryEntry, MemoryQuery
 
 logger = logging.getLogger(__name__)
 
