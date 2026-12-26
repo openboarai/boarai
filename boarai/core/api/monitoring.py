@@ -103,11 +103,9 @@ def _model_provider_map() -> Dict[str, str]:
         for m in get_llm_service().list_models():
             prov = m.get("provider", "")
             name = m.get("name", "")
-            if name and prov:
-                model_provider[name] = prov
-            short = m.get("short_name", "")
-            if short and prov and short not in model_provider:
-                model_provider[short] = prov
+            for alias in (name, m.get("short_name")):
+                if alias and prov and model_provider.setdefault(alias, prov) != prov:
+                    model_provider[alias] = "ambiguous"
     except Exception:  # noqa: BLE001
         pass
     return model_provider
@@ -150,6 +148,10 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     session_ids: set = set()
     today_active_sessions: set = set()
 
+    monthly_acc: Dict[str, Dict[str, int]] = {}
+    hourly = [0] * 24
+    hourly_read = [0] * 24
+    hourly_reported = [0] * 24
     for req in entries:
         inp = req.get("input_tokens", 0) or 0
         cr = req.get("cache_read_tokens", 0) or 0
@@ -205,7 +207,13 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
                 sst["reported_input"] += 0 if est else inp
 
         if ts is not None:
+            mo = monthly_acc.setdefault(ts.strftime("%Y-%m"), {"input": 0, "requests": 0})
+            mo["input"] += inp
+            mo["requests"] += 1
             if ts >= today_start:
+                hourly[ts.hour] += inp
+                hourly_read[ts.hour] += cr_eff
+                hourly_reported[ts.hour] += 0 if est else inp
                 today_input += inp
                 today_cache_read += cr_eff
                 today_completion += comp
@@ -322,16 +330,6 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
         _day_slot(days, (now - timedelta(days=i)).strftime("%Y-%m-%d")).get("input", 0)
         for i in range(29, -1, -1)
     ]
-    monthly_acc: Dict[str, Dict[str, int]] = {}
-    for e in entries:
-        ts = _parse_ts_local(e.get("ts", ""))
-        if ts is None:
-            continue
-        mo = monthly_acc.setdefault(
-            ts.strftime("%Y-%m"), {"input": 0, "requests": 0}
-        )
-        mo["input"] += e.get("input_tokens", 0) or 0
-        mo["requests"] += 1
     monthly_list = []
     for i in range(5, -1, -1):
         mm = now.month - i
@@ -357,19 +355,6 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     for i in range(29, -1, -1):
         d = _day_slot(days, (now - timedelta(days=i)).strftime("%Y-%m-%d"))
         cache_trend_30d.append(_hit_rate(d.get("read", 0), d.get("reported", 0)))
-    hourly = [0] * 24
-    hourly_read = [0] * 24
-    hourly_reported = [0] * 24
-    for e in entries:
-        ts = _parse_ts_local(e.get("ts", ""))
-        if ts is None or ts < today_start:
-            continue
-        est = bool(e.get("estimated"))
-        inp = e.get("input_tokens", 0) or 0
-        hourly[ts.hour] += inp
-        if not est:
-            hourly_read[ts.hour] += e.get("cache_read_tokens", 0) or 0
-            hourly_reported[ts.hour] += inp
     trend_today_rate = [_hit_rate(hourly_read[h], hourly_reported[h]) for h in range(24)]
 
     # Daily activity heatmap series (last 8 weeks, calendar-anchored)
@@ -399,7 +384,7 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
             "today": today_input,
             "hit_rate": hit_rate,
             "today_hit_rate": today_hit_rate,
-            "trend": _compute_trend(all_requests),
+            "trend": trend_30d[-7:],
             "month": month_input,
             "month_hit_rate": month_hit_rate,
             "completion_total": total_completion,
@@ -419,6 +404,7 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
             "cache_created": r_cache_created,
             "requests": r_requests,
             "hit_rate": range_hit_rate,
+            "reported_input": r_reported,
             "savings_usd": range_savings,
         },
         "monthly": monthly_list,
@@ -430,7 +416,7 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
             "total_read": total_cache_read,
             "total_created": total_cache_created,
             "hit_rate": hit_rate,
-            "trend": _compute_cache_trend(all_requests),
+            "trend": cache_trend_30d[-7:],
         },
         "sessions": {
             "total": len(session_ids),
@@ -446,53 +432,6 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
         },
         "recent_requests": recent,
     }
-
-
-def _compute_trend(requests: List[Dict]) -> List[int]:
-    """Compute token usage trend (last 7 LOCAL days, daily totals)."""
-    from collections import defaultdict
-    daily = defaultdict(int)
-    for r in requests:
-        try:
-            # Pre-computed local day key (falls back to string slice for
-            # legacy callers that only pass raw timestamps).
-            day = r.get("day") or r.get("ts", "")[:10]
-            if day:
-                daily[day] += r.get("input_tokens", 0)
-        except Exception:
-            pass
-
-    today = datetime.now().astimezone()
-    return [
-        daily.get((today - timedelta(days=i)).strftime("%Y-%m-%d"), 0)
-        for i in range(6, -1, -1)
-    ]
-
-
-def _compute_cache_trend(requests: List[Dict]) -> List[float]:
-    """Compute cache hit rate trend (last 7 LOCAL daily averages)."""
-    from collections import defaultdict
-    daily_input = defaultdict(int)
-    daily_read = defaultdict(int)
-    for r in requests:
-        try:
-            if r.get("estimated"):
-                continue  # no cache facts; would drag the rate toward 0
-            day = r.get("day") or r.get("ts", "")[:10]
-            if day:
-                daily_input[day] += r.get("input_tokens", 0)
-                daily_read[day] += r.get("cache_read_tokens", 0)
-        except Exception:
-            pass
-
-    today = datetime.now().astimezone()
-    return [
-        _hit_rate(
-            daily_read.get((today - timedelta(days=i)).strftime("%Y-%m-%d"), 0),
-            daily_input.get((today - timedelta(days=i)).strftime("%Y-%m-%d"), 0),
-        )
-        for i in range(6, -1, -1)
-    ]
 
 
 async def compute_session_usage(session_id: str) -> Dict[str, Any]:

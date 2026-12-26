@@ -456,7 +456,7 @@ const DataPage = {
         <!-- Usage Stats Tab (Real API Data) -->
         <div v-if="activeTab === 'usageStats'" class="space-y-4">
           <!-- Actions row: unified range selector (left) + clear (right) -->
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex gap-px bg-gray-100 dark:bg-gray-700/50 rounded-md p-px shrink-0">
               <button v-for="r in statRanges" :key="r.id"
                       @click="statRange = r.id"
@@ -474,11 +474,16 @@ const DataPage = {
             </button>
           </div>
 
-          <!-- KPI cards: Today / Input / Output / Cache hit rate -->
+          <div v-if="statsLoading" role="status" class="py-8 text-center text-sm text-gray-500">{{ t('common.loading') }}</div>
+          <div v-else-if="statsError" role="alert" class="py-8 text-center text-sm">
+            {{ t('extensions.loadFailed') }}
+            <button class="ml-2 text-primary" @click="fetchStats">{{ t('common.retry') }}</button>
+          </div>
+          <template v-else>
           <div class="data-stat-grid grid grid-cols-2 lg:grid-cols-4 gap-4">
             <!-- Total consumption (follows selected range) -->
             <stat-card :label="t('data.totalTokenUsage')"
-                       :value="formatNumber((stats.range?.input || 0) + (stats.range?.completion || 0))"
+                       :value="exactTokens((stats.range?.input || 0) + (stats.range?.completion || 0))"
                        icon="coins" icon-bg="bg-sun-500/10" icon-class="text-sun-500">
               <div class="flex items-center gap-1.5 text-[11px] ${UiClasses.statLabel}">
                 <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700/60">{{ statRangeLabel }}</span>
@@ -487,16 +492,16 @@ const DataPage = {
             </stat-card>
             <!-- Input tokens (range) -->
             <stat-card :label="t('data.inputTokens')"
-                       :value="formatNumber(stats.range?.input ?? stats.tokens?.total ?? 0)"
+                       :value="exactTokens(stats.range?.input ?? stats.tokens?.total ?? 0)"
                        icon="arrow-down-to-line" icon-bg="bg-primary/10" icon-class="text-primary">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-[11px] ${UiClasses.statLabel} whitespace-nowrap">{{ t('data.readFromCache') }} {{ formatNumber(stats.range?.cache_read ?? stats.cache?.total_read ?? 0) }}</span>
-                <sparkline :data="stats.tokens?.trend || [0,0,0,0,0,0,0]" :color="chartColor" class="w-20 shrink-0"></sparkline>
+                <sparkline :data="tokenChartData.map(p => p.value)" :color="chartColor" class="w-20 shrink-0"></sparkline>
               </div>
             </stat-card>
             <!-- Output tokens (range) -->
             <stat-card :label="t('data.completionTokens')"
-                       :value="formatNumber(stats.range?.completion ?? stats.tokens?.completion_total ?? 0)"
+                       :value="exactTokens(stats.range?.completion ?? stats.tokens?.completion_total ?? 0)"
                        icon="arrow-up-from-line" icon-bg="bg-primary-500/10" icon-class="text-primary-500">
               <div class="flex items-center gap-1.5 text-[11px] ${UiClasses.statLabel}">
                 <span>{{ statRangeLabel }} · {{ t('data.completionHint') }}</span>
@@ -505,10 +510,10 @@ const DataPage = {
             <!-- Cache hit rate (range) -->
             <stat-card :label="t('data.cacheHitRate')"
                        icon="zap" icon-bg="bg-primary-500/10" icon-class="text-primary-500">
-              <template #value>{{ (stats.range?.hit_rate ?? stats.cache?.hit_rate ?? 0).toFixed(1) }}<span class="text-sm font-medium text-gray-400">%</span></template>
+              <template #value><span v-if="!(stats.range?.reported_input ?? stats.range?.input)" :title="t('data.noData')">—</span><template v-else>{{ stats.range.hit_rate.toFixed(1) }}<span class="text-sm font-medium text-gray-400">%</span></template></template>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-[11px] ${UiClasses.statLabel} whitespace-nowrap">{{ t('data.cacheWrite') }} {{ formatNumber(stats.range?.cache_created ?? stats.cache?.total_created ?? 0) }}</span>
-                <sparkline :data="stats.cache?.trend || [0,0,0,0,0,0,0]" :color="chartColor" class="w-20 shrink-0"></sparkline>
+                <sparkline :data="cacheRateChartData.map(p => p.value)" :color="chartColor" class="w-20 shrink-0"></sparkline>
               </div>
             </stat-card>
           </div>
@@ -518,13 +523,15 @@ const DataPage = {
             <!-- Token Usage Chart (range switchable: 7d / 30d / monthly) -->
             <div class="${UiClasses.card} p-4">
               <h3 class="text-sm font-semibold text-gray-900 dark:text-white mb-4">{{ t('data.tokenUsageTrend') }}</h3>
-              <line-chart :data="tokenChartData" :height="200" :color="chartColor" :show-area="true"></line-chart>
+              <div v-if="!stats.range?.requests" class="h-[200px] flex items-center justify-center text-xs text-gray-400">{{ t('data.noData') }}</div>
+              <line-chart v-else :data="tokenChartData" :height="200" :color="chartColor" :show-area="true"></line-chart>
             </div>
             
             <!-- Cache Hit Rate Over Time -->
             <div class="${UiClasses.card} p-4">
               <h3 class="text-sm font-semibold text-gray-900 dark:text-white mb-4">{{ t('data.cacheHitRateTrend') }}</h3>
-              <line-chart :data="cacheRateChartData" :height="200" :color="chartColor" :show-area="true" unit="%"></line-chart>
+              <div v-if="!(stats.range?.reported_input ?? stats.range?.input)" class="h-[200px] flex items-center justify-center text-xs text-gray-400">{{ t('data.noData') }}</div>
+              <line-chart v-else :data="cacheRateChartData" :height="200" :color="chartColor" :show-area="true" unit="%"></line-chart>
             </div>
           </div>
 
@@ -544,7 +551,7 @@ const DataPage = {
                     <div class="h-full rounded-full transition-all duration-300"
                          :style="{ width: modelBarWidth(m) + '%', background: chartColor }"></div>
                   </div>
-                  <div class="mt-0.5 text-[10px] text-gray-400 dark:text-gray-400 truncate">{{ m.provider }}</div>
+                  <div class="mt-0.5 text-[10px] text-gray-400 dark:text-gray-400 truncate">{{ providerLabel(m.provider) }}</div>
                 </div>
               </div>
             </div>
@@ -621,13 +628,14 @@ const DataPage = {
                 <div class="flex items-center justify-between gap-4">
                   <span class="flex items-center gap-1.5 ${UiClasses.statLabel}">
                     <span class="w-1.5 h-1.5 rounded-full" :style="{ background: chartColor }"></span>
-                    {{ t('data.tokenTotal') }}
+                    {{ t('data.inputTokens') }}
                   </span>
                   <span class="${UiClasses.statValue}">{{ formatNumber(activityHover.input) }}</span>
                 </div>
               </div>
             </div>
           </div>
+          </template>
         </div>
 
         <!-- Memory entry edit modal -->
@@ -685,6 +693,8 @@ const DataPage = {
       
       // Only the usage tab needs the payload. Its views already handle missing values.
       stats: {},
+      statsLoading: false,
+      statsError: false,
       statRange: 'today',
       activityHover: null,
       
@@ -782,25 +792,10 @@ const DataPage = {
       ];
     },
     tokenChartData() {
-      if (this.statRange === 'today') {
-        const hourly = this.stats.trend_today || [];
-        return hourly.map((v, i) => ({
-          label: i % 4 === 0 ? i + 'h' : '',
-          value: v,
-        }));
-      }
-      if (this.statRange === '30d') {
-        const trend = this.stats.trend_30d || [];
-        const now = Date.now();
-        return trend.map((v, i) => {
-          const d = new Date(now - (trend.length - 1 - i) * 86400000);
-          const show = i % 5 === 0 || i === trend.length - 1;
-          return { label: show ? String(d.getDate()) : '', value: v };
-        });
-      }
-      const trend = this.stats.tokens?.trend || [0,0,0,0,0,0,0];
-      const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-      return trend.map((v, i) => ({ label: days[i] || `Day ${i+1}`, value: v }));
+      return this.usageSeries(this.stats.trend_today, this.stats.trend_30d);
+    },
+    cacheRateChartData() {
+      return this.usageSeries(this.stats.trend_today_rate, this.stats.cache_trend_30d);
     },
     perSessionSorted() {
       return (this.stats.per_session || [])
@@ -829,8 +824,8 @@ const DataPage = {
       const weeks = [];
       let week = null;
       const cur = new Date(list[0].date + 'T00:00:00Z');
-      const today = new Date();
-      while (cur <= today) {
+      const end = new Date(list[list.length - 1].date + 'T00:00:00Z');
+      while (cur <= end) {
         const dow = cur.getUTCDay();
         if (dow === 0 || week === null) {
           week = new Array(7).fill(null);
@@ -844,31 +839,19 @@ const DataPage = {
     },
     providerDonutData() {
       const palette = ['#2563eb','#0891b2','#10b981','#6366f1','#f59e0b','#64748b','#0ea5e9','#8b5cf6'];
-      return (this.stats.per_provider || []).slice(0, 8).map((p, i) => ({
-        label: p.provider,
-        value: p.input,
-        color: palette[i % palette.length],
+      const providers = this.stats.per_provider || [];
+      const visible = providers.length > 8 ? providers.slice(0, 7) : providers;
+      const items = visible.map((p, i) => ({
+        label: this.providerLabel(p.provider), value: p.input, color: palette[i],
       }));
-    },
-    cacheRateChartData() {
-      if (this.statRange === 'today') {
-        return (this.stats.trend_today_rate || []).map((v, i) => ({
-          label: i % 4 === 0 ? i + 'h' : '',
-          value: v,
-        }));
-      }
-      if (this.statRange === '30d') {
-        const trend = this.stats.cache_trend_30d || [];
-        const now = Date.now();
-        return trend.map((v, i) => {
-          const d = new Date(now - (trend.length - 1 - i) * 86400000);
-          const show = i % 5 === 0 || i === trend.length - 1;
-          return { label: show ? String(d.getDate()) : '', value: v };
+      if (providers.length > 8) {
+        items.push({
+          label: this.t('data.otherProviders'),
+          value: providers.slice(7).reduce((sum, p) => sum + p.input, 0),
+          color: palette[7],
         });
       }
-      const trend = this.stats.cache?.trend || [0,0,0,0,0,0,0];
-      const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-      return trend.map((v, i) => ({ label: days[i] || `Day ${i+1}`, value: v }));
+      return items;
     },
     statRangeLabel() {
       const r = (this.statRanges || []).find(x => x.id === this.statRange);
@@ -936,25 +919,52 @@ const DataPage = {
     loadDataTab(tab) {
       if (tab === 'memoryManagement') return this.loadMemoryData();
       if (tab === 'recycleBin') return this.loadTrash();
+      if (tab === 'usageStats') return this.fetchStats();
       // Keep edits intact when returning to the form, including during its first load.
       if (this._visited.has(tab)) return;
       this._visited.add(tab);
       if (tab === 'ownerSettings') return this.loadOwnerSettings();
       if (tab === 'roleManagement') return this.loadAgents();
-      if (tab === 'usageStats') return this.fetchStats();
+    },
+
+    providerLabel(name) {
+      if (name === 'unknown') return this.t('data.unknownProvider');
+      return name === 'ambiguous' ? this.t('data.ambiguousProvider') : name;
+    },
+
+    usageSeries(hourly = [], daily = []) {
+      if (this.statRange === 'today') {
+        return hourly.map((value, i) => ({
+          value, label: i % 4 === 0 ? i + 'h' : '', tooltip: i + ':00',
+        }));
+      }
+      const values = daily.slice(this.statRange === '7d' ? -7 : -30);
+      const dates = (this.stats.daily_activity || []).slice(-values.length);
+      return values.map((value, i) => {
+        const date = dates[i]?.date || '';
+        const show = values.length <= 7 || i % 5 === 0 || i === values.length - 1;
+        return { value, label: show ? date.slice(5).replace('-', '/') : '', tooltip: date };
+      });
     },
 
     async fetchStats() {
+      this.statsLoading = true;
+      this.statsError = false;
+      this.activityHover = null;
       this._statsController?.abort();
       const controller = this._statsController = new AbortController();
       try {
         const r = await fetch(`/api/monitoring/stats?range=${encodeURIComponent(this.statRange)}`, { signal: controller.signal });
         const body = await r.json();
-        if (!controller.signal.aborted && body?.success && body.data) {
-          this.stats = body.data;
-        }
+        if (controller.signal.aborted) return;
+        if (!r.ok || !body?.success || !body.data?.range) throw new Error('Invalid stats response');
+        this.stats = body.data;
       } catch (error) {
-        if (!controller.signal.aborted) console.error('Failed to fetch stats:', error);
+        if (controller.signal.aborted) return;
+        this.statsError = true;
+        console.error('Failed to fetch stats:', error);
+      } finally {
+        if (!controller.signal.aborted) this.statsLoading = false;
       }
     },
 
@@ -1023,6 +1033,10 @@ const DataPage = {
         x,
         y: Math.max(y, 4),
       };
+    },
+
+    exactTokens(num) {
+      return Number(num).toLocaleString('en-US');
     },
 
     formatNumber(num) {

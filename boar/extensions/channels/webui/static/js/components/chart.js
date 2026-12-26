@@ -122,7 +122,7 @@ const LineChartComponent = {
       <div v-if="activePoint"
            class="absolute pointer-events-none z-10 px-2 py-1 rounded-md bg-gray-900/90 dark:bg-gray-700/95 text-white text-[11px] leading-tight shadow-lg whitespace-nowrap"
            :style="tooltipStyle">
-        <div class="opacity-70">{{ activePoint.label }}</div>
+        <div class="opacity-70">{{ activePoint.tooltip || activePoint.label }}</div>
         <div class="font-semibold">{{ formatValue(activePoint.value) }}</div>
       </div>
     </div>
@@ -211,6 +211,7 @@ const LineChartComponent = {
           key: occurrence === 0 ? baseKey : `${baseKey}-${occurrence}`,
           index: i,
           label: d.label,
+          tooltip: d.tooltip,
           value: d.value,
           x: this.pad.left + (i * stepX),
           y: this.pad.top + this.chartHeight - (d.value / this.niceMax * this.chartHeight)
@@ -314,7 +315,7 @@ const DonutChartComponent = {
   },
   
   template: `
-    <div class="flex items-center gap-6">
+    <div class="flex flex-wrap items-center justify-center gap-6">
       <!-- Chart -->
       <div class="flex-shrink-0">
         <svg :width="size" :height="size" :viewBox="'0 0 ' + size + ' ' + size">
@@ -346,7 +347,7 @@ const DonutChartComponent = {
                 text-anchor="middle"
                 dominant-baseline="middle"
                 class="text-lg font-bold fill-gray-900 dark:fill-white">
-            {{ totalValue }}
+            <title>{{ totalValue }}</title>{{ compactNumber(totalValue) }}
           </text>
           <text v-if="showLabels"
                 :x="center" 
@@ -354,25 +355,30 @@ const DonutChartComponent = {
                 text-anchor="middle"
                 dominant-baseline="middle"
                 class="text-[10px] fill-gray-500">
-            Total
+            {{ t('common.total') }}
           </text>
         </svg>
       </div>
       
       <!-- Legend -->
-      <div v-if="showLegend" class="flex-1 min-w-0">
+      <div v-if="showLegend" style="flex: 1 1 13rem; min-width: 0">
         <div class="space-y-2">
           <div v-for="(item, index) in data" :key="'legend-' + (item.id ?? item.key ?? item.label ?? index) + '-' + index"
                class="flex items-center gap-2">
             <div class="w-3 h-3 rounded-full flex-shrink-0" :style="{ backgroundColor: item.color }"></div>
-            <span class="text-sm text-gray-700 dark:text-gray-300 truncate">{{ item.label }}</span>
-            <span class="text-sm font-medium text-gray-900 dark:text-white ml-auto">{{ item.value }}</span>
+            <span class="text-sm text-gray-700 dark:text-gray-300 truncate" :title="item.label">{{ item.label }}</span>
+            <span class="text-sm font-medium text-gray-900 dark:text-white ml-auto" :title="String(item.value)">{{ compactNumber(item.value) }}</span>
           </div>
         </div>
       </div>
     </div>
   `,
   
+  methods: {
+    compactNumber(value) {
+      return value >= 1000000 ? window.UiKit.formatNumber(value) : value;
+    }
+  },
   computed: {
     center() {
       return this.size / 2;

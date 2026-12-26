@@ -119,6 +119,18 @@ html.dark #app .navbar-tabs .navbar-tab-active { color: var(--primary-color); }
 
 /* ── KPI figures ────────────────────────────────────────────────────────
  * tabular-nums keeps a ticking number from reflowing its neighbours. */
+.data-stat-grid > section {
+  container-type: inline-size;
+}
+.data-stat-grid .kpi-value {
+  font-size: clamp(16px, 11cqi, 28px);
+}
+@container (max-width: 220px) {
+  .data-stat-grid .kpi-value { font-size: 16px; }
+  .data-stat-grid .kpi-label + .kpi-value { overflow-wrap: anywhere; }
+  .data-stat-grid section .w-20 { display: none; }
+}
+
 .kpi-value {
   font-size: 28px;
   line-height: 1.2;
