@@ -71,6 +71,12 @@ def _tool_payload_is_error(raw: Any) -> bool:
         return False
     if raw.get("error"):
         return True
+    if raw.get("is_error") is True or raw.get("ok") is False:
+        return True
+    metadata = raw.get("metadata")
+    if (isinstance(metadata, dict) and metadata.get("type") == "subagent_result"
+            and metadata.get("success") is False):
+        return True
     if raw.get("success") is False:
         return True
     exit_code = raw.get("exit_code")
@@ -146,7 +152,8 @@ async def execute_single_tool(
             result_payload = clean_raw if isinstance(clean_raw, dict) else None
             if is_error and isinstance(clean_raw, dict):
                 error_kind = "tool"
-                error_reason = str(clean_raw.get("error") or "")
+                error_reason = str(clean_raw.get("error") or clean_raw.get("errors")
+                                   or clean_raw.get("content") or "Tool failed")[:1000]
         else:
             content = f"Tool error: {exec_result.error or 'Unknown error'}"
             is_error = True

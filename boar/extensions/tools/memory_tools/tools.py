@@ -227,6 +227,21 @@ async def memory_list(ctx, **kwargs) -> Dict:
     }
 
 
+def _forget_target(request: str) -> str:
+    """Only accept a direct command naming the complete target."""
+    import re
+    from boarai.core import learning
+
+    if learning.blocked(request) or re.search(r"[?？]|不要|别删|暂缓|如何|怎么|是否|如果", request):
+        return ""
+    prefix = r"(?:请)?(?:你)?(?:帮我|我确认)?"
+    command = (rf"{prefix}(?:(?:忘掉|忘记|删除(?:这条)?记忆)[:： ]*(.+?)"
+               r"|把(.+?)(?:这条记忆)?(?:删掉|删除|忘掉|忘记))"
+               r"|(?:forget|delete memory)[: ]+(.+?)")
+    match = re.fullmatch(rf"(?:{command})[。！!.]?", request, re.I | re.S)
+    return next((v.strip() for v in match.groups() if v), "") if match else ""
+
+
 @tool(name="memory_forget",
       description="Soft-delete a memory entry (moves it to the recycle bin for "
                   "30 days; recoverable). Use the entry_id returned by memory_recall.",
@@ -252,14 +267,17 @@ async def memory_forget(ctx, **kwargs) -> Dict:
 
     agent_name = _agent_name_from_kwargs(kwargs)
     from boarai.core import learning
-    import re
-    session, request = await learning.origin(ctx)
-    if learning.blocked(request) or not re.match(r"^(?:请)?(?:忘掉|忘记|删除记忆|forget|delete memory)", request, re.I):
-        return {"error": "Explicit forget request required"}
+    _, request = await learning.origin(ctx)
     pod_uri = await _resolve_pod(pod, ctx, agent_name)
-    target = next((e for e in await mm.list_entries(pod_uri) if e.entry_id == entry_id), None)
-    if not target or not any(v and v in request for v in (entry_id, target.content, target.topic)):
-        return {"error": "Identify the memory by content, topic or ID"}
+    target = _forget_target(request)
+    if not target:
+        return {"error": "Explicit forget request required"}
+    entries = await mm.list_entries(pod_uri)
+    matches = [e.entry_id for e in entries if target in (e.entry_id, e.content, e.topic)]
+    if len(matches) > 1:
+        return {"error": "Ambiguous memory target. Specify the unique entry ID."}
+    if matches != [entry_id]:
+        return {"error": "Explicit forget request required: use 删除记忆：<ID/topic/content> or forget <ID>"}
     try:
         ok = await mm.soft_delete_entry(entry_id, pod_uri=pod_uri)
     except Exception as e:  # noqa: BLE001

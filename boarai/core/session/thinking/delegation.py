@@ -239,7 +239,11 @@ class DelegationPool:
                 try:
                     result = await self._run(delegation)
                     delegation.result = result
-                    delegation.status = DelegationStatus.COMPLETED
+                    if result.get("success") is False:
+                        delegation.status = DelegationStatus.FAILED
+                        delegation.error = str(result.get("issues") or result.get("result") or "Sub-agent failed")
+                    else:
+                        delegation.status = DelegationStatus.COMPLETED
                     delegation.subagent_id = str(result.get("subagent_id", "") or "")
                 except asyncio.CancelledError:
                     self._mark_cancelled(delegation, "cancelled")

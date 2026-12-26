@@ -201,9 +201,12 @@ class ThinkingEngine:
         router: Optional[ThinkingRouter] = None,
     ) -> None:
         self._router = router or ThinkingRouter()
-        self._think_processor: Optional[StreamingThinkProcessor] = None
-        self._silence_detector: Optional[SilenceDetector] = None
-        self._reasoning_manager: Optional[ReasoningContentManager] = None
+        self._reset_run_state()
+
+    def _reset_run_state(self) -> None:
+        self._think_processor = StreamingThinkProcessor()
+        self._silence_detector = SilenceDetector()
+        self._reasoning_manager = ReasoningContentManager()
 
     async def run(
         self,
@@ -223,9 +226,7 @@ class ThinkingEngine:
         thinking_buffer: Optional[List[str]] = None,
     ) -> ThinkingEngineResult:
         """Execute a complete thinking + tool calling run."""
-        self._think_processor = StreamingThinkProcessor()
-        self._silence_detector = SilenceDetector()
-        self._reasoning_manager = ReasoningContentManager()
+        self._reset_run_state()
 
         # --- Step 1: Route intent ---
         routing = self._router.route(user_input, thinking_mode, model)
@@ -316,7 +317,7 @@ class ThinkingEngine:
         )
 
         # Check for silence
-        is_silent = self._silence_detector.check(content, thinking)
+        is_silent = self._silence_detector.check(content, thinking, self._last_tool_calls)
         if is_silent and not self._silence_detector.is_exhausted:
             # Retry with prefill
             prefill = self._silence_detector.get_prefill()
@@ -394,7 +395,7 @@ class ThinkingEngine:
             full_thinking += thinking
 
             # Check for silence (reasoning-only response)
-            if self._silence_detector.check(content, thinking):
+            if self._silence_detector.check(content, thinking, self._last_tool_calls):
                 if self._silence_detector.is_exhausted:
                     logger.warning("Silence detection exhausted, stopping")
                     break

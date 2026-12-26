@@ -270,10 +270,12 @@ class TrashManager:
         file_path: Path,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        """Move a file to trash."""
-        if not file_path.is_file():
+        """Move a regular file or empty directory to trash."""
+        if file_path.is_symlink() or not (
+            file_path.is_file() or (file_path.is_dir() and not any(file_path.iterdir()))
+        ):
             return None
-        ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        ts = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
         hash8 = hashlib.sha256(str(file_path).encode()).hexdigest()[:8]
         dest_name = f"{ts}_{hash8}__{file_path.name}"
         dest = self._trash_dir / "files" / dest_name
@@ -672,7 +674,7 @@ class TrashManager:
     def list_trash(
         self,
         item_type: Optional[str] = None,
-        limit: int = 50,
+        limit: Optional[int] = 50,
     ) -> List[Dict[str, Any]]:
         """List trash entries, newest first."""
         entries = list(self._entries.values())

@@ -41,6 +41,7 @@ class SecurityProfile(str, Enum):
 class CompressStrategy(str, Enum):
     """Output compression strategy a tool declares."""
     DEFAULT = "default"
+    SKILL_PAGE = "skill_page"
     FILE = "file"
     SHELL = "shell"
     GREP = "grep"
@@ -106,10 +107,7 @@ class ToolDefinition:
 
     # === Output: how should the core compress this tool's results? ===
     compress_strategy: str = CompressStrategy.DEFAULT.value
-    """default / file / shell / grep / diff / list / json.
-
-    Honoured by ``core.prompt.tool_result_trimmer`` for ``list`` (structure
-    aware slimming); the other values are informational."""
+    """Lists use structured compression. Skill pages are bounded at source."""
 
     compress_max_chars: int = 8000
     """Results longer than this trigger compression."""

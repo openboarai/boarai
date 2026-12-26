@@ -347,6 +347,8 @@ class SubAgentSession:
                 )
                 continue
             final = result.content or ""
+            if not final.strip():
+                failure = "Sub-agent returned no answer or tool call."
             break
         else:
             failure = (
@@ -828,9 +830,9 @@ def register_subagent_result_tool() -> None:
                 "type": "subagent_result",
                 "delegation_id": delegation_id,
                 "status": delegation.status.value,
-                # "completed" only means the child returned; trust its own verdict.
-                "success": delegation.status.value == "completed"
-                and bool((delegation.result or {}).get("success", True)),
+                "success": (delegation.status.value == "completed"
+                            and bool((delegation.result or {}).get("success", True)))
+                           if delegation.is_terminal else None,
             },
         }
 

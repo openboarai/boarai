@@ -274,7 +274,16 @@ class SynapticMeshProvider(MemoryProvider):
         def _by_importance(e: MemoryEntry) -> tuple:
             return (e.importance, overlap.get(e.entry_id, 0.0))
 
-        if query.sort_by == "importance":
+        if query.sort_by == "relevance" and query.text:
+            needle = query.text.casefold()
+
+            def relevance(entry: MemoryEntry) -> tuple:
+                title = entry.topic.casefold()
+                return (needle == title, needle in title, needle in entry.content.casefold(),
+                        overlap.get(entry.entry_id, 0.0), entry.importance)
+
+            results.sort(key=relevance, reverse=reverse)
+        elif query.sort_by == "importance":
             results.sort(key=_by_importance, reverse=True)
         elif query.sort_by == "created_at":
             results.sort(key=lambda e: e.created_at, reverse=reverse)

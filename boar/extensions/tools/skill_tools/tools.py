@@ -79,19 +79,33 @@ async def skill_list(ctx, **kwargs) -> Dict:
     }
 
 
+def _skill_page(data: Dict, field: str, offset: int) -> Dict:
+    text = data[field]
+    end = offset + 12000
+    data[field] = text[offset:end]
+    if end < len(text):
+        data["next_offset"] = end
+    return data
+
+
 @tool(name="skill_view",
       description="Read a skill's full step-by-step instructions, then EXECUTE "
                   "by following those steps. Call this before performing any task "
                   "a skill covers; the prompt prefix only carries a one-line index.",
       security_profile=SecurityProfile.NONE,
-      compress_strategy=CompressStrategy.DEFAULT,
+      compress_strategy=CompressStrategy.SKILL_PAGE,
       suggested_category=SuggestedCategory.READONLY,
       parameters=[
+          ToolParameter(name="offset", type="integer", required=False, default=0,
+                        description="Character offset. Repeat with next_offset until absent."),
           ToolParameter(name="name", type="string", required=True,
                         description="Skill name (from the index or skill_list)"),
       ])
 async def skill_view(ctx, **kwargs) -> Dict:
     """Return a skill's full body and bump its usage count."""
+    offset = kwargs.get("offset", 0)
+    if not isinstance(offset, int) or offset < 0:
+        return {"error": "offset must be a non-negative integer"}
     name = str(kwargs.get("name") or "").strip()
     if not name:
         return {"error": "name is required"}
@@ -104,14 +118,14 @@ async def skill_view(ctx, **kwargs) -> Dict:
     # Usage counts real consumption only: an authoring run's self-check view
     # must not inflate use_count / last_used_at (observation polluting the
     # observed data).
-    if not _in_authoring_run(ctx):
+    if not offset and not _in_authoring_run(ctx):
         await asyncio.to_thread(store.bump_usage, name)
     # Read-before-write ledger: skill_manage(action="update") refuses to patch
     # a skill this run has never loaded.
     manage.mark_read(str(getattr(ctx, "run_id", "") or ""), name)
     data = _format_skill(skill, full=True)
     data["resources"] = skill.resources
-    return {"skill": data}
+    return {"skill": _skill_page(data, "body", offset)}
 
 
 @tool(name="skill_read_resource",
@@ -119,9 +133,11 @@ async def skill_view(ctx, **kwargs) -> Dict:
                   "disclosure). Use after skill_view when the body points to a "
                   "referenced file for extra detail.",
       security_profile=SecurityProfile.NONE,
-      compress_strategy=CompressStrategy.DEFAULT,
+      compress_strategy=CompressStrategy.SKILL_PAGE,
       suggested_category=SuggestedCategory.READONLY,
       parameters=[
+          ToolParameter(name="offset", type="integer", required=False, default=0,
+                        description="Character offset. Repeat with next_offset until absent."),
           ToolParameter(name="name", type="string", required=True,
                         description="Skill name"),
           ToolParameter(name="resource", type="string", required=True,
@@ -129,6 +145,9 @@ async def skill_view(ctx, **kwargs) -> Dict:
       ])
 async def skill_read_resource(ctx, **kwargs) -> Dict:
     """Read a referenced resource file inside a skill directory."""
+    offset = kwargs.get("offset", 0)
+    if not isinstance(offset, int) or offset < 0:
+        return {"error": "offset must be a non-negative integer"}
     name = str(kwargs.get("name") or "").strip()
     resource = str(kwargs.get("resource") or "").strip()
     if not name or not resource:
@@ -137,7 +156,7 @@ async def skill_read_resource(ctx, **kwargs) -> Dict:
     content = await asyncio.to_thread(store.read_resource, name, resource)
     if content is None:
         return {"error": f"Resource not found: {name}/{resource}"}
-    return {"name": name, "resource": resource, "content": content}
+    return _skill_page({"name": name, "resource": resource, "content": content}, "content", offset)
 
 
 @tool(name="skill_manage",

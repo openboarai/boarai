@@ -71,7 +71,7 @@ browser_api = None
 
 DEFAULT_MAX_CHARS = 8000
 MAX_CHARS_CAP = 30000
-MIN_CHARS = 500
+MIN_CHARS = 1
 SEARCH_TIMEOUT = 8.0
 CACHE_TTL = 30 * 60  # 30 minutes
 MAX_STORED_CHARS = 2_000_000  # per-page cap for the on-disk cache

@@ -1068,7 +1068,7 @@ async def file_write(ctx, path: str, content: str) -> Dict:
 
 
 @tool(name="file_delete",
-      description="Delete a file or empty directory. Moved to trash for recovery when possible.",
+      description="Delete a file or empty directory. Requires a working recycle bin.",
       security_profile=SecurityProfile.FILE_DELETE,
       path_param="path",
       compress_strategy=CompressStrategy.DEFAULT,
@@ -1086,6 +1086,8 @@ async def file_delete(ctx, path: str) -> Dict:
 
     is_dir = safe.is_dir()
     if is_dir:
+        if safe == _workspace_root(ctx).resolve():
+            return {"error": "Cannot delete the workspace root"}
         # Only allow deleting empty directories
         try:
             contents = list(safe.iterdir())
@@ -1113,20 +1115,15 @@ async def file_delete(ctx, path: str) -> Dict:
         tm = get_trash_manager()
         trash_id = None
         if tm:
-            trash_id = await tm.trash_file(safe)
+            trash_id = await tm.trash_file(safe, metadata={
+                "session_id": getattr(ctx, "session_id", "") or "",
+            })
         if trash_id:
             logger.info(f"Moved to trash: {rel} (trash_id={trash_id})")
             result = {"path": rel, "status": "trashed", "trash_id": trash_id,
                       "type": "directory" if is_dir else "file"}
         else:
-            # Fallback: hard delete
-            if is_dir:
-                safe.rmdir()
-            else:
-                safe.unlink()
-            logger.warning(f"Hard deleted (trash unavailable): {rel}")
-            result = {"path": rel, "status": "deleted",
-                      "type": "directory" if is_dir else "file"}
+            return {"error": f"Cannot move to trash: {rel}. Permanent deletion refused."}
         result.update(_build_change(rel, old_text, None, "deleted"))
         result["_existed"] = True
         if trash_id:
@@ -1733,6 +1730,28 @@ async def file_copy(ctx, source: str, destination: str) -> Dict:
         return {"error": f"Failed to copy: {e}"}
 
 
+def _trash_visible(ctx, entry: Dict) -> bool:
+    """Scope file operations to the deleting session, including shared temp files."""
+    if entry.get("type") != "file":
+        return True
+    owner = (entry.get("metadata") or {}).get("session_id")
+    if owner:
+        return owner == getattr(ctx, "session_id", None)
+    # Legacy records have no owner. Only expose paths inside this workspace.
+    root = getattr(ctx, "workspace", None)
+    path = entry.get("original_path")
+    if not root or not path or not getattr(ctx, "session_id", None):
+        return False
+    workspace = Path(root).resolve()
+    project = getattr(ctx, "project_root", None)
+    if project and workspace == Path(project).resolve():
+        return False
+    try:
+        return Path(path).resolve().is_relative_to(workspace)
+    except (OSError, RuntimeError):
+        return False
+
+
 # ---- trash_list: list trash entries ----
 
 @tool(name="trash_list",
@@ -1761,7 +1780,13 @@ async def trash_list(ctx, item_type: str = "", limit: int = 30) -> Dict:
         if item_type not in (None, "file", "session", "agent", "memory"):
             return {"error": f"Invalid item_type: {item_type} "
                              f"(expected '', 'file', 'session', 'agent', or 'memory')"}
-        entries = tm.list_trash(item_type=item_type, limit=max(1, min(int(limit), 200)))
+        cap = max(1, min(int(limit), 200))
+        entries = []
+        for entry in tm.list_trash(item_type=item_type, limit=None):
+            if _trash_visible(ctx, entry):
+                entries.append(entry)
+                if len(entries) == cap:
+                    break
         return {
             "count": len(entries),
             "entries": entries,
@@ -1794,7 +1819,7 @@ async def trash_restore(ctx, trash_id: str) -> Dict:
             return {"error": "Trash manager unavailable"}
 
         entry = tm.get_trash(trash_id)
-        if not entry:
+        if not entry or not _trash_visible(ctx, entry):
             return {"error": f"Trash entry not found: {trash_id}"}
 
         if entry.get("type") == "memory":
@@ -1828,7 +1853,7 @@ async def trash_restore(ctx, trash_id: str) -> Dict:
 
 @tool(name="trash_manager",
       description=(
-          "Recycle bin: list trashed items (files, sessions, agents, soft-deleted "
+          "Recycle bin: list trashed items (this session’s files, sessions, agents, soft-deleted "
           "memory entries) or restore one to where it came from (files fail if "
           "that path is now occupied). Use action='list' first to find the "
           "trash_id; item_type='memory' lists forgotten memories."

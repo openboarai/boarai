@@ -137,6 +137,9 @@ def trim(content: str, strategy: Optional[str] = None) -> str:
     if not content:
         return content
 
+    # Skill tools paginate at source. Cutting the middle loses instructions.
+    if strategy == "skill_page":
+        return content
     if strategy == "list":
         slimmed = _compress_list_json(content)
         if slimmed is not None:
