@@ -60,6 +60,33 @@ self._ctx = await api.register_channel(
 
 `ctx.notice(conversation_id, text)` 用于主动推送（无入站轮次）。
 
+## 可选的任务通知
+
+需要主动通知时，在注册的适配器上提供以下属性和方法。纯通知渠道可以省略接收循环。
+
+```python
+class Reports(ChannelAdapter):
+    source_id = "reports"
+    notification_name = "报告机器人"
+
+    @property
+    def notification_account(self):
+        return self.account_id if self.connected else ""
+
+    async def list_notification_targets(self):
+        return [{"id": room.id, "name": room.name} for room in self.authorized_rooms]
+
+    async def send(self, message):
+        return await self.post(message.conversation_id, message.text)
+```
+
+账号标识必须稳定且不含凭证。更换账号或实际接收地址时要更换标识。退出登录时返回空字符串。
+只列出当前有权发送的目标，ID 在账号内唯一。聊天目标沿用会话 ID。
+单一 Webhook 可用 default 作为目标 ID，实际地址、密钥和临时回复凭证只保存在扩展内。
+收到 kind="notice" 时没有入站消息或回复令牌。发送前复核权限，按平台限制分片。
+平台接受后返回 True。只有明确未投递时才返回 False 以允许自动重试。部分成功或结果不确定时抛出异常。
+任务页面会自动发现目标。仅支持回复的渠道保持 notification_account 为空。
+
 ## 宿主已经做完的事——不要重复实现
 
 `api.register_channel` 给的 `ChannelContext` 承担整轮流程：

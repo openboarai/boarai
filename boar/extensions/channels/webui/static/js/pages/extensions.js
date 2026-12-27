@@ -81,6 +81,7 @@ const ExtensionsPage = {
                     </div>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-2">{{ ext.description }}</p>
                     <div class="flex items-center gap-2 mt-2">
+                      <span v-if="ext.supports_notifications" class="${UiClasses.badgeSm} bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-300">{{ t('taskNotice.title') }}</span>
                       <span v-if="ext.version" class="text-xs text-gray-500 dark:text-gray-400">v{{ ext.version }}</span>
                       <span v-if="ext.source === 'system'" class="${UiClasses.badgeSm} bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-300">{{ t('extensions.sourceSystem') }}</span>
                       <span v-else-if="ext.source === 'agent'" class="${UiClasses.badgeSm} bg-sun-100 dark:bg-sun-900/40 text-sun-700 dark:text-sun-300">{{ t('extensions.sourceLocal') }}</span>

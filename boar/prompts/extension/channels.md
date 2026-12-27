@@ -68,6 +68,38 @@ Two ways to hand a message in:
 
 `ctx.notice(conversation_id, text)` pushes an unsolicited message.
 
+## Optional task notifications
+
+For requested outbound notifications, implement this opt-in contract on the
+registered adapter. A send-only adapter needs no polling or inbound turns.
+
+```python
+class Reports(ChannelAdapter):
+    source_id = "reports"
+    notification_name = "Reports"
+
+    @property
+    def notification_account(self):
+        return self.account_id if self.connected else ""
+
+    async def list_notification_targets(self):
+        return [{"id": room.id, "name": room.name} for room in self.authorized_rooms]
+
+    async def send(self, message):
+        # For kind="notice", reply_token and inbound are absent.
+        return await self.post(message.conversation_id, message.text)
+```
+
+Use a stable, non-secret account identity. Change it on account or endpoint
+replacement. Return only authorized, reachable targets. IDs must be unique
+within an account. Use the conversation ID for chat destinations. For a
+single webhook return one opaque ID such as "default" and keep the actual URL
+and credentials private. Never expose a reply token. Recheck authorization
+at delivery and handle platform size limits. Return True for accepted, False
+only for definite non-delivery (automatic retry). Raise for partial sends or
+uncertain outcomes. The UI discovers targets dynamically. Existing reply-only
+adapters should leave notification_account empty.
+
 ## What the host already does — do NOT re-implement
 
 `api.register_channel` gives you a `ChannelContext` that owns the whole turn:

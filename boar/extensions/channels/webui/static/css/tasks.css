@@ -548,3 +548,21 @@
   .task-script-actions button:not(.task-failure) svg { display: none; }
   .task-script-actions > button { padding-inline: 8px; }
 }
+
+.task-notices {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-control);
+  display: grid;
+  gap: 12px;
+  padding: 13px;
+  min-width: 0;
+}
+.task-notices .task-option-line, .task-notices .task-destination label,
+.task-delivery, .task-destination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.task-notices .task-notice-switch { justify-content: flex-start; }
+.task-notices select { margin-top: 6px; border: 1px solid var(--ui-border); }
+.task-notices .task-link { margin-left: auto; }
+.task-notices .task-destination { border-top: 1px solid var(--border-hairline); padding-top: 10px; }
+.task-destination label { min-width: 0; overflow-wrap: anywhere; }
+.task-delivery { font-size: 12px; padding: 4px 0 10px; overflow-wrap: anywhere; }
+.task-delivery svg, .task-name strong svg { width: 14px; height: 14px; display: inline; margin-right: 4px; }

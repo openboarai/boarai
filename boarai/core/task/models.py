@@ -181,6 +181,8 @@ class TaskRunRecord:
     exit_code: Optional[int] = None
     trigger: str = "manual"  # manual | schedule | retry | resume | subtask
     archive_warning: Optional[str] = None
+    deliveries: List[Dict[str, Any]] = field(default_factory=list)
+    notice_text: str = field(default="", repr=False)  # storage only
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -194,6 +196,7 @@ class TaskRunRecord:
             "exit_code": self.exit_code,
             "trigger": self.trigger,
             "archive_warning": self.archive_warning,
+            "deliveries": self.deliveries,
         }
 
     @classmethod
@@ -215,6 +218,7 @@ class TaskRunRecord:
             exit_code=data.get("exit_code"),
             trigger=data.get("trigger", "manual"),
             archive_warning=data.get("archive_warning"),
+            deliveries=data.get("deliveries") or [], notice_text=data.get("_notice_text", ""),
         )
 
 @dataclass
@@ -272,6 +276,7 @@ class Task:
     # --- Run history (newest last; capped by manager) ---
     active_run_id: Optional[str] = None
     run_history: List[TaskRunRecord] = field(default_factory=list)
+    notification: Optional[Dict[str, Any]] = None
 
     # --- Persistent counters ---
     success_count: int = 0
@@ -347,6 +352,7 @@ class Task:
             # Empty list for API backward-compat shape; tree loaded via include_tree
             "sub_tasks": [],
             "steps": [s.to_dict() for s in self.steps],
+            "notification": self.notification,
             "schedule": self.schedule.to_dict() if self.schedule else None,
             "run_history": [r.to_dict() for r in self.run_history],
             "success_count": self.success_count,
@@ -390,6 +396,7 @@ class Task:
             "is_trial": is_trial(self.script_path),
             "active_run_id": self.active_run_id,
             "model": self.model,
+            "notification": self.notification,
             "schedule": self.schedule.to_dict() if self.schedule else None,
             "success_count": self.success_count,
             "failure_count": self.failure_count,
@@ -450,6 +457,7 @@ class Task:
                 if data.get("schedule") else None
             ),
             active_run_id=data.get("active_run_id"),
+            notification=data.get("notification"),
             run_history=[TaskRunRecord.from_dict(r) for r in history_raw],
             success_count=int(data.get("success_count", 0) or 0),
             failure_count=int(data.get("failure_count", 0) or 0),

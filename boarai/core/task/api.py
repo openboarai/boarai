@@ -83,7 +83,7 @@ class TaskAPIHandler:
                 session_id=data.get("session_id", ""),
                 session_mode=data.get("session_mode", "once"),
                 parent_task_id=data.get("parent_task_id"),
-                metadata=data.get("metadata"),
+                metadata=data.get("metadata"), notification=data.get("notification"),
                 schedule=parse_schedule(data.get("schedule")),
                 max_retries=int(data.get("max_retries", 0) or 0),
                 timeout_seconds=int(data.get("timeout_seconds", 0) or 0),
@@ -129,7 +129,7 @@ class TaskAPIHandler:
                 "title", "description", "script_path", "script_args",
                 "script_env", "prompt", "model", "agent_id", "session_id", "session_mode",
                 "progress", "error", "retry_count", "max_retries", "timeout_seconds",
-                "depends_on",
+                "depends_on", "notification",
             ]
             for f in simple_fields:
                 if f in data:

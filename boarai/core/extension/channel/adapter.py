@@ -104,6 +104,15 @@ class ChannelAdapter(ABC):
     registration argument wins.
     """
 
+    # Opt in with a stable non-secret account identity and an allowlist.
+    # An empty account disables notifications, including during logout.
+    notification_account: str = ""
+    notification_name: str = ""
+
+    async def list_notification_targets(self) -> list[dict]:
+        """Return currently authorized destinations as {id, name} pairs."""
+        return []
+
     @abstractmethod
     async def send(self, message: OutboundMessage) -> bool:
         """Deliver one outbound message. Return False if delivery failed."""

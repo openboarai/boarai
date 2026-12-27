@@ -62,6 +62,9 @@ class TaskStorage:
         try:
             task_path = self._get_task_path(task.task_id)
             task_data = task.to_dict()
+            for item, record in zip(task_data["run_history"], task.run_history):
+                if record.notice_text:
+                    item["_notice_text"] = record.notice_text
             content = json.dumps(task_data, indent=2, ensure_ascii=False)
 
             import aiofiles

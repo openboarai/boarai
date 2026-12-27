@@ -1,4 +1,28 @@
 {
+  "taskNotice": {
+    "title": "消息通知",
+    "on_completed": "成功时",
+    "on_failed": "失败时",
+    "on_cancelled": "取消时",
+    "content": "通知内容",
+    "status": "仅执行状态",
+    "summary": "状态和摘要（前 500 字）",
+    "full": "状态和完整结果",
+    "privacy": "结果可能包含私密信息，请核对接收对象。",
+    "targets": "接收渠道和目标",
+    "empty": "暂无可用目标。请启用支持通知的渠道，配置接收对象或先与机器人对话。",
+    "test": "发送测试",
+    "select": "请至少选择一种通知时机和一个接收目标，最多 20 个目标。",
+    "pending": "等待投递",
+    "sending": "发送中",
+    "sent": "已发送",
+    "failed": "发送失败",
+    "unavailable": "目标不可用",
+    "unknown": "送达情况未知",
+    "disabled": "已停止投递",
+    "retry": "重新发送",
+    "confirm": "上次消息可能已送达，重新发送可能造成重复。继续吗？"
+  },
   "files": {
     "title": "文件",
     "collapse": "折叠文件树",

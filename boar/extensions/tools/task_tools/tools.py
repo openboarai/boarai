@@ -43,7 +43,20 @@ _SCHEDULE = ToolParameter(
     description="Required for timed or recurring tasks. Use once + next_run_at, or interval/cron + expression. Omit for manual.",
     schema={"properties": _SCHEDULE_FIELDS, "required": ["type"], "additionalProperties": False},
 )
+_NOTICE = ToolParameter(
+    name="notification", type="object", required=False,
+    description="Only on explicit request. Copy exact targets from notification_targets. For this chat use current=true result. Never guess. Set enabled=false to disable.",
+    schema={"properties": {
+        "enabled": {"type": "boolean"},
+        "content_mode": {"type": "string", "enum": ["status", "summary", "full"]},
+        "events": {"type": "array", "items": {"type": "string", "enum": ["completed", "failed", "cancelled"]}},
+        "targets": {"type": "array", "items": {"type": "object",
+                    "properties": {name: {"type": "string"} for name in ("source_id", "target_id", "binding")},
+                    "required": ["source_id", "target_id", "binding"]}},
+    }},
+)
 _EXECUTION = [
+    _NOTICE,
     _SCHEDULE,
     ToolParameter(name="timeout_seconds", type="integer", required=False, description="Execution timeout, 0 for default",
                   schema={"minimum": 0}),
@@ -127,7 +140,7 @@ def _creation_options(data):
     schedule = parse_schedule(raw)
     if schedule:
         validate_schedule(schedule)
-    return dict(title=title, description=description, schedule=schedule,
+    return dict(title=title, description=description, schedule=schedule, notification=data.get("notification"),
                 timeout_seconds=timeout, max_retries=retries)
 
 
@@ -135,6 +148,8 @@ async def _created(tm, task, execute_now):
     """Distinguish persistence and submission from successful execution."""
     result = {"task_id": task.task_id, "kind": task.kind.value, "title": task.title,
               "schedule": task.schedule.to_dict() if task.schedule else None}
+    if task.notification:
+        result["notification"] = task.notification
     if task.script_path:
         result["script_path"] = task.script_path
     if execute_now:
@@ -456,6 +471,9 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
           "Manage persistent background tasks. For Python script creation use script_task_create instead. "
           "create: supply title and prompt for an AI job. For scheduled or recurring work ALWAYS include schedule. "
           "Omit schedule for manual execution. Check the returned schedule and task_id. "
+          "notification_targets: discover recipients before configuring requested delivery. Ask if ambiguous. "
+          "create_notify: create AI task with notification. For scripts pass notification to script_task_create. "
+          "configure_notify: replace notification settings for task_id. "
           "get: inspect one task, next run and last outcome. list: optionally filter by kind, status or parent_task_id. "
           "execute: start a saved task or rerun a finished task only on request. cancel: stop a task and its children. "
           "update: change progress/result/status of an unfinished task. "
@@ -464,10 +482,11 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
       security_profile=SecurityProfile.NONE,
       compress_strategy=CompressStrategy.DEFAULT,
       suggested_category=SuggestedCategory.SAFE,
-      dangerous_actions=("execute",),
+      dangerous_actions=("execute", "create_notify", "configure_notify", "notification_targets"),
       parameters=[
           ToolParameter(name="action", type="string", required=True,
-                        enum=["create", "get", "update", "list", "execute", "cancel", "create_sub"],
+                        enum=["create", "get", "update", "list", "execute", "cancel", "create_sub",
+                              "create_notify", "configure_notify", "notification_targets"],
                         description="Operation to perform"),
           ToolParameter(name="task_id", type="string", required=False, description="Task ID for get/update/execute/cancel"),
           ToolParameter(name="parent_task_id", type="string", required=False, description="Parent ID for create_sub or list"),
@@ -488,6 +507,25 @@ async def task_manager(ctx, **kwargs) -> Dict:
     if not action:
         return {"error": "action is required"}
     try:
+        if action == "notification_targets":
+            from boarai.core.notification import destinations
+            _only(kwargs, set())
+            return {"targets": await destinations(getattr(ctx, "session_id", None))}
+        if action == "configure_notify":
+            _only(kwargs, {"task_id", "notification"})
+            tm = _get_tm(ctx)
+            if not tm or not isinstance(kwargs.get("notification"), dict):
+                raise ValueError("Task manager and notification settings required")
+            task = await tm.edit_task(_text(kwargs, "task_id"), notification=kwargs["notification"])
+            if not task:
+                raise ValueError("Task not found")
+            return {"task_id": task.task_id, "notification": task.notification}
+        if action == "create" and "notification" in kwargs:
+            raise ValueError("Use create_notify for notification delivery")
+        if action == "create_notify":
+            if not isinstance(kwargs.get("notification"), dict):
+                raise ValueError("Missing notification settings")
+            action = "create"
         if action in ("create", "create_sub"):
             if kwargs.get("kind", "ai") != "ai" or {"script_path", "filename", "source", "script_args"} & kwargs.keys():
                 return {"error": "Use script_task_create with title, filename and source (or use_existing=true)."}
@@ -530,8 +568,13 @@ async def task_manager(ctx, **kwargs) -> Dict:
         if not task:
             return {"error": f"Task not found: {kwargs['task_id']}"}
         summary = task.to_summary_dict()
+        # Recipient identifiers are returned by approved notification actions only.
+        cfg = summary.pop("notification", None)
+        summary["notification_enabled"] = bool(cfg)
         if task.run_history:
             summary["last_run"] = task.run_history[-1].to_dict()
+            summary["last_run"]["deliveries"] = [
+                {"status": d["status"]} for d in task.run_history[-1].deliveries]
         return {"task": summary}
     except (ValueError, TypeError, OSError, OverflowError, RuntimeError) as exc:
         return {"error": str(exc)}

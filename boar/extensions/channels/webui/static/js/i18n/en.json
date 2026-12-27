@@ -1,4 +1,28 @@
 {
+  "taskNotice": {
+    "title": "Notifications",
+    "on_completed": "On success",
+    "on_failed": "On failure",
+    "on_cancelled": "On cancellation",
+    "content": "Message content",
+    "status": "Status only",
+    "summary": "Status and summary (first 500 characters)",
+    "full": "Status and full result",
+    "privacy": "Results may contain private information. Check recipients before saving.",
+    "targets": "Channels and recipients",
+    "empty": "No recipients available. Enable a notification channel and configure a destination or message the bot first.",
+    "test": "Send test",
+    "select": "Select an event and 1–20 recipients.",
+    "pending": "Pending",
+    "sending": "Sending",
+    "sent": "Sent",
+    "failed": "Delivery failed",
+    "unavailable": "Unavailable",
+    "unknown": "Delivery uncertain",
+    "disabled": "Stopped",
+    "retry": "Resend",
+    "confirm": "Delivery was not confirmed. Resending may duplicate a message. Continue?"
+  },
   "files": {
     "title": "Files",
     "collapse": "Collapse file tree",

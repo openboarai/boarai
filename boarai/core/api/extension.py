@@ -93,7 +93,17 @@ class ExtensionAPIHandler:
         # contributes + source). Fall back to the extension's own property.
         m = getattr(ext, "_manifest", None) or ext.manifest
         c = m.contributes
+        notices = False
+        if m.extension_type == "channel":
+            from ..extension.channel.host import get_channel_host
+            from ..extension.channel.adapter import ChannelAdapter
+            notices = any(
+                owner == ext.name and type(ctx.adapter).list_notification_targets
+                is not ChannelAdapter.list_notification_targets
+                for owner, ctx in get_channel_host().notification_contexts().values()
+            )
         return {
+            "supports_notifications": notices,
             "id": ext.name,
             "name": ext.name,
             "description": m.description,

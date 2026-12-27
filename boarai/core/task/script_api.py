@@ -46,6 +46,24 @@ def register_script_routes(app, api):
             return callback
         return register
 
+    @route("GET", "/api/notifications/targets")
+    async def targets(request, _):
+        from ..notification import destinations
+        return {"targets": await destinations()}
+
+    @route("POST", "/api/notifications/test")
+    async def test_notification(request, body):
+        from ..notification import deliver, validate
+        cfg = await validate({"targets": [body["target"]]})
+        state = await deliver(cfg["targets"][0], "BoarAI · 通知测试 / Test notification")
+        return {"status": state}
+
+    @route("POST", "/api/tasks/{task_id}/runs/{run_id}/retry-notification")
+    async def retry_notification(request, body):
+        await api._task_manager.notifications.retry(
+            request.match_info["task_id"], request.match_info["run_id"], body["index"])
+        return {"queued": True}
+
     @route("GET", "/api/task-scripts")
     async def scripts(request, _):
         if "name" in request.query:

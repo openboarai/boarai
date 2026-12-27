@@ -13,6 +13,8 @@ function defaultForm() {
     schedule_type: '', schedule_run_at: '', schedule_interval: '', schedule_cron: '',
     schedule_timezone: 'UTC', execute_now: false,
     original_schedule: null, original_args: null,
+    notification: { enabled:false, events:['completed','failed'], content_mode:'summary', targets:[] },
+    originalNotice: null,
     reschedule_on_failure: true, max_consecutive_failures: 0, run_immediately: false,
     periodic_mode: 'daily',
     periodic_daily_hour: 9, periodic_daily_minute: 0,
@@ -532,7 +534,7 @@ const TasksPage = {
                 <i :data-lucide="task.kind==='ai'?'bot':'terminal'" aria-hidden="true"></i>
               </span>
               <span class="task-name">
-                <strong>{{ task.title }}</strong>
+                <strong><i v-if="task.notification?.enabled" data-lucide="send" :title="t('taskNotice.title')"></i>{{ task.title }}</strong>
                 <span>
                   <i v-if="task.parent_task_id" data-lucide="git-branch" :title="t('tasks.sub')"></i>
                   {{ task.is_trial ? t('scripts.test') : (task.kind==='script' && task.script_path) || task.description || t(task.kind==='script'?'tasks.scriptTask':'tasks.aiTask') }}
@@ -598,6 +600,7 @@ const TasksPage = {
           <div v-if="detailTaskId===task.task_id" class="task-details">
             <div class="task-detail-head">
               <h3>{{ task.title }}</h3>
+              <small v-if="task.notification?.enabled">{{ t('taskNotice.title') }} · {{ task.notification.targets.map(d=>d.channel_name+' / '+d.target_name).join(', ') }}</small>
               <button v-if="task.schedule && ['failed','cancelled'].includes(task.status)" class="task-link"
                 @click="reenableTask(task)" :disabled="isTaskBusy(task)">{{ t('tasks.reenable') }}</button>
               <button v-if="canResume(task) && task.schedule" class="task-link"
@@ -631,12 +634,20 @@ const TasksPage = {
             <div v-if="task.run_history?.length">
               <h4>{{ t('tasks.runHistory') }}</h4>
               <div class="task-history">
-                <div v-for="r in task.run_history.slice().reverse()" :key="r.run_id" class="task-history-item">
+                <template v-for="r in task.run_history.slice().reverse()" :key="r.run_id">
+                <div class="task-history-item">
                   <span class="task-status" :data-status="r.status">{{ statusLabel(r) }}</span>
                   <time>{{ formatTime(r.completed_at || r.started_at) }}</time>
                   <span class="task-preview" :class="{ 'task-failure':r.error }" :title="r.error || r.output_preview">{{ r.error || r.output_preview }}</span>
                   <button v-if="task.kind==='script'" class="task-link" @click="$refs.scripts.showRun(task,r.run_id)">{{ t('scripts.console') }}</button>
                 </div>
+                <div v-for="(d,i) in r.deliveries" :key="i" class="task-delivery">
+                  <i data-lucide="send"></i>{{ d.channel_name }} / {{ d.target_name }}
+                  <span :class="{'task-failure':['failed','unavailable','unknown'].includes(d.status)}">{{ t('taskNotice.'+d.status) }}</span>
+                  <time v-if="d.updated_at">{{ formatTime(d.updated_at) }}</time>
+                  <button v-if="['failed','unavailable','unknown'].includes(d.status)" class="task-link" @click="retryNotice(task,r,i)">{{ t('taskNotice.retry') }}</button>
+                </div>
+                </template>
               </div>
             </div>
             <div v-if="task.sub_tasks?.length">
@@ -818,6 +829,38 @@ const TasksPage = {
             </label>
           </div>
         </fieldset>
+        <section class="task-notices">
+          <label class="task-option-line task-notice-switch"><input type="checkbox" v-model="formData.notification.enabled">
+            {{ t('taskNotice.title') }}
+          </label>
+          <template v-if="formData.notification.enabled">
+            <div class="task-schedule-options">
+              <label v-for="ev in ['completed','failed','cancelled']" :key="ev">
+                <input type="checkbox" v-model="formData.notification.events" :value="ev">{{ t('taskNotice.on_'+ev) }}
+              </label>
+            </div>
+            <label>{{ t('taskNotice.content') }}
+              <select class="${UiClasses.input}" v-model="formData.notification.content_mode">
+                <option v-for="m in ['status','summary','full']" :key="m" :value="m">{{ t('taskNotice.'+m) }}</option>
+              </select>
+            </label>
+            <small v-if="formData.notification.content_mode==='full'">{{ t('taskNotice.privacy') }}</small>
+            <div class="task-option-line">
+              <strong>{{ t('taskNotice.targets') }}</strong>
+              <button type="button" class="task-link" @click="loadTargets" :disabled="loadingTargets">{{ t('files.refresh') }}</button>
+            </div>
+            <small v-if="!loadingTargets && !noticeTargets.length">{{ t('taskNotice.empty') }}</small>
+            <div v-for="d in displayedTargets" :key="noticeKey(d)" class="task-destination">
+              <label><input type="checkbox" :checked="hasTarget(d)" @change="selectTarget(d,$event.target.checked)" :disabled="d.offline && !hasTarget(d)">
+                {{ d.channel_name }} / {{ d.target_name }}
+                <small v-if="d.target_name!==d.target_id">{{ d.target_id }}</small>
+              </label>
+              <span v-if="d.offline" class="task-failure">{{ t('taskNotice.unavailable') }}</span>
+              <button v-else type="button" class="task-link" @click="testNotice(d)" :disabled="!!testingTarget">{{ t('taskNotice.test') }}</button>
+            </div>
+            <small v-if="!formData.notification.events.length || !formData.notification.targets.length || formData.notification.targets.length>20">{{ t('taskNotice.select') }}</small>
+          </template>
+        </section>
         <details class="task-advanced">
           <summary>
             <i data-lucide="settings-2" aria-hidden="true"></i>{{ t('taskBoard.options') }}
@@ -907,6 +950,7 @@ const TasksPage = {
       searchQuery: '',
       activeKindFilter: 'all',
       detailTaskId: null,
+      noticeTargets: [], loadingTargets:false, testingTarget:null,
       tasks: [],
       scriptNames: [],
       sessions: [],
@@ -1007,7 +1051,14 @@ const TasksPage = {
       const start = (this.pageNumber - 1) * this.pageSize;
       return this.filteredTasks.slice(start, start + this.pageSize);
     },
+    displayedTargets() {
+      const known = new Set(this.noticeTargets.map(this.noticeKey));
+      return this.noticeTargets.concat(this.formData.notification.targets
+        .filter(d=>!known.has(this.noticeKey(d))).map(d=>({...d,offline:true})));
+    },
     canSubmit() {
+      const n = this.formData.notification;
+      if (n.enabled && (!n.events.length || !n.targets.length || n.targets.length>20)) return false;
       if (!this.formData.title?.trim()) return false;
       if (this.formData.kind === 'ai' && !this.formData.prompt?.trim()) return false;
       if (this.formData.kind === 'script' && !this.formData.script_path?.trim()) return false;
@@ -1095,6 +1146,40 @@ const TasksPage = {
   },
 
   methods: {
+    noticeKey(d) { return JSON.stringify([d.source_id,d.target_id,d.binding]); },
+    hasTarget(d) { return this.formData.notification.targets.some(x=>this.noticeKey(x)===this.noticeKey(d)); },
+    selectTarget(d,checked) {
+      const cfg = this.formData.notification;
+      cfg.targets = cfg.targets.filter(x=>this.noticeKey(x)!==this.noticeKey(d));
+      if (checked) cfg.targets.push(d);
+    },
+    async loadTargets() {
+      const req = this._targetRequest = Symbol();
+      this.loadingTargets = true;
+      this.noticeTargets = [];
+      try {
+        const data = await ScriptWorkspace.methods.request('/api/notifications/targets');
+        if (req===this._targetRequest) this.noticeTargets = data.targets;
+      } catch(e) {
+        if (req===this._targetRequest) { this.noticeTargets=[]; BoarAiStore.actions?.error(e.message); }
+      } finally { if (req===this._targetRequest) this.loadingTargets=false; }
+    },
+    async testNotice(target) {
+      if (this.testingTarget) return;
+      this.testingTarget = target;
+      try {
+        const r = await ScriptWorkspace.methods.request('/api/notifications/test','POST',{target});
+        BoarAiStore.actions[r.status==='sent'?'success':'error'](this.t('taskNotice.'+r.status));
+      } catch(e) { BoarAiStore.actions.error(e.message); }
+      finally { this.testingTarget=null; }
+    },
+    async retryNotice(task,run,index) {
+      if (run.deliveries[index].status==='unknown' && !window.confirm(this.t('taskNotice.confirm'))) return;
+      try {
+        await ScriptWorkspace.methods.request('/api/tasks/'+task.task_id+'/runs/'+run.run_id+'/retry-notification','POST',{index});
+        await this.loadDetail(task);
+      } catch(e) { BoarAiStore.actions.error(e.message); }
+    },
     wallTime(zone) {
       // Unknown server-local time and unsupported time zones cannot be compared
       // with the browser clock. Leave validation to the scheduler in that case.
@@ -1215,6 +1300,7 @@ const TasksPage = {
       this.resetForm();
       this.formData.kind = kind;
       this.showModal = true;
+      this.loadTargets();
       this.loadModelsForPicker();
     },
 
@@ -1294,6 +1380,11 @@ const TasksPage = {
         execute_now: false,
         ...periodic,
       });
+      if (full.notification) {
+        this.formData.originalNotice = JSON.stringify(full.notification);
+        this.formData.notification = JSON.parse(this.formData.originalNotice);
+      }
+      this.loadTargets();
       this.intervalValid = this.formData.schedule_interval
         ? this.validateInterval(this.formData.schedule_interval) : null;
       this.cronValid = this.formData.schedule_cron
@@ -1402,6 +1493,9 @@ const TasksPage = {
           payload.session_id = this.formData.session_id.trim();
         }
 
+        const cfg = this.formData.notification;
+        if (cfg.enabled && JSON.stringify(cfg)!==this.formData.originalNotice) payload.notification=cfg;
+        if (!cfg.enabled && this.formData.originalNotice) payload.notification=null;
         const schedule = this.buildSchedulePayload();
         const previous = this.formData.original_schedule;
         const unchanged = schedule && previous && schedule.type === previous.type &&

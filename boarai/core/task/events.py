@@ -96,6 +96,7 @@ async def publish_task_step_completed(
 async def publish_task_completed(task) -> None:
     """Publish task.completed event."""
     await _publish_task_event(TASK_COMPLETED, task.task_id, {
+        "run_id": task.run_history[-1].run_id if task.run_history else None,
         "result": task.result.to_dict() if task.result else None,
     })
 

@@ -148,13 +148,15 @@ class ChannelContext:
             )
         )
 
-    async def notice(self, conversation_id: str, text: str) -> bool:
+    async def notice(self, conversation_id: str, text: str, *, propagate=False) -> bool:
         """Push an unsolicited message (no inbound turn behind it)."""
-        return await self._deliver(
-            OutboundMessage(
-                conversation_id=conversation_id, text=text, kind="notice"
-            )
-        )
+        if self._closed:
+            return False
+        message = OutboundMessage(conversation_id=conversation_id, text=text, kind="notice")
+        if propagate:
+            # An exception after partial transmission has unknown delivery status.
+            return await self._adapter.send(message)
+        return await self._deliver(message)
 
     async def _deliver(self, outbound: OutboundMessage) -> bool:
         """Hand one outbound message to the adapter."""
@@ -523,6 +525,11 @@ class ChannelHost:
         for extension_id in list(self._by_extension):
             count += await self.unregister(extension_id)
         return count
+
+    def notification_contexts(self):
+        """Return a snapshot. Delivery rechecks registration after async discovery."""
+        return {item.source_id: (item.extension_id, item.context)
+                for item in self._by_extension.values() if not item.context._closed}
 
     def list_channels(self) -> List[Dict[str, Any]]:
         """Registered adapters (introspection; no platform knowledge)."""

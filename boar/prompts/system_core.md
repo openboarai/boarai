@@ -72,6 +72,10 @@ How you think:
   the requested schedule and time zone, then verify the returned task ID
   and next run. Start immediately only on request. Report execution success
   only after checking the run result. Never write directly to task storage.
+- Only when notification is requested, use `task_manager` action
+  `notification_targets`. Match the intended recipient (current=true for
+  this chat), clarify ambiguous names and copy source_id, target_id and binding.
+  Use `create_notify`, `configure_notify` or the script tool's notification field.
 - Prefer `file_edit` over rewriting via `file_write`; read before editing;
   fix root causes without renaming unrelated things or adding abstractions
   the task doesn't need.

@@ -86,6 +86,8 @@ class TaskManager:
         self._executors: Dict[TaskKind, BaseTaskExecutor] = {}
         self._register_core_executors()
         self.scripts = ScriptLibrary(self)
+        from .notifications import TaskNotifications
+        self.notifications = TaskNotifications(self)
 
     @property
     def storage_path(self) -> Path:
@@ -161,8 +163,11 @@ class TaskManager:
         depends_on: Optional[List[str]] = None,
         agent_id: Optional[str] = None,
         script_revision: Optional[str] = None,
+        notification: Optional[dict] = None,
         _trial: bool = False,
     ) -> Task:
+        from ..notification import validate
+        notification = await validate(notification)
         kind = TaskKind(kind)
         self._validate_script(script_path, script_args, script_env)
         if is_trial(script_path) and not _trial:
@@ -186,7 +191,7 @@ class TaskManager:
             session_mode=session_mode, parent_task_id=parent_task_id or None, root_task_id=task_id,
             steps=TaskStep.for_creation(steps), schedule=schedule, max_retries=max_retries,
             timeout_seconds=timeout_seconds, depends_on=deps, metadata=metadata or {},
-            created_at=created, updated_at=created,
+            created_at=created, updated_at=created, notification=notification,
         )
         parent = await self.get_task(parent_task_id) if parent_task_id else None
         if parent_task_id and not parent:
@@ -326,6 +331,9 @@ class TaskManager:
         return updated
 
     async def update_task(self, task_id: str, *, _external=False, **fields: Any) -> Optional[Task]:
+        if "notification" in fields:
+            from ..notification import validate
+            fields["notification"] = await validate(fields["notification"])
         for name in ("max_retries", "timeout_seconds", "retry_count"):
             if fields.get(name) is not None and fields[name] < 0:
                 raise ValueError("Task counters and timeout must be nonnegative")
@@ -375,7 +383,7 @@ class TaskManager:
             if _external and fields.get("script_path", task.script_path) != task.script_path and (
                     is_trial(task.script_path) or is_trial(fields.get("script_path"))):
                 raise ValueError("Cannot reassign a trial source")
-            nullable = {"schedule", "error", "result", "prompt", "agent_id", "model", "script_path",
+            nullable = {"notification", "schedule", "error", "result", "prompt", "agent_id", "model", "script_path",
                         "session_id", "session_mode", "started_at", "completed_at"}
             changes = {k: v for k, v in fields.items() if v is not None or k in nullable}
             snapshot = replace(task, **changes, updated_at=datetime.now())
@@ -792,9 +800,17 @@ class TaskManager:
                 output_preview=(result.output or "")[:500] or None, exit_code=result.exit_code,
                 trigger=trigger, archive_warning=result.metadata.get("archive_warning"),
             )
-            if self._storage and len(task.run_history) >= MAX_RUN_HISTORY:
+            if final or status == TaskStatus.CANCELLED:
+                from .notifications import prepare
+                prepare(task, record, result)
+            history = task.run_history.copy()
+            while len(history) >= MAX_RUN_HISTORY and not any(
+                    d["status"] in ("pending", "sending") for d in history[0].deliveries):
+                retired = history.pop(0)
+                if not self._storage:
+                    continue
                 try:
-                    await asyncio.to_thread(retire_record, self.storage_path, task.task_id, task.run_history[0])
+                    await asyncio.to_thread(retire_record, self.storage_path, task.task_id, retired)
                 except (OSError, ValueError) as exc:
                     logger.warning("Could not index retired run: %s", exc)
             count = trigger not in ("pause", "cancel")
@@ -804,7 +820,7 @@ class TaskManager:
                 progress=1.0 if result.success else task.progress, error=result.error,
                 result=result if final else None,
                 retry_count=task.retry_count + int(status == TaskStatus.QUEUED),
-                run_history=[*task.run_history, record][-MAX_RUN_HISTORY:],
+                run_history=[*history, record],
                 success_count=task.success_count + int(count and result.success),
                 failure_count=task.failure_count + int(count and not result.success),
             )
@@ -818,6 +834,7 @@ class TaskManager:
             await self._commit(task, snapshot)
             if final:
                 self._finishing.add(task.task_id)
+        self.notifications.schedule(task, record)
         await self._notify(event, old)
         if rearm:
             await self._notify(snapshot, status)
@@ -946,6 +963,9 @@ class TaskManager:
 
         for task in self._tasks.values():
             self._index_deps(task)
+        for task in self._tasks.values():
+            for record in task.run_history:
+                self.notifications.schedule(task, record)
         # Recover tasks stuck in RUNNING/QUEUED
         await self._recover_orphaned_tasks()
 
@@ -1032,6 +1052,7 @@ class TaskManager:
         remaining = [h for h in self._running_handles.values() if h is not asyncio.current_task()]
         if remaining:
             await asyncio.gather(*remaining, return_exceptions=True)
+        await self.notifications.stop()
         logger.info("Task manager stopped")
 
     async def _resolve_task(self, task_id: str) -> Optional[Task]:
