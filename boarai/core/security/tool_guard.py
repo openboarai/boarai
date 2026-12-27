@@ -9,6 +9,7 @@ Performs layered checks before a tool is allowed to run:
 5. Rate limits (max calls per run, consecutive errors)
 """
 
+import json
 import logging
 import os
 import re
@@ -172,7 +173,7 @@ class ToolGuard:
 
     # ---- Approval evaluation (authoritative source) ----
 
-    def _resolve_category(self, tool_name: str) -> str:
+    def _resolve_category(self, tool_name: str, arguments: Any = None) -> str:
         """Resolve a tool's safety category."""
         category = self._category_map.get(tool_name)
         if category is None and self._tool_registry:
@@ -180,6 +181,11 @@ class ToolGuard:
                 tool = self._tool_registry.get_tool(tool_name)
                 if tool and getattr(tool, "definition", None):
                     category = getattr(tool.definition, "suggested_category", None)
+                    actions = getattr(tool.definition, "dangerous_actions", ())
+                    if actions:
+                        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+                        if not isinstance(args, dict) or str(args.get("action", "")).strip() in actions:
+                            return "dangerous"
             except Exception:  # noqa: BLE001
                 category = None
         return category or "unknown"
@@ -189,6 +195,7 @@ class ToolGuard:
         tool_name: str,
         agent_config: Any = None,
         session_overrides: Optional[Dict[str, Any]] = None,
+        arguments: Any = None,
     ) -> ApprovalDecision:
         """Decide whether one tool call needs user approval."""
         # 1. Global / session forbidden — hard block in every mode.
@@ -236,8 +243,8 @@ class ToolGuard:
         # Session "deny": strictest mode — readonly/safe tools never require
         # approval so they stay allowed; everything else is rejected without
         # prompting.
+        category = self._resolve_category(tool_name, arguments)
         if session_mode == "deny":
-            category = self._resolve_category(tool_name)
             if category in ("readonly", "safe"):
                 return ApprovalDecision(
                     tool_name, "auto_allow", category=category,
@@ -254,7 +261,7 @@ class ToolGuard:
         if session_mode == "off":
             return ApprovalDecision(
                 tool_name, "auto_allow",
-                category=self._resolve_category(tool_name),
+                category=category,
                 reason="Session approval mode is off",
             )
 
@@ -262,7 +269,6 @@ class ToolGuard:
         # shortcut (agent allow/ask, allowed_categories, can_auto_approve,
         # global auto_approve) — an explicit session mode re-enables gating.
         if session_mode == "on":
-            category = self._resolve_category(tool_name)
             if category in ("readonly", "safe"):
                 return ApprovalDecision(
                     tool_name, "auto_allow", category=category,
@@ -274,8 +280,6 @@ class ToolGuard:
             )
 
         # 4. No session override → the agent/global ladder.
-        category = self._resolve_category(tool_name)
-
         # Agent allowed_categories (readonly/safe auto-approve).
         if allowed_categories and category in allowed_categories:
             return ApprovalDecision(
@@ -353,7 +357,8 @@ class ToolGuard:
                 )
                 continue
             decision = self.evaluate_tool(
-                name, agent_config, session_overrides=session_overrides
+                name, agent_config, session_overrides=session_overrides,
+                arguments=func.get("arguments", tc.get("arguments")),
             )
             # Content-level refinement. A `denied` verdict is never downgraded
             # EXCEPT the session-"deny" readonly rescue (a readonly shell/file

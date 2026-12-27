@@ -8,6 +8,7 @@ Tools self-declare their capabilities through metadata fields:
   - compress_strategy: "file" | "shell" | "grep" | "diff" | "list" | "json" | "default"
     ("list" drives structure-aware result trimming)
   - suggested_category: "readonly" | "safe" | "dangerous"
+  - dangerous_actions: action values that require the dangerous category
 
 Core uses these metadata fields — NEVER tool names — to apply policies.
 
@@ -95,6 +96,7 @@ def tool(
     suggested_category: str = "safe",
     execution_mode: Optional[str] = None,
     llm_visible: bool = True,
+    dangerous_actions: tuple[str, ...] = (),
 ):
     """Decorator to register a sync/async function as a tool."""
     def decorator(func: Callable) -> Callable:
@@ -109,6 +111,7 @@ def tool(
             suggested_category=suggested_category,
             execution_mode=execution_mode,
             llm_visible=llm_visible,
+            dangerous_actions=dangerous_actions,
         )
         registry = get_tool_registry()
         registry.register_tool_sync(definition, func)

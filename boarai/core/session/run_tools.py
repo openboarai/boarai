@@ -102,14 +102,19 @@ async def execute_single_tool(
     raw_args = func.get("arguments", "{}")
 
     try:
-        args = json.loads(raw_args) if raw_args else {}
-    except json.JSONDecodeError:
-        args = {}
+        if raw_args is None or raw_args == "":
+            raw_args = "{}"
+        args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args)
+        if not isinstance(args, dict):
+            raise ValueError("Expected object")
+    except (ValueError, TypeError, RecursionError):
+        reason = "Invalid tool arguments. Send one complete JSON object."
+        return {"tool_call_id": tool_id, "name": tool_name, "arguments": {},
+                "content": reason, "is_error": True, "error_kind": "invalid_args",
+                "error_reason": reason, "result": {"success": False, "error": reason}}
 
-    if not isinstance(args, dict):
-        args = {"value": args}
-
-    logger.info("Executing tool: %s (id=%s) args=%s", tool_name, tool_id, args)
+    # Tool inputs can contain complete scripts, prompts or credentials.
+    logger.info("Executing tool: %s (id=%s) fields=%s", tool_name, tool_id, list(args))
 
     error_kind = ""
     error_reason = ""
@@ -120,6 +125,15 @@ async def execute_single_tool(
     command = args.get("command") if isinstance(args.get("command"), str) else None
 
     try:
+        # Internal operations are available to the API, never by a model
+        # guessing a hidden name or reusing a stale tool definition.
+        lookup = getattr(tool_reg, "get_tool", None)
+        definition = getattr(lookup(tool_name), "definition", None) if callable(lookup) else None
+        if getattr(definition, "llm_visible", True) is False:
+            reason = "Internal tool unavailable in chat. Use a tool from the current tool list."
+            return {"tool_call_id": tool_id, "name": tool_name, "arguments": {},
+                    "content": reason, "is_error": True, "error_kind": "permission",
+                    "error_reason": reason, "result": {"success": False, "error": reason}}
         exec_kwargs = dict(args)
         if agent_name:
             exec_kwargs["agent_name"] = agent_name

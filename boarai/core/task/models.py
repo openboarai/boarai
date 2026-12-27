@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from .kind import TaskKind
 from .status import TaskStatus
+from .scripts import is_trial
 
 @dataclass
 class TaskStep:
@@ -37,6 +38,25 @@ class TaskStep:
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
         }
+
+    @classmethod
+    def for_creation(cls, items):
+        if items is None:
+            return []
+        if not isinstance(items, list):
+            raise ValueError("steps must be an array")
+        steps = []
+        for index, item in enumerate(items, 1):
+            if isinstance(item, cls):
+                step = item
+            elif isinstance(item, dict):
+                step = cls(index, item.get("title", f"Step {index}"), item.get("description"))
+            else:
+                raise ValueError("Each task step must be an object")
+            if not isinstance(step.title, str) or not step.title.strip():
+                raise ValueError("Each task step needs a title")
+            steps.append(step)
+        return steps
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TaskStep":
@@ -160,6 +180,7 @@ class TaskRunRecord:
     output_preview: Optional[str] = None
     exit_code: Optional[int] = None
     trigger: str = "manual"  # manual | schedule | retry | resume | subtask
+    archive_warning: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -172,6 +193,7 @@ class TaskRunRecord:
             "output_preview": self.output_preview,
             "exit_code": self.exit_code,
             "trigger": self.trigger,
+            "archive_warning": self.archive_warning,
         }
 
     @classmethod
@@ -192,6 +214,7 @@ class TaskRunRecord:
             output_preview=data.get("output_preview"),
             exit_code=data.get("exit_code"),
             trigger=data.get("trigger", "manual"),
+            archive_warning=data.get("archive_warning"),
         )
 
 @dataclass
@@ -247,6 +270,7 @@ class Task:
     schedule: Optional[TaskSchedule] = None
 
     # --- Run history (newest last; capped by manager) ---
+    active_run_id: Optional[str] = None
     run_history: List[TaskRunRecord] = field(default_factory=list)
 
     # --- Persistent counters ---
@@ -300,6 +324,8 @@ class Task:
             "description": self.description,
             "kind": self.kind.value,
             "script_path": self.script_path,
+            "is_trial": is_trial(self.script_path),
+            "active_run_id": self.active_run_id,
             "script_args": self.script_args,
             "script_env": self.script_env,
             "prompt": self.prompt,
@@ -332,6 +358,12 @@ class Task:
             "metadata": self.metadata,
         }
 
+    def to_tree_dict(self) -> Dict[str, Any]:
+        """Expand only hydrated children for API responses, never for storage."""
+        data = self.to_dict()
+        data["sub_tasks"] = [child.to_tree_dict() for child in self.sub_tasks]
+        return data
+
     def to_summary_dict(self) -> Dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -348,11 +380,15 @@ class Task:
             "sub_task_count": len(self.child_ids()),
             "step_count": len(self.steps),
             "run_count": len(self.run_history),
+            "last_run": ({"run_id": self.run_history[-1].run_id, "status": self.run_history[-1].status}
+                         if self.run_history else None),
             "error": self.error,
             "max_retries": self.max_retries,
             "retry_count": self.retry_count,
             "timeout_seconds": self.timeout_seconds,
             "script_path": self.script_path,
+            "is_trial": is_trial(self.script_path),
+            "active_run_id": self.active_run_id,
             "model": self.model,
             "schedule": self.schedule.to_dict() if self.schedule else None,
             "success_count": self.success_count,
@@ -413,6 +449,7 @@ class Task:
                 TaskSchedule.from_dict(data["schedule"])
                 if data.get("schedule") else None
             ),
+            active_run_id=data.get("active_run_id"),
             run_history=[TaskRunRecord.from_dict(r) for r in history_raw],
             success_count=int(data.get("success_count", 0) or 0),
             failure_count=int(data.get("failure_count", 0) or 0),

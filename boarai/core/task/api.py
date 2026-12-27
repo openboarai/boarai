@@ -2,19 +2,16 @@
 Task API handler for BoarAi system.
 """
 
-import json
 import logging
-from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from aiohttp import web
 
 from .manager import get_task_manager
 from .kind import TaskKind
 from .status import TaskStatus
-from .models import TaskStep, TaskSchedule
-from .schedule_expr import validate_schedule
-from boarai.core.runtime import parse_json_object, spawn
+from .schedule_expr import parse_schedule
+from boarai.core.runtime import parse_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -69,50 +66,25 @@ class TaskAPIHandler:
         try:
             data = await request.json()
 
-            # Steps
-            steps = None
-            if "steps" in data and data["steps"]:
-                steps = [
-                    TaskStep(
-                        step_id=i + 1,
-                        title=s.get("title", f"Step {i+1}"),
-                        description=s.get("description"),
-                    )
-                    for i, s in enumerate(data["steps"])
-                ]
-
-            # Schedule
-            schedule = None
-            if "schedule" in data and data["schedule"]:
-                s = data["schedule"]
-                from .timeutil import parse_iso_datetime
-                next_run = parse_iso_datetime(s.get("next_run_at"), timezone=s.get("timezone"))
-                schedule = TaskSchedule(
-                    type=s.get("type", "once"),
-                    expression=s.get("expression"),
-                    timezone=s.get("timezone"),
-                    next_run_at=next_run,
-                    run_immediately=bool(s.get("run_immediately", False)),
-                    reschedule_on_failure=bool(s.get("reschedule_on_failure", True)),
-                    max_consecutive_failures=int(s.get("max_consecutive_failures", 0) or 0),
-                )
-                validate_schedule(schedule)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a task object")
 
             task = await self._task_manager.create_task(
                 title=data["title"],
                 description=data.get("description", ""),
                 kind=TaskKind(data.get("kind", "ai")),
                 script_path=data.get("script_path"),
+                script_revision=data.get("script_revision"),
                 script_args=data.get("script_args"),
                 script_env=data.get("script_env"),
                 prompt=data.get("prompt"),
                 model=data.get("model"), agent_id=data.get("agent_id"),
-                steps=steps,
-            session_id=data.get("session_id", ""),
-            session_mode=data.get("session_mode", "once"),
-            parent_task_id=data.get("parent_task_id"),
+                steps=data.get("steps"),
+                session_id=data.get("session_id", ""),
+                session_mode=data.get("session_mode", "once"),
+                parent_task_id=data.get("parent_task_id"),
                 metadata=data.get("metadata"),
-                schedule=schedule,
+                schedule=parse_schedule(data.get("schedule")),
                 max_retries=int(data.get("max_retries", 0) or 0),
                 timeout_seconds=int(data.get("timeout_seconds", 0) or 0),
                 depends_on=data.get("depends_on"),
@@ -120,8 +92,7 @@ class TaskAPIHandler:
 
             # Optionally execute immediately
             if data.get("execute_now"):
-                asyncio = __import__("asyncio")
-                spawn(self._task_manager.execute_task(task.task_id))
+                await self._task_manager.execute_task(task.task_id)
 
             return self._ok(task.to_dict())
         except (ValueError, KeyError, TypeError) as e:
@@ -139,7 +110,7 @@ class TaskAPIHandler:
             task = await self._task_manager.get_task(task_id, include_tree=inc_tree)
             if not task:
                 return self._err(404, "NOT_FOUND", f"Task {task_id} not found")
-            return self._ok(task.to_dict())
+            return self._ok(task.to_tree_dict() if inc_tree else task.to_dict())
         except Exception as e:
             logger.error(f"Error getting task: {e}")
             return self._err(500, "INTERNAL_ERROR", str(e))
@@ -178,32 +149,9 @@ class TaskAPIHandler:
                 r = data["result"]
                 update_fields["result"] = None if r is None else TaskResult.from_dict(r) if isinstance(r, dict) else TaskResult.from_any(r)
             if "schedule" in data:
-                s = data["schedule"]
-                if s is None:
-                    update_fields["schedule"] = None
-                elif s:
-                    from .timeutil import parse_iso_datetime
-                    next_run = parse_iso_datetime(s.get("next_run_at"), timezone=s.get("timezone"))
-                    update_fields["schedule"] = TaskSchedule(
-                        type=s.get("type", "once"),
-                        expression=s.get("expression"),
-                        timezone=s.get("timezone"),
-                        next_run_at=next_run,
-                        run_immediately=bool(s.get("run_immediately", False)),
-                        reschedule_on_failure=bool(s.get("reschedule_on_failure", True)),
-                        max_consecutive_failures=int(s.get("max_consecutive_failures", 0) or 0),
-                    )
-                    validate_schedule(update_fields["schedule"])
-                    new_schedule = update_fields["schedule"]
-                    if new_schedule.type == "interval" and new_schedule.next_run_at is None:
-                        from .schedule_expr import interval_delta
-                        from .timeutil import now_for_schedule
-                        delta = interval_delta(new_schedule.expression)
-                        if delta:
-                            now = now_for_schedule(new_schedule.timezone)
-                            new_schedule.next_run_at = now if new_schedule.run_immediately else now + delta
+                update_fields["schedule"] = parse_schedule(data["schedule"])
 
-            task = await self._task_manager.update_task(task_id, **update_fields)
+            task = await self._task_manager.edit_task(task_id, **update_fields)
             if not task:
                 return self._err(404, "NOT_FOUND", f"Task {task_id} not found")
             return self._ok(task.to_dict())
@@ -231,6 +179,8 @@ class TaskAPIHandler:
     async def handle_execute_task(self, request: web.Request) -> web.Response:
         try:
             task_id = request.match_info["task_id"]
+            if not await self._task_manager.get_task(task_id):
+                return self._err(404, "NOT_FOUND", f"Task {task_id} not found")
             task = await self._task_manager.execute_task(task_id, restart=True)
             return self._ok(task.to_dict())
         except ValueError as e:
@@ -326,7 +276,7 @@ class TaskAPIHandler:
             task = await self._task_manager.get_task_tree(task_id)
             if not task:
                 return self._err(404, "NOT_FOUND", f"Task {task_id} not found")
-            return self._ok(task.to_dict())
+            return self._ok(task.to_tree_dict())
         except Exception as e:
             logger.error(f"Error getting task tree: {e}")
             return self._err(500, "INTERNAL_ERROR", str(e))

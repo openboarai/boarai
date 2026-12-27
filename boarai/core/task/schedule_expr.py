@@ -4,7 +4,8 @@ import re
 from datetime import datetime, timedelta
 
 from croniter import croniter
-from .timeutil import resolve_tz
+from .models import TaskSchedule
+from .timeutil import parse_iso_datetime, resolve_tz, to_schedule_wall
 
 
 _INTERVAL = re.compile(r"^(\d+)\s*(s|m|min|h|hr|d|day)s?$", re.I)
@@ -12,6 +13,25 @@ _DAILY = re.compile(r"^1d@(\d{1,2}):(\d{1,2})$")
 _HOURLY = re.compile(r"^1h@(\d{1,2})$")
 _WEEKLY = re.compile(r"^1w@([0-6]):(\d{1,2}):(\d{1,2}):(\d{1,2})$")
 _MONTHLY = re.compile(r"^1M@(\d{1,2}):(\d{1,2}):(\d{1,2}):(\d{1,2})$")
+
+
+def parse_schedule(data) -> TaskSchedule | None:
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("schedule must be an object")
+    zone = data.get("timezone")
+    raw = data.get("next_run_at")
+    deadline = parse_iso_datetime(raw, timezone=zone)
+    if raw and deadline is None:
+        raise ValueError("Invalid next_run_at")
+    return TaskSchedule(
+        type=data.get("type", "once"),
+        expression=data.get("expression"), timezone=zone, next_run_at=deadline,
+        run_immediately=bool(data.get("run_immediately", False)),
+        reschedule_on_failure=bool(data.get("reschedule_on_failure", True)),
+        max_consecutive_failures=int(data.get("max_consecutive_failures", 0) or 0),
+    )
 
 
 def interval_delta(expression: str):
@@ -60,6 +80,10 @@ def next_cron(expression: str, now: datetime) -> datetime:
 
 
 def validate_schedule(schedule) -> None:
+    if schedule.timezone is not None and not isinstance(schedule.timezone, str):
+        raise ValueError("Schedule timezone must be a string")
+    if schedule.expression is not None and not isinstance(schedule.expression, str):
+        raise ValueError("Schedule expression must be a string")
     if schedule.timezone and resolve_tz(schedule.timezone) is None and schedule.timezone.lower() != "local":
         raise ValueError("Unknown schedule timezone")
     if schedule.type == "once":
@@ -80,3 +104,20 @@ def validate_schedule(schedule) -> None:
         raise ValueError("Unknown schedule type")
     if schedule.max_consecutive_failures < 0:
         raise ValueError("max_consecutive_failures must be nonnegative")
+
+
+def initialize_schedule(schedule, reference: datetime) -> None:
+    """Anchor the first deadline at creation/edit, even across a polling boundary."""
+    validate_schedule(schedule)
+    if schedule.next_run_at is not None:
+        if schedule.next_run_at.tzinfo is not None:
+            schedule.next_run_at = to_schedule_wall(schedule.next_run_at, schedule.timezone)
+        return
+    start = to_schedule_wall(reference, schedule.timezone)
+    delta = interval_delta(schedule.expression) if schedule.type == "interval" else None
+    if schedule.run_immediately:
+        schedule.next_run_at = start
+    elif delta:
+        schedule.next_run_at = start + delta
+    else:
+        schedule.next_run_at = next_cron(schedule.expression, start)

@@ -158,10 +158,8 @@ class TaskStateManager:
         path = self._get_state_path(session_id)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(state.to_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            from boarai.core.runtime.atomic_write import write_text_atomic
+            write_text_atomic(path, json.dumps(state.to_dict(), ensure_ascii=False, indent=2))
         except Exception as e:
             logger.warning(f"Failed to save task state for {session_id}: {e}")
 

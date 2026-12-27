@@ -7,23 +7,18 @@ next_run_at time arrives.  Supports:
 - "interval": Run every N minutes/hours/days (e.g. "30m", "2h", "7d")
 - "cron":     Standard 5-field cron expression (e.g. "0 9 * * 1-5")
 
-New in v2:
-- Timezone-aware wall-clock comparisons (via timeutil)
-- await execution completion before reschedule (manager.execute_task(wait=True))
-- Reschedule on failure (configurable per schedule)
-- Retry backoff stays inside the originating execution lifecycle
-- Periodic orphan recovery
+All triggers share TaskManager's execution and commit path.
 """
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
-from typing import Optional, Set
+from dataclasses import replace
+from typing import Optional
 
 from .manager import get_task_manager
 from .status import TaskStatus
-from .timeutil import now_for_schedule, to_schedule_wall
-from .schedule_expr import interval_delta, next_cron
+from .timeutil import now_for_schedule
+from .schedule_expr import initialize_schedule, interval_delta, next_cron
 from boarai.core.runtime import spawn
 
 logger = logging.getLogger(__name__)
@@ -37,17 +32,19 @@ class TaskScheduler:
     def __init__(self) -> None:
         self._task_obj: Optional[asyncio.Task] = None
         self._running = False
-        self._executing_tasks: Set[str] = set()
+        self._closing = False
         self._handles: dict[str, asyncio.Task] = {}
 
     async def start(self) -> None:
         if self._running:
             return
+        self._closing = False
         self._running = True
         self._task_obj = asyncio.create_task(self._run_loop())
         logger.info(f"Task scheduler started (check every {CHECK_INTERVAL}s)")
 
     async def stop(self) -> None:
+        self._closing = True
         self._running = False
         if self._task_obj and not self._task_obj.done():
             self._task_obj.cancel()
@@ -56,22 +53,25 @@ class TaskScheduler:
             except asyncio.CancelledError:
                 pass
         manager = get_task_manager()
-        for task_id, handle in tuple(self._handles.items()):
-            task = await manager.get_task(task_id)
-            if task and task.status in (TaskStatus.RUNNING, TaskStatus.QUEUED, TaskStatus.PAUSED):
-                if task.status != TaskStatus.PAUSED:
-                    await manager.pause_task(task_id)
-                handle.cancel()
+        for tid, handle in tuple(self._handles.items()):
+            if not handle.done():
+                await manager.pause_task(tid)
         if self._handles:
             await asyncio.gather(*tuple(self._handles.values()), return_exceptions=True)
         logger.info("Task scheduler stopped")
 
     def _launch(self, task_manager, task) -> None:
-        self._executing_tasks.add(task.task_id)
-        handle = spawn(self._execute_and_reschedule(task_manager, task))
+        tid = task.task_id
+        schedule = task.schedule
+
+        async def run_due():
+            if not self._closing and task.status == TaskStatus.PENDING and task.schedule is schedule:
+                await task_manager.execute_task(tid, wait=True, trigger="schedule")
+
+        handle = spawn(run_due())
         if handle is not None:
-            self._handles[task.task_id] = handle
-            handle.add_done_callback(lambda done, tid=task.task_id: self._handles.pop(tid, None)
+            self._handles[tid] = handle
+            handle.add_done_callback(lambda done: self._handles.pop(tid, None)
                                      if self._handles.get(tid) is done else None)
 
     async def _run_loop(self) -> None:
@@ -95,162 +95,43 @@ class TaskScheduler:
 
         tasks = await task_manager.list_tasks(status=TaskStatus.PENDING, limit=None)
 
-        # Filter out already executing
-        tasks = [
-            t for t in tasks
-            if t.task_id not in task_manager._running_handles
-            and t.task_id not in self._executing_tasks
-        ]
-
-        due_count = 0
         for task in tasks:
-            if not task.schedule or not task.schedule.type:
+            if (not task.schedule or task.task_id in task_manager._running_handles
+                    or task.task_id in self._handles):
                 continue
-
-            sched = task.schedule
-            tz = sched.timezone
-            now = now_for_schedule(tz)
-
-            should_execute = False
-
-            # === once ===
-            if sched.type == "once" and sched.next_run_at:
-                if now >= sched.next_run_at:
-                    should_execute = True
-                    logger.info(f"Scheduler fires once task {task.task_id}: '{task.title}'")
-
-            # === interval ===
-            elif sched.type == "interval" and sched.expression:
-                if "@" in sched.expression:
-                    try:
-                        if not sched.next_run_at:
-                            sched.next_run_at = now if sched.run_immediately else next_cron(sched.expression, now)
-                            await task_manager._save(task)
-                        should_execute = now >= sched.next_run_at
-                    except ValueError as e:
-                        logger.warning("Invalid periodic expression for %s: %s", task.task_id, e)
-                    if should_execute:
-                        self._launch(task_manager, task)
-                        due_count += 1
-                    continue
-                delta = self._parse_interval(sched.expression)
-                if delta is None:
-                    logger.warning(f"Invalid interval expression for {task.task_id}: {sched.expression}")
-                    continue
-
-                if not sched.next_run_at:
-                    created = to_schedule_wall(task.created_at, tz)
-                    sched.next_run_at = created if sched.run_immediately else created + delta
+            try:
+                sched = task.schedule
+                if not sched.next_run_at or sched.next_run_at.tzinfo is not None:
+                    # Legacy records may not have had a first deadline persisted.
+                    initialize_schedule(sched, task.created_at)
                     await task_manager._save(task)
+                if now_for_schedule(sched.timezone) >= sched.next_run_at:
+                    self._launch(task_manager, task)
+            except (ValueError, TypeError, OverflowError, OSError) as exc:
+                logger.warning("Cannot schedule task %s: %s", task.task_id, exc)
 
-                if now >= sched.next_run_at:
-                    should_execute = True
-                    logger.info(
-                        f"Scheduler fires interval task {task.task_id}: '{task.title}' "
-                        f"(every {sched.expression})"
-                    )
 
-            # === cron ===
-            elif sched.type == "cron" and sched.expression:
-                if not sched.next_run_at:
-                    try:
-                        sched.next_run_at = next_cron(sched.expression, now)
-                        await task_manager._save(task)
-                        logger.info(f"Cron task {task.task_id} init, first at {sched.next_run_at}")
-                    except Exception as e:
-                        logger.error(f"Invalid cron for {task.task_id}: {sched.expression} - {e}")
-                        continue
-
-                if now >= sched.next_run_at:
-                    should_execute = True
-                    logger.info(f"Scheduler fires cron task {task.task_id}: '{task.title}' ({sched.expression})")
-
-            if should_execute:
-                self._launch(task_manager, task)
-                due_count += 1
-
-        if due_count:
-            logger.info(f"Scheduler fired {due_count} due task(s)")
-
-    async def _execute_and_reschedule(self, task_manager, task) -> None:
-        """Execute + advance schedule + re-enable."""
-        try:
-            # Wait for full execution lifecycle (including result)
-            await task_manager.execute_task(task.task_id, wait=True, trigger="schedule")
-
-            # Reload fresh
-            task = await task_manager.get_task(task.task_id)
-            if not task or not task.schedule:
-                return
-
-            sched = task.schedule
-
-            # --- Reschedule logic ---
-            now = now_for_schedule(sched.timezone)
-
-            # Reschedule next_run_at
-            if sched.type == "once":
-                return  # one-shot, never rescheduled
-
-            # interval: compute next_run_at AFTER execution (not before)
-            if sched.type == "interval" and sched.expression:
-                if "@" in sched.expression:
-                    sched.next_run_at = next_cron(sched.expression, now)
-                else:
-                    delta = self._parse_interval(sched.expression)
-                    if delta:
-                        base = sched.next_run_at or to_schedule_wall(task.created_at, sched.timezone)
-                        if base.tzinfo is not None:
-                            base = base.replace(tzinfo=None)
-                        # Skip missed cycles without a loop for long outages.
-                        elapsed = max(timedelta(), now - base)
-                        sched.next_run_at = base + delta * (elapsed // delta + 1)
-
-            if sched.type == "cron" and sched.expression:
-                try:
-                    sched.next_run_at = next_cron(sched.expression, now)
-                except Exception:
-                    return
-            # interval: next_run_at computed above (after execution, catch-up safe)
-
-            # Determine whether to reschedule based on outcome
-            if task.status == TaskStatus.COMPLETED:
-                sched.consecutive_failures = 0
-            elif task.status == TaskStatus.FAILED:
-                sched.consecutive_failures += 1
-                if sched.max_consecutive_failures > 0 and sched.consecutive_failures >= sched.max_consecutive_failures:
-                    logger.warning(f"Task {task.task_id} reached max consecutive failures ({sched.max_consecutive_failures}), stopping")
-                    await task_manager._save(task)
-                    return
-                if not sched.reschedule_on_failure:
-                    logger.info(f"Task {task.task_id} reschedule_on_failure=False, stopping")
-                    await task_manager._save(task)
-                    return
-            else:
-                return  # Explicit pause/cancel must not re-arm the schedule.
-
-            # Reset to PENDING for next cycle (clear execution state)
-            await task_manager.update_task(
-                task.task_id,
-                status=TaskStatus.PENDING,
-                progress=0.0,
-                started_at=None,
-                completed_at=None,
-                result=None,
-                error=None,
-                retry_count=0,
-            )
-            await task_manager._save(task)
-            logger.info(f"Task {task.task_id} rescheduled to {sched.next_run_at}")
-
-        except Exception as e:
-            logger.error(f"Scheduled execution failed for {task.task_id}: {e}", exc_info=True)
-        finally:
-            self._executing_tasks.discard(task.task_id)
-
-    @staticmethod
-    def _parse_interval(expression: str) -> Optional[timedelta]:
-        return interval_delta(expression)
+def schedule_after_run(schedule, success: bool):
+    """Return (new schedule, rearm) without mutating the last durable snapshot."""
+    if not schedule or schedule.type == "once":
+        return schedule, False
+    sched = replace(schedule)
+    now = now_for_schedule(sched.timezone)
+    base = sched.next_run_at
+    # An early manual run leaves the next scheduled slot intact.
+    if base is None or base <= now:
+        delta = interval_delta(sched.expression) if sched.type == "interval" else None
+        if delta and base:
+            sched.next_run_at = base + delta * ((now - base) // delta + 1)
+        elif delta:
+            sched.next_run_at = now + delta
+        else:
+            sched.next_run_at = next_cron(sched.expression, now)
+    sched.consecutive_failures = 0 if success else sched.consecutive_failures + 1
+    limit = sched.max_consecutive_failures
+    rearm = success or (sched.reschedule_on_failure and
+                        (not limit or sched.consecutive_failures < limit))
+    return sched, rearm
 
 
 # Global singleton

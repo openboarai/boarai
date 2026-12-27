@@ -18,9 +18,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from boarai.core.runtime import resolve_project_root
 from ..models import Task, TaskResult, TaskStep
 from ..kind import TaskKind
 from ..status import TaskStatus
+from ..storage import TaskPersistenceError
+from ..run_files import RunFiles
+from ..scripts import file_operation, safe_path
 from .base import BaseTaskExecutor, ExecContext
 
 logger = logging.getLogger(__name__)
@@ -59,7 +63,34 @@ class ScriptExecutor(BaseTaskExecutor):
         context: ExecContext,
         progress_callback: Optional[Callable[[float], None]] = None,
     ) -> TaskResult:
-        script_path = self._resolve_script_path(task, context)
+        archive = None
+        if context.storage_path and task.active_run_id:
+            archive = RunFiles(Path(context.storage_path), task)
+            await file_operation(archive.start)
+        result = None
+        declared = []
+        try:
+            result = await self._execute(task, context, progress_callback, archive, declared)
+            return result
+        finally:
+            if archive:
+                try:
+                    reason = result.error if result else "Interrupted"
+                    files = await file_operation(archive.finish, declared, reason)
+                    if result is not None:
+                        result.output_files = files or None
+                        if archive.failure or archive.warning:
+                            result.metadata["archive_warning"] = "storage" if archive.failure else archive.warning
+                except (OSError, ValueError) as exc:
+                    # Never repeat a completed script merely because archiving failed.
+                    logger.error("Archive failed for %s: %s", task.task_id, exc)
+                    if result is not None:
+                        result.output_files = None
+                        result.metadata["archive_warning"] = "storage"
+                        result.output = (result.output or "") + f"\n[archive error] {exc}"
+
+    async def _execute(self, task, context, progress_callback, archive, output_files):
+        script_path = await asyncio.to_thread(self._resolve_script_path, task, context)
         if not script_path:
             return TaskResult(success=False, error=f"Script not found: {task.script_path}", exit_code=-1)
 
@@ -67,13 +98,15 @@ class ScriptExecutor(BaseTaskExecutor):
         if output_dir:
             Path(output_dir).mkdir(parents=True, exist_ok=True)
 
-        cmd = [sys.executable, str(script_path)]
+        cmd = [sys.executable, "-u", str(script_path)]
         if task.script_args:
             cmd.extend(task.script_args)
 
         env = os.environ.copy()
         if task.script_env:
             env.update(task.script_env)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["BOAR_RUN_ID"] = task.active_run_id or ""
         env["BOAR_TASK_ID"] = task.task_id
         env["BOAR_TASK_TITLE"] = task.title
         if output_dir:
@@ -83,11 +116,9 @@ class ScriptExecutor(BaseTaskExecutor):
 
         timeout = task.timeout_seconds or self.DEFAULT_TIMEOUT
 
-        logger.info(f"Executing script task {task.task_id}: {' '.join(cmd)}")
+        logger.info("Executing script task %s", task.task_id)
 
         stdout_lines: List[str] = []
-        stderr_lines: List[str] = []
-        output_files: List[str] = []
         exit_code = -1
         collected_error: Optional[str] = None
         step_stack: List[TaskStep] = []
@@ -103,21 +134,28 @@ class ScriptExecutor(BaseTaskExecutor):
                 popen_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
             else:
                 popen_kwargs["start_new_session"] = True
-            process = await asyncio.create_subprocess_exec(
+            launching = asyncio.create_task(asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 cwd=output_dir or str(Path(script_path).parent),
                 **popen_kwargs,
-            )
+            ))
+            try:
+                process = await asyncio.shield(launching)
+            except asyncio.CancelledError:
+                # A process may already exist while the transport is being set up.
+                self._running_processes[task.task_id] = await launching
+                raise
             self._running_processes[task.task_id] = process
 
             # Timeout covers stream reads + process wait
             exit_code, collected_error = await asyncio.wait_for(
                 self._consume_process(process, task, stdout_lines, output_files,
                                       step_stack, task_manager, progress_callback, emit,
-                                      output_dir=output_dir),
+                                      output_dir=output_dir, archive=archive),
                 timeout=timeout,
             )
 
@@ -125,11 +163,12 @@ class ScriptExecutor(BaseTaskExecutor):
 
         except asyncio.TimeoutError:
             await self._kill_process(task.task_id)
-            return TaskResult(success=False, error=f"Script timed out after {timeout}s", exit_code=-1)
-        except asyncio.CancelledError:
+            collected_error = f"Script timed out after {timeout}s"
+        except (asyncio.CancelledError, TaskPersistenceError):
             await self._kill_process(task.task_id)
-            return TaskResult(success=False, error="Task cancelled", exit_code=-1)
-        except Exception as e:
+            raise
+        except Exception as e:  # noqa: BLE001 — reap on stream, callback or process errors
+            await self._kill_process(task.task_id)
             collected_error = collected_error or str(e)
             logger.error(f"Script task {task.task_id} failed: {e}")
         finally:
@@ -169,22 +208,44 @@ class ScriptExecutor(BaseTaskExecutor):
             declared = Path(raw)
         except (TypeError, ValueError):
             return None
-        if declared.is_absolute():
-            logger.warning("OUTPUT_FILE rejected (sandbox): absolute path %s", raw)
+        if declared.anchor or ".." in declared.parts:
             return None
-        if ".." in declared.parts:
-            logger.warning("OUTPUT_FILE rejected (sandbox): parent traversal %s", raw)
+        try:
+            base = Path(output_dir) if output_dir else resolve_project_root()
+            return str(safe_path(base, declared.as_posix()))
+        except (OSError, ValueError):
             return None
-        if output_dir:
-            base = Path(output_dir).resolve()
-            candidate = (base / declared).resolve()
-            try:
-                candidate.relative_to(base)
-            except ValueError:
-                logger.warning("OUTPUT_FILE escapes output dir: %s", raw)
-                return None
-            return str(candidate)
-        return str(Path.cwd() / declared)
+
+    @staticmethod
+    async def _stdout_lines(reader, archive=None):
+        """Read bounded chunks, retaining only the prefix of each logical line."""
+        keep = MAX_LINE_CHARS * 4 + 1
+        line = bytearray()
+        while chunk := await reader.read(16384):
+            if archive:
+                await archive.write("stdout", chunk)
+            parts = chunk.split(b"\n")
+            for i, part in enumerate(parts):
+                if i:
+                    yield bytes(line)
+                    line.clear()
+                if len(line) < keep:
+                    line.extend(part[:keep - len(line)])
+        if archive:
+            await archive.write("stdout", b"")
+        if line:
+            yield bytes(line)
+
+    @staticmethod
+    async def _stderr_tail(reader, archive=None):
+        tail = b""
+        while chunk := await reader.read(16384):
+            if archive:
+                await archive.write("stderr", chunk)
+            tail = (tail + chunk)[-MAX_STDERR_TAIL_CHARS * 4:]
+        if archive:
+            await archive.write("stderr", b"")
+        return tail.decode("utf-8", errors="replace")[-MAX_STDERR_TAIL_CHARS:]
 
     async def _consume_process(
         self,
@@ -197,85 +258,85 @@ class ScriptExecutor(BaseTaskExecutor):
         progress_callback: Optional[Callable[[float], None]],
         emit,
         output_dir: Optional[str] = None,
+        archive=None,
     ) -> tuple:
         """Read stdout/stderr in parallel, then wait. Returns (exit_code, error)."""
-        stderr_data_future = asyncio.ensure_future(process.stderr.read())
+        stderr = asyncio.create_task(self._stderr_tail(process.stderr, archive))
         collected_error: Optional[str] = None
+        try:
+            async for line_bytes in self._stdout_lines(process.stdout, archive):
+                line = line_bytes.decode("utf-8", errors="replace").rstrip()
+                self._append_stdout(stdout_lines, line)
+                logger.debug(f"[{task.task_id}] {line}")
 
-        async for line_bytes in process.stdout:
-            line = line_bytes.decode("utf-8", errors="replace").rstrip()
-            self._append_stdout(stdout_lines, line)
-            logger.debug(f"[{task.task_id}] {line}")
+                m = RE_PROGRESS.match(line)
+                if m:
+                    val = float(m.group(1)) / 100.0
+                    await emit(progress_callback, min(val, 1.0))
+                    continue
 
-            m = RE_PROGRESS.match(line)
-            if m:
-                val = float(m.group(1)) / 100.0
-                await emit(progress_callback, min(val, 1.0))
-                continue
+                m = RE_STEP.match(line)
+                if m:
+                    step_name = m.group(1).strip()
+                    matched = None
+                    for s in task.steps:
+                        if s.title and s.title.strip() == step_name and s.status == TaskStatus.PENDING:
+                            matched = s
+                            break
+                    if matched:
+                        if task_manager:
+                            await task_manager.start_step(task.task_id, matched.step_id)
+                        else:
+                            matched.status = TaskStatus.RUNNING
+                            matched.started_at = datetime.now()
+                        step_stack.append(matched)
+                    logger.debug(f"Step started: {step_name}")
+                    continue
 
-            m = RE_STEP.match(line)
-            if m:
-                step_name = m.group(1).strip()
-                matched = None
-                for s in task.steps:
-                    if s.title and s.title.strip() == step_name and s.status == TaskStatus.PENDING:
-                        matched = s
-                        break
-                if matched:
-                    matched.status = TaskStatus.RUNNING
-                    matched.started_at = datetime.now()
-                    step_stack.append(matched)
-                    if task_manager:
-                        await task_manager._save(task)
-                logger.debug(f"Step started: {step_name}")
-                continue
+                m = RE_STEP_DONE.match(line)
+                if m:
+                    step_name = m.group(1).strip()
+                    matched = None
+                    for s in reversed(step_stack) if step_stack else task.steps:
+                        if s.title and s.title.strip() == step_name:
+                            matched = s
+                            break
+                    if matched:
+                        if task_manager:
+                            await task_manager.complete_step(task.task_id, matched.step_id)
+                        else:
+                            matched.status = TaskStatus.COMPLETED
+                            matched.completed_at = datetime.now()
+                        if matched in step_stack:
+                            step_stack.remove(matched)
+                    logger.debug(f"Step completed: {step_name}")
+                    continue
 
-            m = RE_STEP_DONE.match(line)
-            if m:
-                step_name = m.group(1).strip()
-                matched = None
-                for s in reversed(step_stack) if step_stack else task.steps:
-                    if s.title and s.title.strip() == step_name:
-                        matched = s
-                        break
-                if matched:
-                    matched.status = TaskStatus.COMPLETED
-                    matched.completed_at = datetime.now()
-                    if step_stack and step_stack[-1] is matched:
-                        step_stack.pop()
-                    if task_manager and task.steps:
-                        completed = sum(1 for s in task.steps if s.status == TaskStatus.COMPLETED)
-                        await task_manager.update_progress(task.task_id, completed / len(task.steps))
-                logger.debug(f"Step completed: {step_name}")
-                continue
+                m = RE_ERROR.match(line)
+                if m:
+                    error_msg = m.group(1).strip()
+                    collected_error = error_msg
+                    logger.warning(f"Script error directive: {error_msg}")
+                    continue
 
-            m = RE_ERROR.match(line)
-            if m:
-                error_msg = m.group(1).strip()
-                collected_error = error_msg
-                logger.warning(f"Script error directive: {error_msg}")
-                continue
+                m = RE_OUTPUT_FILE.match(line)
+                if m:
+                    if len(output_files) < MAX_OUTPUT_FILES:
+                        accepted = self._check_output_file(m.group(1), output_dir)
+                        if accepted:
+                            output_files.append(accepted)
+                    else:
+                        logger.warning("OUTPUT_FILE cap reached (%d), ignoring: %s",
+                                       MAX_OUTPUT_FILES, m.group(1).strip())
+                    continue
 
-            m = RE_OUTPUT_FILE.match(line)
-            if m:
-                if len(output_files) < MAX_OUTPUT_FILES:
-                    accepted = self._check_output_file(m.group(1), output_dir)
-                    if accepted:
-                        output_files.append(accepted)
-                else:
-                    logger.warning("OUTPUT_FILE cap reached (%d), ignoring: %s",
-                                   MAX_OUTPUT_FILES, m.group(1).strip())
-                continue
-
-        # Read stderr after stdout is exhausted
-        stderr_data = await stderr_data_future
-        stderr_tail = ""
-        if stderr_data:
-            stderr_text = stderr_data.decode("utf-8", errors="replace")
-            stderr_tail = stderr_text[-MAX_STDERR_TAIL_CHARS:]
-            for l in stderr_text.splitlines():
-                logger.warning(f"[{task.task_id}] STDERR: {l}")
-
+            stderr_tail = await stderr
+        finally:
+            if not stderr.done():
+                stderr.cancel()
+                await asyncio.gather(stderr, return_exceptions=True)
+        if stderr_tail:
+            logger.warning("[%s] STDERR tail: %s", task.task_id, stderr_tail)
         exit_code = await process.wait()
         # Surface a stderr tail fragment on failure so errors are not silent
         if stderr_tail and (exit_code != 0 or collected_error):
@@ -292,15 +353,23 @@ class ScriptExecutor(BaseTaskExecutor):
         process = self._running_processes.get(task_id)
         if not process:
             return False
+        async def drain(reader):
+            while await reader.read(16384):
+                pass
+
+        # Continue draining pipes while terminating. A full pipe can otherwise
+        # keep Process.wait() blocked even after the OS process has exited.
+        readers = [asyncio.create_task(drain(r)) for r in (process.stdout, process.stderr) if r]
         try:
             if os.name == "nt":
                 # Windows: terminate the whole process tree (grandchildren included)
                 # via taskkill /T /F before falling back to terminate().
                 if process.returncode is None:
                     try:
-                        result = subprocess.run(
-                            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
-                            capture_output=True, text=True, timeout=grace_s,
+                        result = await asyncio.to_thread(
+                            subprocess.run, ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                            capture_output=True, text=True, errors="replace", timeout=grace_s,
+                            creationflags=subprocess.CREATE_NO_WINDOW,
                         )
                         if result.returncode == 0:
                             logger.info("Killed process tree for task %s (taskkill)", task_id)
@@ -332,6 +401,10 @@ class ScriptExecutor(BaseTaskExecutor):
         except Exception as e:
             logger.error(f"Failed to kill process for {task_id}: {e}")
             return False
+        finally:
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
 
     def _resolve_script_path(self, task: Task, context: ExecContext) -> Optional[str]:
         raw = task.script_path
@@ -343,40 +416,15 @@ class ScriptExecutor(BaseTaskExecutor):
         except (TypeError, ValueError):
             return None
 
-        def _accept(candidate: Path) -> Optional[str]:
+        if script.anchor or ".." in script.parts:
+            return None
+        for root in (context.storage_path, resolve_project_root()):
+            if not root:
+                continue
             try:
-                resolved = candidate.resolve()
-            except OSError:
+                candidate = safe_path(Path(root), "scripts/" + script.as_posix())
+                if candidate.is_file():
+                    return str(candidate)
+            except (OSError, ValueError):
                 return None
-            if not resolved.is_file():
-                return None
-            return str(resolved)
-
-        # Absolute paths: default-REJECT (sandbox override if needed)
-        if script.is_absolute():
-            logger.warning("Script path rejected (sandbox): absolute path %s", raw)
-            return None
-
-        if ".." in script.parts:
-            logger.warning("Script path rejects parent traversal: %s", raw)
-            return None
-
-        if context.storage_path:
-            base = Path(context.storage_path) / "scripts"
-            candidate = (base / script).resolve()
-            try:
-                candidate.relative_to(base.resolve())
-            except ValueError:
-                logger.warning("Script path escapes scripts dir: %s", raw)
-                return None
-            accepted = _accept(candidate)
-            if accepted:
-                return accepted
-
-        base = Path.cwd() / "scripts"
-        candidate = (base / script).resolve()
-        try:
-            candidate.relative_to(base.resolve())
-        except ValueError:
-            return None
-        return _accept(candidate)
+        return None

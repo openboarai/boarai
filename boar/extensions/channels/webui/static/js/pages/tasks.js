@@ -12,7 +12,7 @@ function defaultForm() {
     max_retries: 0, timeout_seconds: 0,
     schedule_type: '', schedule_run_at: '', schedule_interval: '', schedule_cron: '',
     schedule_timezone: 'UTC', execute_now: false,
-    original_schedule: null,
+    original_schedule: null, original_args: null,
     reschedule_on_failure: true, max_consecutive_failures: 0, run_immediately: false,
     periodic_mode: 'daily',
     periodic_daily_hour: 9, periodic_daily_minute: 0,
@@ -133,353 +133,756 @@ const PERIODIC_FIELD_GROUPS = [
   },
 ];
 
+// A single modal keeps the draft intact while a trial is running.
+const ScriptWorkspace = {
+  name: 'ScriptWorkspace',
+  emits: ['use-script', 'refresh'],
+  template: `
+    <base-modal :model-value="!!panel" :title="panel==='console' ? t('scripts.console') + ' · ' + job.title : t('scripts.library')"
+        icon="terminal" width-class="task-script-dialog" body-class="task-dialog-body" :close-on-backdrop="false" @close="close">
+      <div v-if="panel==='editor'" class="task-script-panel">
+        <div class="task-script-tools">
+          <select class="${UiClasses.input}" :disabled="busy" :value="draft.revision ? draft.name : ''"
+              @change="selectFile($event)" :aria-label="t('scripts.library')">
+            <option value="">{{ t('scripts.new') }}</option>
+            <option v-for="name in names" :key="name" :value="name">{{ name }}</option>
+          </select>
+          <base-button variant="secondary" icon="plus" :disabled="busy" @click="changeFile('')">{{ t('scripts.new') }}</base-button>
+          <base-button variant="secondary" icon="arrow-up-from-line" :disabled="busy" @click="$refs.upload.click()">{{ t('scripts.upload') }}</base-button>
+          <input type="file" ref="upload" hidden accept=".py" @change="uploadFile">
+        </div>
+        <label v-show="!draft.revision" class="task-script-field">
+          {{ t('tasks.scriptPath') }}
+          <input v-model="draft.name" :disabled="busy || !!draft.revision" class="${UiClasses.input}"
+            placeholder="report.py" :aria-label="t('tasks.scriptPath')">
+        </label>
+        <div class="task-code-frame">
+          <div class="task-code-title">
+            <i data-lucide="file-code" aria-hidden="true"></i>
+            <strong>{{ t('scripts.source') }}</strong>
+            <span v-if="draft.source!==original" class="task-unsaved">{{ t('common.unsaved') }}</span>
+            <span>{{ t('taskBoard.lines',{count:lineCount}) }}</span>
+          </div>
+          <div class="task-code-editor">
+            <div class="task-line-numbers" aria-hidden="true">
+              <div :style="{transform:'translateY(-'+scrollRemainder+'px)'}">{{ lineNumbers }}</div>
+            </div>
+            <textarea ref="code" v-model="draft.source" @input="check=null" :disabled="busy" @scroll="syncNumbers"
+              :aria-label="t('scripts.source')" spellcheck="false" autocapitalize="off" wrap="off"></textarea>
+          </div>
+        </div>
+        <div v-if="check" role="status" class="task-check">
+          <span v-if="check.valid" class="task-success"><i data-lucide="check-circle" aria-hidden="true"></i>{{ t('scripts.valid') }}</span>
+          <button v-else class="task-failure" @click="goToLine">
+            <i data-lucide="alert-circle" aria-hidden="true"></i>{{ t('scripts.invalid',check) }} · {{ check.message }}
+          </button>
+        </div>
+        <label class="task-script-field">
+          {{ t('tasks.scriptArgs') }}
+          <input v-model="args" :disabled="busy" :aria-label="t('tasks.scriptArgs')" :placeholder="t('tasks.scriptArgsPlaceholder')"
+            class="${UiClasses.input}">
+        </label>
+        <div class="task-script-hints">
+          <i data-lucide="info" aria-hidden="true"></i>
+          <div>
+            <p>{{ t('tasks.scriptDirHint') }} {{ t('scripts.trialHint') }}</p>
+            <p>{{ t('scripts.aiHint') }}</p>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="panel==='console'" class="task-script-panel">
+        <div class="task-script-tools">
+          <select :value="selected" @change="watchRun($event.target.value)" :aria-label="t('tasks.runHistory')"
+              class="${UiClasses.input}">
+            <option value="latest">{{ t('scripts.latest') }}</option>
+            <option v-for="r in history.concat(older)" :key="r.run_id" :value="r.run_id">{{ formatRun(r) }}</option>
+          </select>
+          <base-button v-if="more" variant="secondary" size="sm" @click="loadOlder" :disabled="busy">{{ t('scripts.older') }}</base-button>
+          <label><input type="checkbox" v-model="follow"> {{ t('scripts.follow') }}</label>
+          <button class="task-icon-btn task-refresh" :title="t('common.refresh')" :aria-label="t('common.refresh')"
+            @click="watchRun(selected)"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
+        </div>
+        <div v-if="view.run" class="task-run-meta">
+          <span class="task-status" :data-status="view.run.status">{{ t('tasks.'+view.run.status) }}</span>
+          <time>{{ runTime(view.run) }}</time>
+          <span v-if="view.run.exit_code!=null">{{ t('scripts.exitCode') }} {{ view.run.exit_code }}</span>
+          <code :title="view.run.run_id">#{{ view.run.run_id.slice(0,8) }}</code>
+        </div>
+        <p v-if="view.run?.archive_warning" class="task-error" role="alert">{{ t('scripts.warning.'+view.run.archive_warning) }}</p>
+        <div v-if="view.run?.error" class="task-error">
+          <strong v-if="view.run.diagnosis">
+            {{ t('scripts.diagnosis.'+view.run.diagnosis.category) }}
+            <span v-if="view.run.diagnosis.line">{{ t('scripts.line',view.run.diagnosis) }}</span>
+          </strong>
+          <details v-if="view.run.diagnosis && view.log" :key="view.run.run_id">
+            <summary>{{ t('taskBoard.errorDetails') }}</summary>
+            <code>{{ view.run.error }}</code>
+          </details>
+          <code v-else>{{ view.run.error }}</code>
+        </div>
+        <div class="task-code-frame">
+          <div class="task-code-title">
+            <i data-lucide="terminal" aria-hidden="true"></i>
+            <strong>{{ t(view.run?.status==='running'?'taskBoard.output':'tasks.resultOutput') }}</strong>
+            <a v-if="view.available" :href="download()" download="console.log"><i data-lucide="download" aria-hidden="true"></i>{{ t('scripts.download') }}</a>
+          </div>
+          <pre ref="terminal" class="task-terminal" tabindex="0">{{ view.log || view.run?.output_preview || t('scripts.noOutput') }}</pre>
+        </div>
+        <p v-if="view.tail" class="task-script-hints">{{ t('scripts.tail') }}</p>
+        <div v-if="view.files?.length" class="task-run-files">
+          <h4>{{ t('tasks.outputFiles') }} ({{ view.files.length }})</h4>
+          <a v-for="file in view.files" :key="file.name" :href="download(file.name)" :download="file.name.split('/').pop()">
+            <i data-lucide="file-text" aria-hidden="true"></i>
+            <span :title="file.name">{{ file.name }}</span>
+            <small>{{ file.size.toLocaleString() }} B</small>
+            <i data-lucide="download" aria-hidden="true"></i>
+          </a>
+        </div>
+      </div>
+      <p v-if="error" role="alert" class="task-script-error">{{ error }}</p>
+      <template #footer>
+        <div v-if="panel==='editor'" class="task-script-actions">
+          <button v-if="draft.revision" class="task-link task-failure" :disabled="busy" @click="remove">
+            <i data-lucide="trash-2" aria-hidden="true"></i>{{ t('common.delete') }}
+          </button>
+          <base-button variant="secondary" size="sm" icon="check-circle" :disabled="busy" @click="submit('check')">{{ t('scripts.check') }}</base-button>
+          <base-button variant="secondary" size="sm" icon="play" :disabled="busy" @click="submit('test')">{{ t('scripts.test') }}</base-button>
+          <base-button variant="secondary" size="sm" icon="save" :disabled="busy" @click="submit('save')">{{ t('common.save') }}</base-button>
+          <base-button size="sm" icon="plus" :disabled="busy" @click="submit('use')">{{ t('scripts.use') }}</base-button>
+        </div>
+        <div v-else class="task-script-actions">
+          <base-button v-if="selected==='latest' && ['running','queued'].includes(view.task_status)"
+            variant="danger" :disabled="busy" @click="stop">{{ t('tasks.cancel') }}</base-button>
+          <base-button variant="secondary" @click="close">{{ t(trial?'scripts.back':'common.close') }}</base-button>
+        </div>
+      </template>
+    </base-modal>`,
+  data() {
+    return {
+      panel: '', names: [], draft: {}, original: '', args: '', busy: false, error: '', check: null,
+      older: [], more: false, offset: 0, firstLine: 1, scrollRemainder: 0,
+      trial: false, job: {}, view: {}, selected: 'latest', history: [], follow: true,
+    };
+  },
+  beforeUnmount() { this.stopWatching(); },
+  computed: {
+    lineCount() { return 1 + (this.draft.source?.match(/\n/g)?.length || 0); },
+    lineNumbers() {
+      // Render only a viewport of numbers, even for a 512 KiB script.
+      const size = Math.min(60, this.lineCount - this.firstLine + 1);
+      return Array.from({length:size}, (_,i)=>this.firstLine+i).join('\n');
+    },
+  },
+  methods: {
+    syncNumbers(event) {
+      const code = event.target;
+      const height = parseFloat(getComputedStyle(code).lineHeight);
+      this.firstLine = 1 + Math.floor(code.scrollTop / height);
+      this.scrollRemainder = code.scrollTop % height;
+    },
+    async request(url, method='GET', body) {
+      const res = await fetch(url, body ? {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      } : {});
+      const json = await res.json();
+      if (!json.success) throw Error(json.error?.message || res.statusText);
+      return json.data;
+    },
+    async perform(action) {
+      if (this.busy) return;
+      this.error = '';
+      this.busy = true;
+      try { await action(); } catch (err) { this.error = err.message; }
+      finally { this.busy = false; }
+    },
+    reset(draft={name:'',source:''}) {
+      this.firstLine = 1;
+      this.scrollRemainder = 0;
+      if (this.$refs.code) this.$refs.code.scrollTop = 0;
+      this.draft = draft;
+      this.original = draft.revision ? draft.source : '';
+      this.check = null;
+      this.args = '';
+    },
+    async discard() {
+      if (this.draft.source === this.original) return true;
+      return BoarAiStore.actions.confirm({
+        title: this.t('scripts.library'), message: this.t('scripts.discard'), type: 'danger',
+      });
+    },
+    open() {
+      this.reset();
+      this.panel = 'editor';
+      this.perform(async () => { this.names = await this.request('/api/task-scripts'); });
+    },
+    async close() {
+      if (this.busy || (this.panel==='editor' && !await this.discard())) return;
+      this.stopWatching();
+      this.panel = this.panel==='console' && this.trial ? 'editor' : '';
+      this.firstLine = 1;
+      this.scrollRemainder = 0;
+      this.error = '';
+    },
+    selectFile(event) {
+      const name = event.target.value;
+      event.target.value = this.draft.revision ? this.draft.name : '';
+      this.changeFile(name);
+    },
+    changeFile(name) {
+      this.perform(async () => {
+        if (!await this.discard()) return;
+        this.reset(name ? await this.request('/api/task-scripts?name='+encodeURIComponent(name)) : undefined);
+      });
+    },
+    uploadFile(event) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      this.perform(async () => {
+        if (!/\.py$/i.test(file.name) || file.size > 524288) throw Error(this.t('scripts.fileLimit'));
+        const source = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+        if (await this.discard()) this.reset({name:file.name, source});
+      });
+    },
+    goToLine() {
+      const el = this.$refs.code;
+      const start = el.value.split('\n').slice(0,this.check.line-1).reduce((n,s)=>n+s.length+1,0);
+      el.focus();
+      el.setSelectionRange(start, el.value.indexOf('\n', start) === -1 ? el.value.length : el.value.indexOf('\n', start));
+      el.scrollTop = Math.max(0, (this.check.line-3)*parseFloat(getComputedStyle(el).lineHeight));
+    },
+    remove() {
+      this.perform(async () => {
+        if (!await BoarAiStore.actions.confirm({
+          title: this.t('common.delete'), message: this.t('scripts.remove', this.draft), type:'danger',
+        })) return;
+        const {name,revision} = this.draft;
+        await this.request('/api/task-scripts','DELETE',{name,revision});
+        this.names = this.names.filter(x=>x!==name);
+        this.reset();
+      });
+    },
+    submit(action) {
+      this.perform(async () => {
+        const {name, source, revision} = this.draft;
+        this.check = await this.request('/api/task-scripts/check','POST',{source});
+        if (!this.check.valid || action==='check') return;
+        if (action==='test') {
+          const job = await this.request('/api/task-scripts/test','POST',{
+            name, source, script_args: this.args.trim().split(/\s+/).filter(Boolean),
+          });
+          this.showRun(job, 'latest', true);
+          this.$emit('refresh');
+          return;
+        }
+        if (!revision || source!==this.original) {
+          const saved = await this.request('/api/task-scripts', revision ? 'PUT' : 'POST',{name,source,revision});
+          this.draft.revision = saved.revision;
+          this.original = source;
+          if (!this.names.includes(name)) this.names.push(name);
+          BoarAiStore.actions.success(this.t('files.saved'));
+        }
+        if (action==='use') {
+          this.panel = '';
+          this.$emit('use-script', name, this.args, this.draft.revision);
+        }
+      });
+    },
+    showRun(job, selected='latest', trial=false) {
+      this.trial = trial;
+      this.job = job;
+      this.history = [];
+      this.older = [];
+      this.more = false;
+      this.offset = 0;
+      this.follow = true;
+      this.panel = 'console';
+      this.watchRun(selected);
+    },
+    loadOlder() {
+      this.perform(async () => {
+        const page = await this.request('/api/tasks/'+this.job.task_id+'/runs?offset='+this.offset);
+        this.older.push(...page.runs);
+        this.offset += 50;
+        this.more = page.more;
+      });
+    },
+    stopWatching() {
+      this._watchToken = null;
+      clearTimeout(this._poll);
+    },
+    watchRun(selected) {
+      this.stopWatching();
+      const token = this._watchToken = Symbol();
+      const id = this.job.task_id;
+      this.selected = selected;
+      this.view = {};
+      this.error = '';
+      const refreshHistory = () => BoarAiStore.api.getTaskHistory(id).then(res => {
+        if (token!==this._watchToken) return;
+        this.history = res.run_history.slice().reverse();
+        if (!this.offset) this.more = this.history.length >= 50;
+      }).catch(()=>{});
+      const poll = async () => {
+        try {
+          const data = await this.request('/api/tasks/'+id+'/runs/'+selected);
+          if (token!==this._watchToken) return;
+          if (!this.view.run || this.view.run.status!==data.run?.status || this.view.run.run_id!==data.run?.run_id) refreshHistory();
+          this.view = data;
+          this.$nextTick(()=>{
+            const el = this.$refs.terminal;
+            if (this.follow && el) el.scrollTop = el.scrollHeight;
+          });
+          if (selected==='latest' && (['running','queued'].includes(data.task_status) || (!data.run && this.trial && data.task_status==='pending'))) {
+            this._poll = setTimeout(poll, 500);
+          } else if (this.trial) this.$emit('refresh');
+        } catch (err) {
+          if (token===this._watchToken) this.error = err.message;
+        }
+      };
+      poll();
+    },
+    download(file) {
+      return '/api/tasks/'+this.job.task_id+'/runs/'+this.view.run.run_id+'/download'+
+        (file ? '?file='+encodeURIComponent(file) : '');
+    },
+    stop() {
+      this.perform(async () => { await BoarAiStore.api.cancelTask(this.job.task_id); });
+    },
+    runTime(run) {
+      const time = run.started_at || run.completed_at;
+      return time ? new Date(time).toLocaleString() : '';
+    },
+    formatRun(run) {
+      return [this.runTime(run), this.t('tasks.'+run.status)].filter(Boolean).join(' · ');
+    },
+  },
+};
+
 const TasksPage = {
+  components: { ScriptWorkspace },
   name: 'TasksPage',
   template: `
-<div class="page-shell animate-fade-in">
-  <!-- Phones stack the title and the action group: side by side the title
-       wrapped to two lines and the subtitle to three. -->
-  <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
-    <div class="min-w-0">
-      <h1 class="text-[22px] leading-7 font-bold tracking-tight text-gray-900 dark:text-white">{{ t('tasks.title') }}</h1>
-      <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ t('tasks.subtitle') }}</p>
-    </div>
-    <div class="flex flex-wrap items-center gap-3 sm:shrink-0">
-      <base-button variant="secondary" icon="refresh-cw" :loading="loading" @click="loadTasks">
-        {{ t('common.refresh') }}
-      </base-button>
+<div class="page-shell tasks-page animate-fade-in">
+  <header class="task-heading">
+    <h1>{{ t('tasks.title') }}</h1>
+    <div class="task-heading-actions">
+      <base-button variant="secondary" icon="terminal" @click="$refs.scripts.open()">{{ t('scripts.library') }}</base-button>
       <base-button icon="plus" @click="openCreateModal()">{{ t('tasks.createTask') }}</base-button>
     </div>
+  </header>
+
+  <div v-if="loadFailed" class="task-load-error" role="alert">
+    <i data-lucide="alert-circle" aria-hidden="true"></i>
+    {{ t('notifications.loadTasksFailed') }}
+    <base-button variant="secondary" size="sm" :loading="loading" @click="loadTasks">{{ t('common.retry') }}</base-button>
+  </div>
+  <div v-if="loading && !hasLoaded" class="task-placeholder" role="status">
+    <i data-lucide="loader-2" class="animate-spin" aria-hidden="true"></i>
+    {{ t('common.loading') }}
   </div>
 
-  <div class="${UiClasses.card} p-4 mb-6">
-    <div class="flex flex-col sm:flex-row gap-4">
-      <div class="flex-1">
-        <div class="relative">
-          <i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400"></i>
-          <input type="text" v-model="searchQuery" :placeholder="t('tasks.searchPlaceholder')"
-            class="w-full pl-10 pr-4 py-2.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary">
-        </div>
-      </div>
-      <div class="flex gap-2 flex-wrap">
-        <button v-for="f in kindFilters" :key="f.value" @click="activeKindFilter=f.value"
-          class="px-3 py-2 text-sm font-medium rounded-lg transition-colors"
-          :class="activeKindFilter===f.value?'bg-primary text-white':'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'">{{ f.label }}</button>
-      </div>
+  <section v-else-if="tasks.length" :aria-label="t('taskBoard.list')">
+    <div class="task-overview" role="group" :aria-label="t('taskBoard.overview')">
+      <button v-for="item in overview" :key="item.value" :data-scope="item.value"
+        :aria-pressed="scope===item.value" @click="scope=scope===item.value?'all':item.value">
+        <span class="task-symbol"><i :data-lucide="item.icon" aria-hidden="true"></i></span>
+        <span>{{ item.label }}</span>
+        <strong>{{ item.count.toLocaleString() }}</strong>
+      </button>
     </div>
-  </div>
 
-  <div v-if="loading && !tasks.length" class="text-center py-12">
-    <i data-lucide="loader-2" class="w-8 h-8 animate-spin text-primary mx-auto"></i>
-    <p class="mt-3 text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
-  </div>
-
-  <div v-else-if="filteredTasks.length===0" class="text-center py-16">
-    <i data-lucide="inbox" class="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4"></i>
-    <p class="text-gray-500 dark:text-gray-400 text-lg">{{ t('tasks.noTasks') }}</p>
-  </div>
-
-  <div v-else class="space-y-2">
-    <div v-for="task in filteredTasks" :key="task.task_id"
-      class="${UiClasses.card} overflow-hidden hover:shadow-md transition-shadow">
-      <div class="px-4 py-3 flex items-center gap-3">
-        <div class="flex-shrink-0">
-          <div :class="task.kind==='ai'?'bg-primary-100 dark:bg-primary-900/30':'bg-sun-100 dark:bg-sun-900/30'" class="w-8 h-8 rounded-lg flex items-center justify-center">
-            <i :data-lucide="task.kind==='ai'?'bot':'terminal'" class="w-4 h-4" :class="task.kind==='ai'?'text-primary-600 dark:text-primary-300':'text-sun-700 dark:text-sun-300'"></i>
-          </div>
+    <div class="task-board" ref="board">
+      <div class="task-toolbar">
+        <div class="task-types" role="group" :aria-label="t('tasks.taskType')">
+          <button v-for="f in kindFilters" :key="f.value" @click="activeKindFilter=f.value"
+            :aria-pressed="activeKindFilter===f.value">{{ f.label }}</button>
         </div>
-        <div class="flex-1 min-w-0">
-          <div class="flex items-center gap-2">
-            <span class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ task.title }}</span>
-            <span class="${UiClasses.badge}"
-              :class="task.kind==='ai'?'bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300':'bg-sun-100 dark:bg-sun-900/30 text-sun-700 dark:text-sun-300'">{{ task.kind==='ai'?'AI':'Script' }}</span>
-            <span v-if="task.parent_task_id" class="${UiClasses.badge} bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400">
-              <i data-lucide="git-branch" class="w-3 h-3 mr-1"></i>{{ t('tasks.sub') }}</span>
-            <span v-if="task.schedule && task.schedule.next_run_at"
-              class="${UiClasses.badge} bg-sun-100 dark:bg-sun-900/30 text-sun-700 dark:text-sun-300">
-              <i data-lucide="clock" class="w-3 h-3 mr-1"></i>{{ formatScheduleTime(task.schedule) }}</span>
+        <div class="task-tools">
+          <div class="task-search">
+            <i data-lucide="search" aria-hidden="true"></i>
+            <input ref="search" type="text" v-model="searchQuery" :placeholder="t('taskBoard.search')"
+              :aria-label="t('taskBoard.search')" @keydown.esc="searchQuery=''">
+            <button v-if="searchQuery" class="task-icon-btn" @click="searchQuery=''; $refs.search.focus()"
+              :aria-label="t('taskBoard.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
           </div>
-          <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">{{ task.description||'-' }}</p>
-        </div>
-        <div v-if="task.success_count>0||task.failure_count>0" class="w-28 flex-shrink-0">
-          <div class="text-xs text-center">
-            <span class="inline-flex items-center gap-2 text-xs">
-              <span v-if="task.success_count" class="text-mint-600 dark:text-mint-400 font-medium">{{ task.success_count }} {{ t('tasks.successCount') }}</span>
-              <span v-if="task.failure_count" class="text-red-500 dark:text-red-400 font-medium">{{ task.failure_count }} {{ t('tasks.failureCount') }}</span>
-            </span>
-          </div>
-        </div>
-        <div class="flex items-center gap-1">
-          <button v-if="canExecute(task)" @click.stop="executeTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.run')"
-            class="p-2 rounded-lg hover:bg-mint-100 dark:hover:bg-mint-900/30 text-mint-600 dark:text-mint-400 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="play" class="w-4 h-4"></i></button>
-          <button v-if="canCancel(task)" @click.stop="cancelTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.cancel')"
-            class="p-2 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-red-500 dark:text-red-400 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="square" class="w-4 h-4"></i></button>
-          <button v-if="canPause(task)" @click.stop="pauseTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.pause')"
-            class="p-2 rounded-lg hover:bg-sun-100 dark:hover:bg-sun-900/30 text-sun-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="pause" class="w-4 h-4"></i></button>
-          <button v-if="canResume(task)" @click.stop="resumeTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.resume')"
-            class="p-2 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/30 text-primary-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="play" class="w-4 h-4"></i></button>
-          <button v-if="task.schedule && ['failed','cancelled'].includes(task.status)" @click.stop="reenableTask(task)" :disabled="isTaskBusy(task)" :title="t('tasks.reenable')"
-            class="p-2 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/30 text-primary-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="rotate-cw" class="w-4 h-4"></i></button>
-          <button @click.stop="openEditModal(task)" :title="t('common.edit')"
-            class="p-2 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/30 text-primary-500"><i data-lucide="pencil" class="w-4 h-4"></i></button>
-          <button @click.stop="toggleDetail(task)"
-            class="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400"><i data-lucide="chevron-down" class="w-4 h-4" :class="{'rotate-180':detailTaskId===task.task_id}"></i></button>
-          <button @click.stop="confirmDelete(task)" :disabled="isTaskBusy(task)"
-            class="p-2 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-gray-400 hover:text-red-500 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+          <button class="task-icon-btn task-refresh" :title="t('common.refresh')" :aria-label="t('common.refresh')"
+            :disabled="loading" @click="loadTasks"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
         </div>
       </div>
 
-      <div v-if="detailTaskId===task.task_id" class="border-t border-gray-200 dark:border-gray-700 px-4 py-3 bg-gray-50 dark:bg-gray-750 text-sm space-y-2">
-        <div class="grid grid-cols-2 gap-x-6 gap-y-1">
-          <div><span class="text-gray-500">{{ t('tasks.taskId') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300 font-mono text-xs">{{ task.task_id }}</span></div>
-          <div><span class="text-gray-500">{{ t('tasks.kind') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.kind }}</span></div>
-          <div><span class="text-gray-500">{{ t('tasks.subTasks') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.sub_tasks?task.sub_tasks.length:0 }}</span></div>
-          <div><span class="text-gray-500">{{ t('tasks.steps') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.steps?task.steps.length:0 }}</span></div>
-          <div><span class="text-gray-500">{{ t('tasks.maxRetries') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.max_retries }}</span></div>
-          <div v-if="task.started_at"><span class="text-gray-500">{{ t('tasks.startedAt') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ formatTime(task.started_at) }}</span></div>
-          <div v-if="task.completed_at"><span class="text-gray-500">{{ t('tasks.completedAt') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ formatTime(task.completed_at) }}</span></div>
-          <div v-if="task.schedule"><span class="text-gray-500">{{ t('tasks.schedule') }}:</span><span class="ml-2 text-gray-700 dark:text-gray-300">{{ task.schedule.type }} {{ formatScheduleTime(task.schedule) }}</span></div>
-        </div>
-        <div v-if="task.error" class="mt-2 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-          <p class="text-xs text-red-600 dark:text-red-400">{{ task.error }}</p>
-        </div>
-          <div v-if="task.result&&task.result.output" class="mt-2">
-          <p class="text-xs font-medium text-gray-500 mb-1">{{ t('tasks.resultOutput') }}:</p>
-          <pre class="text-xs text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 p-2 rounded-lg border border-gray-200 dark:border-gray-700 max-h-32 overflow-y-auto">{{ task.result.output }}</pre>
-        </div>
-        <div v-if="task.result&&task.result.output_files&&task.result.output_files.length>0" class="mt-2">
-          <p class="text-xs font-medium text-gray-500 mb-1">{{ t('tasks.outputFiles') }}:</p>
-          <div v-for="f in task.result.output_files" :key="f" class="text-xs text-primary-600 font-mono">{{ f }}</div>
-        </div>
-        <div v-if="task.run_history&&task.run_history.length>0" class="mt-2">
-          <p class="text-xs font-medium text-gray-500 mb-1">{{ t('tasks.runHistory') || 'Run History' }} ({{ task.run_history.length }}):</p>
-          <div v-for="(r,i) in task.run_history.slice(-8)" :key="i" class="text-xs py-1 flex items-center gap-2 text-gray-600 dark:text-gray-400">
-            <i :data-lucide="r.success?'check-circle':'alert-circle'" class="w-3 h-3" :class="r.success?'text-mint-500':'text-red-500'"></i>
-            <span class="font-mono">{{ formatTime(r.completed_at) }}</span>
-            <span class="px-1 py-0.5 rounded text-xs" :class="r.status==='completed'?'bg-mint-100 text-mint-700':'bg-red-100 text-red-700'">{{ r.status }}</span>
-            <span v-if="r.error" class="truncate max-w-[140px] text-red-500">: {{ r.error }}</span>
-            <span v-else-if="r.output_preview" class="truncate max-w-[140px] text-gray-400">: {{ r.output_preview }}</span>
-          </div>
-        </div>
-        <div v-if="task.sub_tasks&&task.sub_tasks.length>0" class="mt-2">
-          <p class="text-xs font-medium text-gray-500 mb-1">{{ t('tasks.subTasks') }}:</p>
-          <div v-for="sub in task.sub_tasks" :key="sub.task_id" class="flex items-center gap-2 py-1 pl-4 border-l-2 border-gray-300 dark:border-gray-600 ml-2">
-            <i :data-lucide="getStatusIcon(sub.status)" class="w-3 h-3" :class="getStatusIconColor(sub.status)"></i>
-            <span class="text-xs text-gray-700 dark:text-gray-300">{{ sub.title }}</span>
-            <span class="${UiClasses.badge}" :class="getStatusBadge(sub.status)">{{ getStatusLabel(sub.status) }}</span>
-          </div>
-        </div>
+      <div v-if="!filteredTasks.length" class="task-placeholder" role="status">
+        <i data-lucide="search-x" aria-hidden="true"></i>
+        <h2>{{ t('taskBoard.noMatch') }}</h2>
+        <button class="task-link" @click="clearFilters">{{ t('taskBoard.reset') }}</button>
       </div>
+      <template v-else>
+        <div class="task-grid task-labels" aria-hidden="true">
+          <span>{{ t('taskBoard.name') }}</span>
+          <span>{{ t('tasks.status') }}</span>
+          <span>{{ t('tasks.nextRunAt') }}</span>
+          <span>{{ t('taskBoard.runs') }}</span>
+          <span>{{ t('taskBoard.actions') }}</span>
+        </div>
+        <article v-for="task in visibleTasks" :key="task.task_id" class="task-row" :aria-label="task.title">
+          <div class="task-grid task-entry" :class="{ 'is-open':detailTaskId===task.task_id }">
+            <button class="task-summary" @click="toggleDetail(task)" :aria-expanded="detailTaskId===task.task_id"
+              :title="task.title">
+              <span class="task-symbol" :data-kind="task.kind" :title="t(task.kind==='ai'?'tasks.aiTask':'tasks.scriptTask')">
+                <i :data-lucide="task.kind==='ai'?'bot':'terminal'" aria-hidden="true"></i>
+              </span>
+              <span class="task-name">
+                <strong>{{ task.title }}</strong>
+                <span>
+                  <i v-if="task.parent_task_id" data-lucide="git-branch" :title="t('tasks.sub')"></i>
+                  {{ task.is_trial ? t('scripts.test') : (task.kind==='script' && task.script_path) || task.description || t(task.kind==='script'?'tasks.scriptTask':'tasks.aiTask') }}
+                </span>
+              </span>
+            </button>
+            <div class="task-state">
+              <span class="task-status" :data-status="statusKey(task)">{{ statusLabel(task) }}</span>
+              <small v-if="task.status==='pending' && needsAttention(task)" class="task-failure">{{ t('taskBoard.lastFailed') }}</small>
+              <span v-if="['running','paused'].includes(task.status) && task.progress>0" class="task-progress">
+                <progress :value="progressPercent(task)" max="100" :aria-label="t('tasks.progress')"></progress>
+                {{ progressPercent(task) }}%
+              </span>
+            </div>
+            <div class="task-next" :title="hasNextRun(task)?formatScheduleTime(task.schedule):null">
+              <template v-if="hasNextRun(task)">
+                <span v-if="isCurrentSlot(task)">{{ t('taskBoard.afterRun') }}</span>
+                <time v-else :datetime="task.schedule.next_run_at">{{ shortTime(task.schedule.next_run_at) }}</time>
+                <small>{{ scheduleLabel(task.schedule) }}</small>
+              </template>
+              <span v-else>{{ t(task.schedule?'taskBoard.noNext':'taskBoard.manual') }}</span>
+            </div>
+            <div class="task-counts">
+              <span v-if="task.success_count" class="task-success">
+                <i data-lucide="check-circle" aria-hidden="true"></i>{{ task.success_count }} {{ t('tasks.successCount') }}
+              </span>
+              <span v-if="task.failure_count" class="task-failure">
+                <i data-lucide="x-circle" aria-hidden="true"></i>{{ task.failure_count }} {{ t('tasks.failureCount') }}
+              </span>
+              <span v-if="!task.success_count && !task.failure_count">{{ t('taskBoard.noResults') }}</span>
+            </div>
+            <div class="task-controls">
+              <button v-if="hasConsole(task)" class="task-link task-console-link" :class="{ 'task-failure':needsAttention(task) }"
+                @click="$refs.scripts.showRun(task)">{{ t(needsAttention(task)?'scripts.failure':'scripts.console') }}</button>
+              <button v-if="canExecute(task)" @click="executeTask(task)" :disabled="isTaskBusy(task)"
+                class="task-icon-btn task-run" :title="t('tasks.run')" :aria-label="t('tasks.run')">
+                <i data-lucide="play" aria-hidden="true"></i>
+              </button>
+              <button v-if="canPause(task)" @click="pauseTask(task)" :disabled="isTaskBusy(task)"
+                class="task-icon-btn" :title="t('tasks.pause')" :aria-label="t('tasks.pause')">
+                <i data-lucide="pause" aria-hidden="true"></i>
+              </button>
+              <button v-if="canCancel(task)" @click="cancelTask(task)" :disabled="isTaskBusy(task)"
+                class="task-icon-btn task-stop" :title="t('tasks.cancel')" :aria-label="t('tasks.cancel')">
+                <i data-lucide="square" aria-hidden="true"></i>
+              </button>
+              <button v-if="canResume(task)" @click="resumeTask(task)" :disabled="isTaskBusy(task)"
+                class="task-icon-btn task-run" :title="t('tasks.resume')" :aria-label="t('tasks.resume')">
+                <i data-lucide="play" aria-hidden="true"></i>
+              </button>
+              <button v-if="!task.is_trial" @click="openEditModal(task)" :disabled="isTaskBusy(task) || canCancel(task)"
+                class="task-icon-btn" :title="t(canCancel(task)?'taskBoard.editLocked':'common.edit')"
+                :aria-label="t('common.edit')">
+                <i data-lucide="pencil" aria-hidden="true"></i>
+              </button>
+              <button class="task-icon-btn task-expand" @click="toggleDetail(task)" :aria-expanded="detailTaskId===task.task_id"
+                :title="t('taskBoard.details')" :aria-label="t('taskBoard.details')">
+                <i data-lucide="chevron-down" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="detailTaskId===task.task_id" class="task-details">
+            <div class="task-detail-head">
+              <h3>{{ task.title }}</h3>
+              <button v-if="task.schedule && ['failed','cancelled'].includes(task.status)" class="task-link"
+                @click="reenableTask(task)" :disabled="isTaskBusy(task)">{{ t('tasks.reenable') }}</button>
+              <button v-if="canResume(task) && task.schedule" class="task-link"
+                @click="executeTask(task)" :disabled="isTaskBusy(task)">{{ t('taskBoard.runNow') }}</button>
+              <button class="task-link task-failure" @click="confirmDelete(task)" :disabled="isTaskBusy(task)">
+                <i data-lucide="trash-2" aria-hidden="true"></i>{{ t('common.delete') }}
+              </button>
+            </div>
+            <p v-if="task.description">{{ task.description }}</p>
+            <dl class="task-facts">
+              <div><dt>{{ t('tasks.taskId') }}</dt><dd><code>{{ task.task_id }}</code></dd></div>
+              <div><dt>{{ t('tasks.taskType') }}</dt><dd>{{ t(task.kind==='ai'?'tasks.aiTask':'tasks.scriptTask') }}</dd></div>
+              <div v-if="task.script_path && !task.is_trial"><dt>{{ t('tasks.scriptPath') }}</dt><dd>{{ task.script_path }}</dd></div>
+              <div><dt>{{ t('tasks.maxRetries') }}</dt><dd>{{ task.max_retries }}</dd></div>
+              <div><dt>{{ t('tasks.steps') }}</dt><dd>{{ task.steps?.length ?? task.step_count ?? 0 }}</dd></div>
+              <div v-if="task.started_at"><dt>{{ t('tasks.startedAt') }}</dt><dd>{{ formatTime(task.started_at) }}</dd></div>
+              <div v-if="task.completed_at"><dt>{{ t('tasks.completedAt') }}</dt><dd>{{ formatTime(task.completed_at) }}</dd></div>
+              <div v-if="task.schedule">
+                <dt>{{ t('tasks.schedule') }}</dt><dd>{{ task.schedule.expression || t('tasks.scheduleOnce') }} · {{ formatScheduleTime(task.schedule) }}</dd>
+              </div>
+            </dl>
+            <p v-if="task.error" class="task-error">{{ task.error }}</p>
+            <template v-if="task.result?.output">
+              <h4>{{ t('tasks.resultOutput') }}</h4>
+              <pre>{{ task.result.output }}</pre>
+            </template>
+            <template v-if="task.result?.output_files?.length">
+              <h4>{{ t('tasks.outputFiles') }}</h4>
+              <code v-for="file in task.result.output_files" :key="file">{{ file }}</code>
+            </template>
+            <div v-if="task.run_history?.length">
+              <h4>{{ t('tasks.runHistory') }}</h4>
+              <div class="task-history">
+                <div v-for="r in task.run_history.slice().reverse()" :key="r.run_id" class="task-history-item">
+                  <span class="task-status" :data-status="r.status">{{ statusLabel(r) }}</span>
+                  <time>{{ formatTime(r.completed_at || r.started_at) }}</time>
+                  <span class="task-preview" :class="{ 'task-failure':r.error }" :title="r.error || r.output_preview">{{ r.error || r.output_preview }}</span>
+                  <button v-if="task.kind==='script'" class="task-link" @click="$refs.scripts.showRun(task,r.run_id)">{{ t('scripts.console') }}</button>
+                </div>
+              </div>
+            </div>
+            <div v-if="task.sub_tasks?.length">
+              <h4>{{ t('tasks.subTasks') }} ({{ task.sub_tasks.length }})</h4>
+              <div v-for="sub in task.sub_tasks" :key="sub.task_id" class="task-history-item">
+                <span class="task-status" :data-status="statusKey(sub)">{{ statusLabel(sub) }}</span>
+                <span class="task-preview">{{ sub.title }}</span>
+                <button v-if="hasConsole(sub)" class="task-link" @click="$refs.scripts.showRun(sub)">{{ t('scripts.console') }}</button>
+              </div>
+            </div>
+          </div>
+        </article>
+        <div v-if="pageCount>1" class="task-pages">
+          <span>{{ t('taskBoard.total', { count:filteredTasks.length }) }}</span>
+          <button class="task-icon-btn task-prev" :disabled="pageNumber===1" @click="goToPage(pageNumber-1)"
+            :aria-label="t('taskBoard.previous')"><i data-lucide="chevron-right" aria-hidden="true"></i></button>
+          {{ pageNumber }} / {{ pageCount }}
+          <button class="task-icon-btn" :disabled="pageNumber===pageCount" @click="goToPage(pageNumber+1)"
+            :aria-label="t('taskBoard.next')"><i data-lucide="chevron-right" aria-hidden="true"></i></button>
+        </div>
+      </template>
     </div>
-  </div>
+  </section>
 
-  <base-modal :model-value="showModal" :title="formData.isEdit?t('common.edit'):t('tasks.createNewTask')"
-              width-class="max-w-[700px]" body-class="p-0"
-              @update:model-value="closeModal()" @close="closeModal()">
-      <!-- Body: scrollable -->
-      <form @submit.prevent="saveTask()" class="px-6 py-4 overflow-y-auto flex-1 space-y-4">
+  <section v-else-if="!loadFailed" class="task-board task-empty">
+    <button class="task-icon-btn task-refresh" :disabled="loading" @click="loadTasks"
+      :aria-label="t('common.refresh')" :title="t('common.refresh')"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
+    <div class="task-illustration" aria-hidden="true">
+      <div class="task-sheet">
+        <span></span><span></span><span></span>
+      </div>
+      <span class="task-symbol" data-kind="script"><i data-lucide="terminal"></i></span>
+      <span class="task-symbol" data-kind="ai"><i data-lucide="clock"></i></span>
+    </div>
+    <h2>{{ t('tasks.noTasks') }}</h2>
+    <p>{{ t('taskBoard.emptyHint') }}</p>
+    <div class="task-starters">
+      <button v-for="option in taskKindOptions" :key="option.value" @click="openCreateModal(option.value)">
+        <span class="task-symbol" :data-kind="option.value"><i :data-lucide="option.icon" aria-hidden="true"></i></span>
+        <span><strong>{{ option.label }}</strong><small>{{ t(option.value==='ai'?'taskBoard.aiHint':'taskBoard.scriptHint') }}</small></span>
+        <i data-lucide="chevron-right" aria-hidden="true" class="task-starter-arrow"></i>
+      </button>
+    </div>
+  </section>
 
-        <!-- Task Type — first, compact -->
-        <div class="flex items-center gap-4">
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">{{ t('tasks.taskType') }} *</span>
-          <segmented-control :model-value="formData.kind" :options="taskKindOptions"
-                             @update:model-value="formData.kind = $event"></segmented-control>
+  <script-workspace ref="scripts" @refresh="loadTasks" @use-script="useScript"></script-workspace>
+
+  <base-modal :model-value="showModal" :title="formData.isEdit?t('taskBoard.edit'):t('tasks.createNewTask')"
+              :icon="formData.isEdit?'pencil':'list-checks'" width-class="task-form-dialog" body-class="task-dialog-body"
+              @close="closeModal()">
+      <form class="task-form" @submit.prevent="saveTask()">
+        <div class="task-choice task-kind-choice" role="group" :aria-label="t('tasks.taskType')">
+          <button v-for="opt in taskKindOptions" :key="opt.value" type="button"
+            :aria-pressed="formData.kind===opt.value" @click="formData.kind=opt.value">
+            <i :data-lucide="opt.icon" aria-hidden="true"></i>{{ opt.label }}
+          </button>
         </div>
 
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.taskTitle') }} *</label>
-          <input type="text" v-model="formData.title" required
-            class="${UiClasses.input}">
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.description') }}</label>
-          <textarea v-model="formData.description" rows="3"
-            class="${UiClasses.input}"></textarea>
-        </div>
-
-        <!-- Kind-specific fields -->
-        <div v-if="formData.kind==='ai'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.prompt') }} *</label>
-          <textarea v-model="formData.prompt" rows="6" required :placeholder="t('tasks.promptPlaceholder')"
-            class="${UiClasses.input}"></textarea>
-          <p class="text-xs text-gray-400 mt-1">{{ t('tasks.characters', {count: formData.prompt?.length||0}) }}</p>
-        </div>
-        <div v-if="formData.kind==='ai'">
-          <label class="block mb-3 text-sm">{{ t('agents.executor') }}
-            <select v-model="formData.agent_id" class="${UiClasses.input}">
-              <option value="">{{ t('agents.inherit') }}</option>
-              <option v-for="a in teamRoles" :key="a.name" :value="a.name">{{ a.name }}</option>
-            </select>
+        <div class="task-field-pair">
+          <label>
+            <span>{{ t('tasks.taskTitle') }} <b>*</b></span>
+            <input type="text" v-model="formData.title" required :placeholder="t('taskBoard.titleHint')"
+              class="${UiClasses.input}">
           </label>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.model') }}</label>
-          <div class="mb-3">
-            <segmented-control :model-value="formData.model_mode" :options="modelModeOptions"
-                               @update:model-value="setModelMode($event)"></segmented-control>
-          </div>
-          <div v-if="formData.model_mode==='specify'" class="relative">
-            <select v-model="formData.model"
-              class="${UiClasses.input} appearance-none pr-8">
-              <option value="">{{ t('tasks.selectModel') }}</option>
-              <option v-if="availableModels.length===0 && loadingModels" disabled>{{ t('common.loading') || 'Loading...' }}</option>
-              <option v-for="m in availableModels" :key="m.id || m.name" :value="m.id || m.name">
-                {{ m.name || m.id }}
-              </option>
-            </select>
-            <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400"></i>
-          </div>
-          <p class="text-xs text-gray-400 mt-1">
-            <template v-if="formData.model_mode==='default'">{{ t('tasks.modelDefaultHint') }}</template>
-          </p>
+          <label>
+            <span>{{ t('tasks.description') }}</span>
+            <textarea v-model="formData.description" rows="1" :placeholder="t('taskBoard.descriptionHint')"
+              class="${UiClasses.input}"></textarea>
+          </label>
         </div>
-        <div v-if="formData.kind==='script'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.scriptPath') }} *</label>
-          <input type="text" v-model="formData.script_path" required :placeholder="t('tasks.scriptPathPlaceholder')"
-            class="${UiClasses.input}">
-          <p class="text-xs text-gray-400 mt-1">{{ t('tasks.scriptDirHint') }}</p>
-        </div>
-        <div v-if="formData.kind==='script'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.scriptArgs') }}</label>
-          <input type="text" v-model="formData.script_args" :placeholder="t('tasks.scriptArgsPlaceholder')"
-            class="${UiClasses.input}">
-        </div>
-
-        <div v-if="formData.kind==='ai'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.sessionMode') || 'Session Mode' }}</label>
-          <div class="mb-3">
-            <segmented-control :model-value="formData.session_mode" :options="sessionModeOptions"
-                               @update:model-value="setSessionMode($event)"></segmented-control>
-          </div>
-          <div v-if="formData.session_mode==='manual'" class="relative">
-            <select v-model="formData.session_id"
-              class="${UiClasses.input} appearance-none pr-8">
-              <option value="">{{ t('tasks.selectSession') || '-- Select session --' }}</option>
-              <option v-if="loadingSessions" disabled>{{ t('common.loading') }}...</option>
-              <option v-for="sess in sessions" :key="sess.session_id" :value="sess.session_id">
-                {{ sess.title || sess.session_id.slice(0,8) }} · {{ formatSessionTime(sess.updated_at) }}
-              </option>
-            </select>
-            <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400"></i>
-          </div>
-          <p class="text-xs text-gray-400 mt-1">
-            <template v-if="formData.session_mode==='once'">{{ t('tasks.sessionModeOnceHint') || 'Auto-create on first run, then reuse' }}</template>
-            <template v-else-if="formData.session_mode==='always'">{{ t('tasks.sessionModeAlwaysHint') || 'Create a new session every run' }}</template>
-            <template v-else>{{ t('tasks.sessionModeManualHint') || 'Use the selected session' }}</template>
-          </p>
-        </div>
-
-        <div class="grid grid-cols-2 gap-4">
-          <div>
-            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.maxRetries') }}</label>
-            <input type="number" min="0" max="10" v-model.number="formData.max_retries"
+        <label v-if="formData.kind==='ai'">
+          <span>{{ t('tasks.prompt') }} <b>*</b>
+            <small>{{ t('tasks.characters', {count:formData.prompt?.length||0}) }}</small>
+          </span>
+          <textarea v-model="formData.prompt" rows="4" required :placeholder="t('tasks.promptPlaceholder')"
+            class="${UiClasses.input}"></textarea>
+        </label>
+        <template v-else>
+          <label>
+            <span>{{ t('tasks.scriptPath') }} <b>*</b></span>
+            <input type="text" list="task-script-list" v-model="formData.script_path" required
+              :placeholder="t('tasks.scriptPathPlaceholder')" class="${UiClasses.input}">
+            <datalist id="task-script-list">
+              <option v-for="name in scriptNames" :key="name" :value="name"></option>
+            </datalist>
+            <small>{{ t('tasks.scriptDirHint') }}</small>
+          </label>
+          <label>
+            <span>{{ t('tasks.scriptArgs') }}</span>
+            <input type="text" v-model="formData.script_args" :placeholder="t('tasks.scriptArgsPlaceholder')"
               class="${UiClasses.input}">
-            <p class="text-xs text-gray-400 mt-1">{{ t('tasks.retryHint') }}</p>
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.timeoutSeconds') }}</label>
-            <input type="number" min="0" v-model.number="formData.timeout_seconds" :placeholder="t('tasks.timeoutPlaceholder')"
-              class="${UiClasses.input}">
-            <p class="text-xs text-gray-400 mt-1">{{ t('tasks.timeoutHint') }}</p>
-          </div>
-        </div>
+          </label>
+        </template>
 
-        <!-- Schedule -->
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.scheduleType') }}</label>
-          <div class="grid grid-cols-4 gap-3">
+        <fieldset class="task-schedule">
+          <legend>{{ t('tasks.scheduleType') }}</legend>
+          <div class="task-choice task-schedule-choice">
             <button v-for="opt in scheduleTypeOptions" :key="opt.value" type="button"
-                    @click="formData.schedule_type=opt.value"
-                    :class="formData.schedule_type===opt.value?'border-primary bg-primary/5':'border-gray-200 dark:border-gray-600'"
-                    class="p-3 border-2 rounded-lg text-center transition-colors hover:border-primary/50">
-              <i :data-lucide="opt.icon" class="w-5 h-5 mx-auto mb-1" :class="opt.color"></i>
-              <div class="text-xs font-medium">{{ opt.label }}</div>
+              @click="formData.schedule_type=opt.value" :aria-pressed="formData.schedule_type===opt.value">
+              <i :data-lucide="opt.icon" aria-hidden="true"></i>{{ opt.label }}
             </button>
           </div>
-        </div>
+          <div v-if="formData.schedule_type==='once'">
+            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.runAt') }} *</label>
+            <input type="datetime-local" v-model="formData.schedule_run_at" :min="getMinDateTime()"
+              class="${UiClasses.input}">
+          </div>
 
-        <div v-if="formData.schedule_type==='once'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.runAt') }} *</label>
-          <input type="datetime-local" v-model="formData.schedule_run_at" :min="getMinDateTime()"
-            class="${UiClasses.input}">
-        </div>
-        
-        <div v-if="formData.schedule_type==='periodic'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.periodicMode') || 'Periodic Mode' }} *</label>
-          <select v-model="formData.periodic_mode"
-            class="${UiClasses.input} mb-3">
-            <option v-for="group in periodicFieldGroups" :key="group.mode" :value="group.mode">{{ t(group.modeLabelKey) || group.modeFallback }}</option>
-          </select>
+          <div v-if="formData.schedule_type==='periodic'">
+            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ t('tasks.periodicMode') || 'Periodic Mode' }} *</label>
+            <select v-model="formData.periodic_mode"
+              class="${UiClasses.input} mb-3">
+              <option v-for="group in periodicFieldGroups" :key="group.mode" :value="group.mode">{{ t(group.modeLabelKey) || group.modeFallback }}</option>
+            </select>
 
-          <!-- Per-mode fields driven by PERIODIC_FIELD_GROUPS: the eight
-               hand-written blocks collapsed into one v-for + v-if on the
-               active kind. Field chrome (gray-100 input/select styling) is a
-               deliberate variant of UiClasses.input / inputCompact. -->
-          <template v-for="group in periodicFieldGroups" :key="group.mode">
-            <div v-if="formData.periodic_mode===group.mode" :class="group.grid">
-              <div v-for="field in group.fields" :key="field.model">
-                <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t(field.labelKey) || field.fallback }}</label>
-                <input v-if="field.type==='number'" type="number" v-model.number="formData[field.model]"
-                  :min="field.min" :max="field.max"
-                  class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-                <select v-else v-model.number="formData[field.model]"
-                  class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
-                  <option v-for="opt in field.options" :key="opt.value" :value="opt.value">{{ t(opt.labelKey) || opt.fallback }}</option>
-                </select>
+            <template v-for="group in periodicFieldGroups" :key="group.mode">
+              <div v-if="formData.periodic_mode===group.mode" class="task-periodic-fields" :class="group.grid">
+                <div v-for="field in group.fields" :key="field.model">
+                  <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">{{ t(field.labelKey) || field.fallback }}</label>
+                  <input v-if="field.type==='number'" type="number" v-model.number="formData[field.model]"
+                    :min="field.min" :max="field.max"
+                    class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
+                  <select v-else v-model.number="formData[field.model]"
+                    class="w-full px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg">
+                    <option v-for="opt in field.options" :key="opt.value" :value="opt.value">{{ t(opt.labelKey) || opt.fallback }}</option>
+                  </select>
+                </div>
               </div>
-            </div>
-          </template>
-        </div>
+            </template>
+          </div>
 
-        <div v-if="formData.schedule_type==='interval'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.scheduleInterval') }} *</label>
-          <input type="text" v-model="formData.schedule_interval" :placeholder="t('tasks.intervalPlaceholder')" @input="validateIntervalInput"
-            :class="intervalValid===false?'border-red-500 focus:ring-red-500':''"
-            class="${UiClasses.input}">
-          <p class="text-xs mt-1" :class="intervalValid===false?'text-red-500':'text-gray-400'">{{ t('tasks.intervalExamples') }}</p>
-        </div>
-        <div v-if="formData.schedule_type==='cron'">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.cronLabel') }} *</label>
-          <input type="text" v-model="formData.schedule_cron" :placeholder="t('tasks.cronPlaceholder')" @input="validateCronInput"
-            :class="cronValid===false?'border-red-500 focus:ring-red-500':''"
-            class="${UiClasses.input}">
-          <p class="text-xs text-gray-400 mt-1">{{ t('tasks.cronHint') }}</p>
-          <div class="mt-3 p-3 bg-gray-50 dark:bg-gray-750 rounded-lg">
-            <div class="${UiClasses.label} mb-2">{{ t('tasks.cronExamples') }}</div>
-            <div class="space-y-1">
-              <div v-for="(ex,i) in cronExamples" :key="i" class="flex items-center justify-between text-xs">
-                <span class="text-gray-600 dark:text-gray-400">{{ ex.label }}</span>
-                <button type="button" @click="formData.schedule_cron=ex.value"
-                  class="px-2 py-1 text-primary hover:bg-primary/10 rounded">{{ t('tasks.useExample') }}</button>
+          <div v-if="formData.schedule_type==='interval'">
+            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.scheduleInterval') }} *</label>
+            <input type="text" v-model="formData.schedule_interval" :placeholder="t('tasks.intervalPlaceholder')" @input="validateIntervalInput"
+              :class="intervalValid===false?'border-red-500 focus:ring-red-500':''"
+              class="${UiClasses.input}">
+            <p class="text-xs mt-1" :class="intervalValid===false?'text-red-500':'text-gray-400'">{{ t('tasks.intervalExamples') }}</p>
+          </div>
+          <div v-if="formData.schedule_type==='cron'">
+            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.cronLabel') }} *</label>
+            <input type="text" v-model="formData.schedule_cron" :placeholder="t('tasks.cronPlaceholder')" @input="validateCronInput"
+              :class="cronValid===false?'border-red-500 focus:ring-red-500':''"
+              class="${UiClasses.input}">
+            <p class="text-xs text-gray-400 mt-1">{{ t('tasks.cronHint') }}</p>
+            <div class="mt-3 p-3 bg-gray-50 dark:bg-gray-750 rounded-lg">
+              <div class="${UiClasses.label} mb-2">{{ t('tasks.cronExamples') }}</div>
+              <div class="space-y-1">
+                <div v-for="(ex,i) in cronExamples" :key="i" class="flex items-center justify-between text-xs">
+                  <span class="text-gray-600 dark:text-gray-400">{{ ex.label }}</span>
+                  <button type="button" @click="formData.schedule_cron=ex.value; validateCronInput()"
+                    class="px-2 py-1 text-primary hover:bg-primary/10 rounded">{{ t('tasks.useExample') }}</button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-        <div v-if="formData.schedule_type">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.timezone') }}</label>
-          <select v-model="formData.schedule_timezone"
-            class="${UiClasses.input}">
-            <option value="UTC">UTC (GMT+0)</option>
-            <option value="Asia/Shanghai">Asia/Shanghai (GMT+8)</option>
-            <option value="Asia/Tokyo">Asia/Tokyo (GMT+9)</option>
-            <option value="Europe/London">Europe/London (GMT+0/+1)</option>
-            <option value="America/New_York">America/New_York (EST/EDT)</option>
-            <option value="America/Los_Angeles">America/Los_Angeles (PST/PDT)</option>
-          </select>
-        </div>
-        <div v-if="formData.schedule_type && schedulePreview" class="p-3 bg-primary-50 dark:bg-primary-900/20 rounded-lg border border-primary-200 dark:border-primary-800">
-          <div class="text-xs font-medium text-primary-700 dark:text-primary-300 mb-1">{{ t('tasks.schedulePreview') }}</div>
-          <div class="text-sm text-primary-600 dark:text-primary-400">{{ schedulePreview }}</div>
-        </div>
-        <div v-if="formData.schedule_type && formData.schedule_type!=='once'" class="grid grid-cols-2 gap-4">
-          <label class="text-sm"><input type="checkbox" v-model="formData.reschedule_on_failure"> {{ t('tasks.rescheduleOnFailure') || '失败后继续调度' }}</label>
-          <label class="text-sm">{{ t('tasks.maxConsecutiveFailures') || '连续失败上限（0 不限制）' }}
-            <input type="number" min="0" v-model.number="formData.max_consecutive_failures" class="${UiClasses.input}">
-          </label>
-          <label v-if="formData.schedule_type==='interval'||formData.schedule_type==='periodic'" class="text-sm"><input type="checkbox" v-model="formData.run_immediately"> {{ t('tasks.runImmediately') || '创建后立即运行' }}</label>
-        </div>
-
+          <div v-if="formData.schedule_type">
+            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ t('tasks.timezone') }}</label>
+            <select v-model="formData.schedule_timezone"
+              class="${UiClasses.input}">
+              <option value="UTC">UTC (GMT+0)</option>
+              <option value="Asia/Shanghai">Asia/Shanghai (GMT+8)</option>
+              <option value="Asia/Tokyo">Asia/Tokyo (GMT+9)</option>
+              <option value="Europe/London">Europe/London (GMT+0/+1)</option>
+              <option value="America/New_York">America/New_York (EST/EDT)</option>
+              <option value="America/Los_Angeles">America/Los_Angeles (PST/PDT)</option>
+            </select>
+          </div>
+          <div v-if="formData.schedule_type && schedulePreview" class="p-3 bg-primary-50 dark:bg-primary-900/20 rounded-lg border border-primary-200 dark:border-primary-800">
+            <div class="text-xs font-medium text-primary-700 dark:text-primary-300 mb-1">{{ t('tasks.schedulePreview') }}</div>
+            <div class="text-sm text-primary-600 dark:text-primary-400">{{ schedulePreview }}</div>
+          </div>
+          <div v-if="formData.schedule_type && formData.schedule_type!=='once'" class="task-schedule-options">
+            <label><input type="checkbox" v-model="formData.reschedule_on_failure"> {{ t('tasks.rescheduleOnFailure') }}</label>
+            <label v-if="formData.schedule_type==='interval'||formData.schedule_type==='periodic'">
+              <input type="checkbox" v-model="formData.run_immediately"> {{ t('tasks.runImmediately') }}
+            </label>
+            <label v-if="formData.reschedule_on_failure">{{ t('tasks.maxConsecutiveFailures') }}
+              <input type="number" min="0" v-model.number="formData.max_consecutive_failures" class="${UiClasses.inputCompact}">
+            </label>
+          </div>
+        </fieldset>
+        <details class="task-advanced">
+          <summary>
+            <i data-lucide="settings-2" aria-hidden="true"></i>{{ t('taskBoard.options') }}
+            <small>{{ t(formData.kind==='ai'?'taskBoard.aiOptions':'taskBoard.scriptOptions') }}</small>
+            <span class="task-advanced-chevron"><i data-lucide="chevron-down" aria-hidden="true"></i></span>
+          </summary>
+          <div class="task-advanced-fields">
+            <template v-if="formData.kind==='ai'">
+              <label>
+                <span>{{ t('agents.executor') }}</span>
+                <select v-model="formData.agent_id" class="${UiClasses.input}">
+                  <option value="">{{ t('agents.inherit') }}</option>
+                  <option v-for="a in teamRoles" :key="a.name" :value="a.name">{{ a.name }}</option>
+                </select>
+              </label>
+              <div>
+                <div class="task-option-line">
+                  <span>{{ t('tasks.model') }}</span>
+                  <segmented-control :model-value="formData.model_mode" :options="modelModeOptions"
+                    @update:model-value="setModelMode($event)"></segmented-control>
+                </div>
+                <select v-if="formData.model_mode==='specify'" v-model="formData.model" :aria-label="t('tasks.model')"
+                  class="${UiClasses.input}">
+                  <option value="">{{ t('tasks.selectModel') }}</option>
+                  <option v-if="availableModels.length===0 && loadingModels" disabled>{{ t('common.loading') }}</option>
+                  <option v-for="m in availableModels" :key="m.id || m.name" :value="m.id || m.name">
+                    {{ m.name || m.id }}
+                  </option>
+                </select>
+                <small v-else>{{ t('tasks.modelDefaultHint') }}</small>
+              </div>
+              <div>
+                <div class="task-option-line">
+                  <span>{{ t('tasks.sessionMode') }}</span>
+                  <segmented-control :model-value="formData.session_mode" :options="sessionModeOptions"
+                    @update:model-value="setSessionMode($event)"></segmented-control>
+                </div>
+                <select v-if="formData.session_mode==='manual'" v-model="formData.session_id" :aria-label="t('tasks.sessionId')"
+                    class="${UiClasses.input}">
+                  <option value="">{{ t('tasks.selectSession') }}</option>
+                  <option v-if="loadingSessions" disabled>{{ t('common.loading') }}</option>
+                  <option v-for="sess in sessions" :key="sess.session_id" :value="sess.session_id">
+                    {{ sess.title || sess.session_id.slice(0,8) }} · {{ formatSessionTime(sess.updated_at) }}
+                  </option>
+                </select>
+                <small>{{ t(formData.session_mode==='once'?'tasks.sessionModeOnceHint':
+                  formData.session_mode==='always'?'tasks.sessionModeAlwaysHint':'tasks.sessionModeManualHint') }}</small>
+              </div>
+            </template>
+            <div class="task-field-pair">
+              <label>
+                <span>{{ t('tasks.maxRetries') }}</span>
+                <input type="number" min="0" max="10" v-model.number="formData.max_retries" class="${UiClasses.input}">
+                <small>{{ t('tasks.retryHint') }}</small>
+              </label>
+              <label>
+                <span>{{ t('tasks.timeoutSeconds') }}</span>
+                <input type="number" min="0" v-model.number="formData.timeout_seconds" :placeholder="t('tasks.timeoutPlaceholder')"
+                  class="${UiClasses.input}">
+                <small>{{ t('tasks.timeoutHint') }}</small>
+              </label>
+            </div>
+          </div>
+        </details>
       </form>
-
-      <!-- Footer: fixed -->
       <template #footer>
         <div class="flex justify-end gap-3">
           <base-button variant="secondary" @click="closeModal()">{{ t('common.cancel') }}</base-button>
@@ -495,11 +898,17 @@ const TasksPage = {
   data() {
     return {
       loading: true,
+      hasLoaded: false,
+      loadFailed: false,
+      scope: 'all',
+      pageSize: 25,
+      pageNumber: 1,
       showModal: false,
       searchQuery: '',
       activeKindFilter: 'all',
       detailTaskId: null,
       tasks: [],
+      scriptNames: [],
       sessions: [],
       loadingSessions: false,
       intervalValid: null,
@@ -512,6 +921,20 @@ const TasksPage = {
       // option list and its v-for field groups).
       periodicFieldGroups: PERIODIC_FIELD_GROUPS,
     };
+  },
+
+  watch: {
+    searchQuery() { this.pageNumber = 1; },
+    scope() { this.pageNumber = 1; },
+    activeKindFilter() { this.pageNumber = 1; },
+    pageCount(count) { if (this.pageNumber>count) this.pageNumber = count; },
+    visibleTasks(tasks) {
+      if (this.detailTaskId && !tasks.some(t=>t.task_id===this.detailTaskId)) this.detailTaskId = null;
+    },
+    showModal(open) {
+      if (open) this.$refs.scripts.request('/api/task-scripts').then(names=>{ this.scriptNames=names; })
+        .catch(e=>BoarAiStore.actions.error(e.message));
+    },
   },
 
   computed: {
@@ -535,8 +958,8 @@ const TasksPage = {
     },
     taskKindOptions() {
       return [
-        { value: 'ai', label: 'AI', icon: 'bot' },
-        { value: 'script', label: 'Script', icon: 'terminal' },
+        { value: 'ai', label: this.t('tasks.aiTask'), icon: 'bot' },
+        { value: 'script', label: this.t('tasks.scriptTask'), icon: 'terminal' },
       ];
     },
     modelModeOptions() {
@@ -554,21 +977,35 @@ const TasksPage = {
     },
     scheduleTypeOptions() {
       return [
-        { value: '', label: this.t('tasks.noSchedule'), icon: 'ban', color: 'text-gray-500' },
-        { value: 'once', label: this.t('tasks.scheduleOnce'), icon: 'clock', color: 'text-sun-500' },
-        { value: 'periodic', label: this.t('tasks.schedulePeriodic') || 'Periodic', icon: 'repeat', color: 'text-primary-500' },
-        { value: 'interval', label: this.t('tasks.scheduleInterval') || 'Interval', icon: 'timer', color: 'text-primary-500' },
-        { value: 'cron', label: this.t('tasks.scheduleCron'), icon: 'calendar', color: 'text-mint-500' },
+        { value: '', label: this.t('tasks.noSchedule'), icon: 'ban' },
+        { value: 'once', label: this.t('tasks.scheduleOnce'), icon: 'clock' },
+        { value: 'periodic', label: this.t('tasks.schedulePeriodic') || 'Periodic', icon: 'repeat' },
+        { value: 'interval', label: this.t('tasks.scheduleInterval') || 'Interval', icon: 'timer' },
+        { value: 'cron', label: this.t('tasks.scheduleCron'), icon: 'calendar' },
+      ];
+    },
+    overview() {
+      return [
+        { value:'all', icon:'layers', label:this.t('taskBoard.all'), count:this.tasks.length },
+        { value:'running', icon:'activity', label:this.t('tasks.running'), count:this.tasks.filter(t=>t.status==='running').length },
+        { value:'scheduled', icon:'calendar', label:this.t('taskBoard.scheduled'), count:this.tasks.filter(this.hasNextRun).length },
+        { value:'attention', icon:'alert-circle', label:this.t('taskBoard.attention'), count:this.tasks.filter(this.needsAttention).length },
       ];
     },
     filteredTasks() {
-      let f = this.tasks;
-      if (this.activeKindFilter!=='all') f = f.filter(t=>t.kind===this.activeKindFilter);
-      if (this.searchQuery) {
-        const q = this.searchQuery.toLowerCase();
-        f = f.filter(t=>(t.title||'').toLowerCase().includes(q)||(t.description||'').toLowerCase().includes(q));
-      }
-      return f;
+      const query = this.searchQuery.trim().toLowerCase();
+      return this.tasks.filter(task => {
+        if (this.activeKindFilter!=='all' && task.kind!==this.activeKindFilter) return false;
+        if (this.scope==='running' && task.status!=='running') return false;
+        if (this.scope==='scheduled' && !this.hasNextRun(task)) return false;
+        if (this.scope==='attention' && !this.needsAttention(task)) return false;
+        return !query || [task.title, task.description, task.script_path].some(v=>v?.toLowerCase().includes(query));
+      });
+    },
+    pageCount() { return Math.max(1, Math.ceil(this.filteredTasks.length / this.pageSize)); },
+    visibleTasks() {
+      const start = (this.pageNumber - 1) * this.pageSize;
+      return this.filteredTasks.slice(start, start + this.pageSize);
     },
     canSubmit() {
       if (!this.formData.title?.trim()) return false;
@@ -638,10 +1075,12 @@ const TasksPage = {
     // Listen for real-time task events via WebSocket (debounced)
     this._onTaskEventStore = (eventType, payload) => {
       if (this._isDestroyed) return;
-      clearTimeout(this._taskRefreshTimer);
+      if (this._taskRefreshTimer) return;
       this._taskRefreshTimer = setTimeout(() => {
+        this._taskRefreshTimer = null;
         if (this._isDestroyed) return;
-        this.loadTasks();
+        if (this.loading) this._refreshPending = true;
+        else this.loadTasks();
       }, 1000);
     };
     BoarAiStore._onTaskEvent = this._onTaskEventStore;
@@ -656,12 +1095,18 @@ const TasksPage = {
   },
 
   methods: {
-    getMinDateTime() {
-      return new Intl.DateTimeFormat('sv-SE', {
-        timeZone: this.formData.schedule_timezone || 'UTC', year: 'numeric', month: '2-digit',
-        day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-      }).format(new Date()).replace(' ', 'T');
+    wallTime(zone) {
+      // Unknown server-local time and unsupported time zones cannot be compared
+      // with the browser clock. Leave validation to the scheduler in that case.
+      if (!zone || zone.toLowerCase()==='local') return '';
+      try {
+        return new Intl.DateTimeFormat('sv-SE', {
+          timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle:'h23',
+        }).format(new Date()).replace(' ', 'T');
+      } catch { return ''; }
     },
+    getMinDateTime() { return this.wallTime(this.formData.schedule_timezone).slice(0,16); },
 
     validateInterval(expr) {
       if (!expr || !String(expr).trim()) return false;
@@ -757,9 +1202,18 @@ const TasksPage = {
       this.formData = defaultForm();
     },
 
-    openCreateModal() {
+    useScript(name, args, revision) {
+      this.openCreateModal('script');
+      Object.assign(this.formData, {
+        title: name.replace(/\.py$/i,''), session_mode:'manual',
+        script_path: name, script_args: args, selectedScript: { name, revision },
+      });
+    },
+
+    openCreateModal(kind='ai') {
       this._editRequest = null;
       this.resetForm();
+      this.formData.kind = kind;
       this.showModal = true;
       this.loadModelsForPicker();
     },
@@ -819,6 +1273,7 @@ const TasksPage = {
         kind: full.kind || 'ai',
         script_path: full.script_path || '',
         script_args: (full.script_args || []).join(' '),
+        original_args: full.script_args || [],
         session_id: full.session_id || '',
         session_mode: full.session_mode || 'once',
         prompt: full.prompt || '',
@@ -865,13 +1320,38 @@ const TasksPage = {
       const request = this._listRequest = Symbol();
       this.loading = true;
       try {
-        const tasks = await BoarAiStore.api.getTasks();
-        if (request === this._listRequest) this.tasks = tasks;
+        // Fetch summaries in batches so search, counts and filters include older tasks.
+        const byId = new Map();
+        const limit = 500;
+        for (let offset=0; ; offset+=limit) {
+          const batch = await BoarAiStore.api.getTasks({ limit, offset });
+          if (request!==this._listRequest || this._isDestroyed) return;
+          const before = byId.size;
+          for (const task of batch) byId.set(task.task_id, task);
+          if (batch.length<limit || byId.size===before) break;
+        }
+        this.hasLoaded = true;
+        this.loadFailed = false;
+        const previous = this.tasks.find(t=>t.task_id===this.detailTaskId);
+        this.tasks = [...byId.values()];
+        const expanded = this.tasks.find(t=>t.task_id===this.detailTaskId);
+        if (expanded) {
+          if (previous) {
+            // Preserve expanded content while fetching the updated tree.
+            Object.assign(expanded, { ...previous, ...expanded });
+          }
+          this.loadDetail(expanded);
+        } else if (this.detailTaskId) this.detailTaskId = null;
       } catch (e) {
-        if (request !== this._listRequest) return;
-        BoarAiStore.actions.error(window.i18n?.t('notifications.loadTasksFailed') || 'Failed to load tasks');
+        if (request===this._listRequest) this.loadFailed = true;
       } finally {
-        if (request === this._listRequest) this.loading = false;
+        if (request===this._listRequest) {
+          this.loading = false;
+          if (this._refreshPending && !this._isDestroyed) {
+            this._refreshPending = false;
+            this.loadTasks();
+          }
+        }
       }
     },
 
@@ -908,8 +1388,12 @@ const TasksPage = {
         }
         if (this.formData.kind === 'script') {
           payload.script_path = this.formData.script_path.trim();
-          if (this.formData.script_args?.trim())
-            payload.script_args = this.formData.script_args.trim().split(/\s+/).filter(Boolean);
+          const selected = this.formData.selectedScript;
+          if (selected && selected.name === payload.script_path) payload.script_revision = selected.revision;
+          const args = this.formData.script_args || '';
+          if (args !== (this.formData.original_args || []).join(' ')) {
+            payload.script_args = args.trim().split(/\s+/).filter(Boolean);
+          }
         }
         if (this.formData.session_mode) {
           payload.session_mode = this.formData.session_mode;
@@ -920,12 +1404,17 @@ const TasksPage = {
 
         const schedule = this.buildSchedulePayload();
         const previous = this.formData.original_schedule;
-        if (schedule && previous && schedule.type !== 'once' && schedule.type === previous.type &&
-            schedule.expression === previous.expression && schedule.timezone === previous.timezone &&
-            previous.next_run_at) schedule.next_run_at = previous.next_run_at;
-        if (schedule) {
+        const unchanged = schedule && previous && schedule.type === previous.type &&
+          schedule.timezone === (previous.timezone || 'UTC') &&
+          (schedule.type === 'once'
+            ? schedule.next_run_at.slice(0, 16) === previous.next_run_at?.slice(0, 16)
+            : schedule.expression === previous.expression) &&
+          schedule.run_immediately === !!previous.run_immediately &&
+          schedule.reschedule_on_failure === (previous.reschedule_on_failure !== false) &&
+          schedule.max_consecutive_failures === (previous.max_consecutive_failures || 0);
+        if (schedule && !unchanged) {
           payload.schedule = schedule;
-        } else if (this.formData.isEdit && !this.formData.schedule_type) {
+        } else if (this.formData.isEdit && previous && !this.formData.schedule_type) {
           payload.schedule = null;
         }
 
@@ -935,7 +1424,8 @@ const TasksPage = {
           if (idx >= 0) this.tasks[idx] = { ...this.tasks[idx], ...updated };
         } else {
           const task = await BoarAiStore.api.createTask(payload);
-          this.tasks.unshift(task);
+          this.clearFilters();
+          this.tasks = [task, ...this.tasks.filter(t=>t.task_id!==task.task_id)];
         }
         this.closeModal();
       } catch (e) {
@@ -947,7 +1437,17 @@ const TasksPage = {
 
     toggleDetail(task) {
       this.detailTaskId = this.detailTaskId===task.task_id?null:task.task_id;
-      if (this.detailTaskId) BoarAiStore.api.getTaskTree(task.task_id).then(tree=>{if(tree)Object.assign(task,tree);}).catch(()=>{});
+      if (this.detailTaskId) this.loadDetail(task);
+    },
+
+    async loadDetail(task) {
+      const request = this._detailRequest = Symbol();
+      try {
+        const tree = await BoarAiStore.api.getTaskTree(task.task_id);
+        if (tree && request===this._detailRequest && this.detailTaskId===task.task_id) Object.assign(task,tree);
+      } catch (error) {
+        if (request===this._detailRequest && this.detailTaskId===task.task_id) BoarAiStore.actions.error(error.message);
+      }
     },
 
     isTaskBusy(t) { return !!(this.busyTaskIds && this.busyTaskIds[t.task_id]); },
@@ -958,12 +1458,12 @@ const TasksPage = {
     async executeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.executeTask(t.task_id);await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async cancelTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.cancelTask(t.task_id);t.status='cancelled';}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async pauseTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.pauseTask(t.task_id);t.status='paused';}catch(e){BoarAiStore.actions.error(e.message);} }); },
-    async resumeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.resumeTask(t.task_id);t.status=t.schedule?'pending':'running';}catch(e){BoarAiStore.actions.error(e.message);} }); },
+    async resumeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.resumeTask(t.task_id);await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async reenableTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.updateTask(t.task_id,{status:'pending',retry_count:0,result:null,error:null,progress:0});await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async confirmDelete(t) {
       const confirmed = await BoarAiStore.actions.confirm({
         title: window.i18n?.t('notifications.deleteConfirmTitle') || 'Delete?',
-        message: window.i18n?.t('notifications.deleteConfirmMessage') || 'Are you sure you want to delete this task?',
+        message: t.kind==='script' ? this.t('scripts.deleteTask') : window.i18n?.t('notifications.deleteConfirmMessage') || 'Are you sure you want to delete this task?',
         confirmText: window.i18n?.t('common.delete') || 'Delete',
         type: 'danger',
       });
@@ -991,34 +1491,74 @@ const TasksPage = {
       return window.UiKit ? window.UiKit.formatTime(iso, window.i18n) : '';
     },
 
-    isActive(s){return['running','queued','paused'].includes(s);},
-    canExecute(t){return!['running','queued'].includes(t.status);},
-    canCancel(t){return['running','queued'].includes(t.status);},
-    canPause(t){return t.status==='running';},
-    canResume(t){return t.status==='paused';},
-    formatTime(i){if(!i)return'-';try{return new Date(i).toLocaleString();}catch(e){return i;}},
-    formatScheduleTime(s){return s?.next_run_at ? `${String(s.next_run_at).replace('T',' ').slice(0,19)} (${s.timezone||'local'})` : '-';},
-
-    // Unified status meta: one map instead of 5 parallel getStatus* methods.
-    getStatusMeta(s) {
-      const meta = {
-        pending:    { icon: 'clock',        color: 'text-sun-500', bg: 'bg-sun-100 dark:bg-sun-900/30 text-sun-800 dark:text-sun-300', label: this.t('tasks.pending') },
-        queued:     { icon: 'hourglass',    color: 'text-gray-500',  bg: 'bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300', label: this.t('tasks.queued') },
-        running:    { icon: 'loader-2',     color: 'text-primary-500 animate-spin', bg: 'bg-primary-100 dark:bg-primary-900/30 text-primary-800 dark:text-primary-300', label: this.t('tasks.executing') },
-        paused:     { icon: 'pause-circle', color: 'text-sun-500', bg: 'bg-sun-100 dark:bg-sun-900/30 text-sun-800 dark:text-sun-300', label: this.t('tasks.paused') },
-        completed:  { icon: 'check-circle', color: 'text-mint-500', bg: 'bg-mint-100 dark:bg-mint-900/30 text-mint-800 dark:text-mint-300', label: this.t('tasks.executionSuccess') },
-        failed:     { icon: 'alert-circle', color: 'text-red-500',   bg: 'bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300', label: this.t('tasks.error') },
-        cancelled:  { icon: 'x-circle',     color: 'text-gray-500',  bg: 'bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300', label: this.t('tasks.cancelled') },
-        skipped:    { icon: 'skip-forward', color: 'text-gray-500',  bg: 'bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300', label: this.t('tasks.skipped') },
-      };
-      return meta[s] || { icon: 'circle', color: 'text-gray-500', bg: 'bg-gray-100 dark:bg-gray-700', label: s };
+    clearFilters() {
+      this.scope = 'all';
+      this.activeKindFilter = 'all';
+      this.searchQuery = '';
+      this.pageNumber = 1;
     },
-    getStatusIcon(s) { return this.getStatusMeta(s).icon; },
-    getStatusIconBg(s) { return this.getStatusMeta(s).bg; },
-    getStatusIconColor(s) { return this.getStatusMeta(s).color; },
-    getStatusBadge(s) { return this.getStatusMeta(s).bg; },
-    getStatusLabel(s) { return this.getStatusMeta(s).label; },
-
+    goToPage(page) {
+      this.pageNumber = page;
+      this.$nextTick(() => this.$refs.board?.scrollIntoView({ block:'start' }));
+    },
+    hasNextRun(task) {
+      return !!task.schedule?.next_run_at && ['pending','running','queued'].includes(task.status)
+        && (task.status==='pending' || task.schedule.type!=='once');
+    },
+    needsAttention(task) {
+      return task.status==='failed' || (task.status==='pending' && !task.active_run_id &&
+        (task.last_run || task.run_history?.at(-1))?.status==='failed');
+    },
+    hasConsole(task) {
+      return task.kind==='script' && !!(task.run_count || task.run_history?.length || task.active_run_id);
+    },
+    statusKey(task) {
+      return task.status==='pending' && this.hasNextRun(task) ? 'scheduled' : task.status;
+    },
+    statusLabel(task) {
+      const key = this.statusKey(task);
+      if (key==='scheduled') return this.t('taskBoard.scheduled');
+      if (key==='pending') return this.t('taskBoard.pending');
+      return this.t('tasks.' + key);
+    },
+    progressPercent(task) { return Math.min(100, Math.max(0, Math.round(task.progress * 100))); },
+    canExecute(t) { return !['running','queued','paused'].includes(t.status); },
+    canCancel(t) { return ['running','queued'].includes(t.status); },
+    canPause(t) { return t.status==='running'; },
+    canResume(t) { return t.status==='paused'; },
+    formatTime(iso) {
+      if (!iso) return '–';
+      const date = new Date(iso);
+      return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+    },
+    // The API stores next_run_at in the schedule's timezone, not the browser's.
+    formatScheduleTime(s) {
+      return s?.next_run_at ? `${String(s.next_run_at).replace('T',' ').slice(0,19)} (${s.timezone||'local'})` : '–';
+    },
+    shortTime(iso) {
+      const value = String(iso).replace('T',' ').slice(0,19).replace(/(\d\d:\d\d):00$/, '$1');
+      return value.startsWith(new Date().getFullYear()+'-') ? value.slice(5) : value;
+    },
+    isCurrentSlot(task) {
+      // A recurring run advances its deadline on completion. While it runs,
+      // avoid presenting the expired slot as the next execution time.
+      if (!this.canCancel(task)) return false;
+      const now = this.wallTime(task.schedule.timezone);
+      return !!now && task.schedule.next_run_at.slice(0,19)<=now;
+    },
+    scheduleLabel(s) {
+      let label = s.type==='once' ? this.t('tasks.scheduleOnce') : this.t('tasks.scheduleCron');
+      if (s.type==='interval' && s.expression) {
+        const period = {'1d':'Daily', '1h':'Hourly', '1w':'Weekly', '1M':'Monthly'}[s.expression.split('@')[0]];
+        const amount = /^(\d+)\s*([smhd])/i.exec(s.expression);
+        if (s.expression.includes('@') && period) label = this.t('tasks.periodic'+period);
+        else if (amount) {
+          const unit = {s:'seconds',m:'minutes',h:'hours',d:'days'}[amount[2].toLowerCase()];
+          label = this.t('taskBoard.every', { value:amount[1], unit:this.t('tasks.'+unit), short:amount[2].toLowerCase() });
+        } else label = s.expression;
+      }
+      return [label, s.timezone].filter(Boolean).join(' · ');
+    },
 
   }
 };

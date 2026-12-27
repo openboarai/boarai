@@ -224,7 +224,7 @@ async def initialize_system(project_root: Path):
         )
         await task_manager.start()
 
-        # Start task scheduler (checks scheduled tasks every 30s)
+        # Start task scheduler (checks scheduled tasks every 10s)
         from boarai.core.task import get_task_scheduler
         scheduler = get_task_scheduler()
         await scheduler.start()
@@ -408,6 +408,9 @@ async def run_system(extension_manager) -> None:
         raise
     finally:
         logger.info("Shutting down BoarAi...")
+        from boarai.core.task import get_task_manager, get_task_scheduler
+        task_manager = get_task_manager()
+        task_manager.begin_shutdown()
         try:
             from boarai.core.update import stop_auto_check
             await stop_auto_check()
@@ -419,19 +422,20 @@ async def run_system(extension_manager) -> None:
         server_manager = get_server_manager()
         await server_manager.stop()
 
-        # Stop active runs / scheduled tasks before memory/trash
+        # Stop task admission first so cancelled runs cannot schedule retries.
+        try:
+            try:
+                await get_task_scheduler().stop()
+            finally:
+                await task_manager.stop()
+        except Exception as e:  # noqa: BLE001 — continue shutting down other services
+            logger.warning(f"Task manager/scheduler stop failed: {e}")
+
         try:
             from boarai.core.session import get_run_manager
             await get_run_manager().stop()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — continue shutting down other services
             logger.warning(f"Run manager stop failed: {e}")
-
-        try:
-            from boarai.core.task import get_task_scheduler, get_task_manager
-            await get_task_scheduler().stop()
-            await get_task_manager().stop()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Task manager/scheduler stop failed: {e}")
 
         # Stop TrashManager
         from boarai.core.trash import get_trash_manager

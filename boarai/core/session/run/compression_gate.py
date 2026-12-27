@@ -518,12 +518,12 @@ class CompressionGate:
             from boarai.core.prompt.task_state import get_task_state_manager
 
             tsm = get_task_state_manager()
-            ts = await tsm.load(session_id)
+            ts = await asyncio.to_thread(tsm.load, session_id)
             task_context = {
                 "goal": ts.goal,
                 "current_step": ts.current_step,
                 "working_files": ts.working_files,
-                "is_blocked": ts.is_blocked,
+                "is_blocked": bool(ts.open_questions),
             }
         except Exception as e:
             logger.debug("TaskState load skipped: %s", e)
@@ -742,7 +742,7 @@ class CompressionGate:
                 from boarai.core.prompt.task_state import get_task_state_manager
 
                 tsm = get_task_state_manager()
-                existing = await tsm.load(session_id)
+                existing = await asyncio.to_thread(tsm.load, session_id)
                 existing.goal = ts_data.get("goal") or existing.goal
                 existing.current_step = (
                     ts_data.get("current_step") or existing.current_step
@@ -756,7 +756,7 @@ class CompressionGate:
                 existing.completed = list(
                     set(existing.completed + ts_data.get("completed", []))
                 )
-                await tsm.save(existing)
+                await asyncio.to_thread(tsm.save, session_id, existing)
             except Exception as e:
                 logger.debug("TaskState merge skipped: %s", e)
 

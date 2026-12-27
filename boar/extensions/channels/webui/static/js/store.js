@@ -415,6 +415,16 @@ const BoarAiStore = {
               this.onStreamCancelled(sessionId, payload.reason, runId);
             }
           }
+          // Only the terminal failure emits this event, including recurring jobs.
+          if (msg.type === 'task.failed') {
+            const failure = msg.payload?.data || msg.payload || {};
+            if (failure.kind === 'script') {
+              const hint = window.i18n.t('scripts.diagnosis.' + (failure.diagnosis?.category || 'exit'));
+              this.actions.error(window.i18n.t('scripts.failedToast', {
+                name: failure.title || failure.task_id, hint,
+              }), 9000);
+            }
+          }
           // Task events: forward to registered callback
           if (msg.type.startsWith('task.') && this._onTaskEvent) {
             this._onTaskEvent(msg.type, msg.payload);

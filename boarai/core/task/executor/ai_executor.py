@@ -7,10 +7,12 @@ Auto-creates a session if none is assigned.
 
 import asyncio
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
+from weakref import WeakValueDictionary
 
 from ..models import Task, TaskResult
 from ..kind import TaskKind
+from ..storage import TaskPersistenceError
 from .base import BaseTaskExecutor, ExecContext
 
 logger = logging.getLogger(__name__)
@@ -23,7 +25,7 @@ class AIExecutor(BaseTaskExecutor):
 
     def __init__(self) -> None:
         self._run_ids: Dict[str, str] = {}
-        self._cancelled: set = set()
+        self._session_locks = WeakValueDictionary()
 
     async def validate(self, task: Task) -> Optional[str]:
         if not task.prompt and not task.description:
@@ -36,13 +38,17 @@ class AIExecutor(BaseTaskExecutor):
         context: ExecContext,
         progress_callback: Optional[Callable[[float], None]] = None,
     ) -> TaskResult:
-        if task.task_id in self._cancelled:
-            self._cancelled.discard(task.task_id)
-            return TaskResult(success=False, error="Task cancelled before execution")
+        # RunManager replaces an existing run on the same session. Hold the
+        # lock across prompt insertion and completion, but not child joins.
+        if task.session_id and task.session_mode != "always":
+            lock = self._session_locks.setdefault(task.session_id, asyncio.Lock())
+            async with lock:
+                return await self._run(task, context, progress_callback)
+        return await self._run(task, context, progress_callback)
 
-        # A retry starts with the PREVIOUS attempt's result still on the task.
-        # Clear the completion mark first, otherwise a crash during this
-        # attempt would be recovered as "completed" with the old answer.
+    async def _run(self, task, context, progress_callback) -> TaskResult:
+
+        # Never let a prior completion mark certify an interrupted attempt.
         try:
             from boarai.core.runtime.artifact_mark import clear_mark
 
@@ -86,10 +92,13 @@ class AIExecutor(BaseTaskExecutor):
                 try:
                     s = await session_manager.create_session()
                     session_id = getattr(s, "session_id", None) or getattr(s, "id", None) or str(s)
-                    task.session_id = session_id
                     if context.task_manager:
-                        await context.task_manager._save(task)
+                        await context.task_manager.update_task(task.task_id, session_id=session_id)
+                    else:
+                        task.session_id = session_id
                     logger.info(f"AI task {task.task_id}: auto-created & bound session {session_id}")
+                except TaskPersistenceError:
+                    raise
                 except Exception as e:
                     return TaskResult(success=False, error=f"Failed to auto-create session: {e}")
 
@@ -209,7 +218,7 @@ class AIExecutor(BaseTaskExecutor):
                     exit_code=-1,
                 )
 
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, TaskPersistenceError):
             logger.info(f"AI task {task.task_id} cancelled")
             run_id = self._run_ids.get(task.task_id)
             if run_id and run_manager:
@@ -217,13 +226,12 @@ class AIExecutor(BaseTaskExecutor):
                     await run_manager.cancel_run(run_id)
                 except Exception:
                     pass
-            return TaskResult(success=False, error="Task cancelled")
+            raise
         except Exception as e:
             logger.error(f"AI task {task.task_id} error: {e}")
             return TaskResult(success=False, error=str(e), exit_code=-1)
         finally:
             self._run_ids.pop(task.task_id, None)
-            self._cancelled.discard(task.task_id)
 
     @staticmethod
     async def _broadcast_title(session_id: str, title: str) -> None:
@@ -245,8 +253,6 @@ class AIExecutor(BaseTaskExecutor):
             logger.debug(f"Could not broadcast title for session {session_id}: {e}")
 
     async def cancel(self, task_id: str) -> bool:
-        if task_id in self._run_ids:
-            self._cancelled.add(task_id)
         try:
             from boarai.core.session import get_run_manager
             run_manager = get_run_manager()

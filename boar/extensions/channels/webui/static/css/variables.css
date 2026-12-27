@@ -91,6 +91,7 @@
   --accent-yellow: rgb(var(--sun-500));
   --accent-yellow-soft: rgb(var(--sun-50));
   --accent-yellow-text: rgb(var(--sun-800));
+  --accent-violet-text: #6945ba;
   --error-400: 251 113 133;
   --error-600: 225 29 72;
   --error-700: 190 18 60;
@@ -232,6 +233,7 @@ html.dark {
   --accent-yellow: rgb(var(--sun-400));
   --accent-yellow-soft: #3a2c0c;
   --accent-yellow-text: rgb(var(--sun-300));
+  --accent-violet-text: #b69aff;
   --error-color: rgb(var(--error-400));
   --error-color-light: rgb(var(--error-400));
   --error-color-dark: rgb(var(--error-400));

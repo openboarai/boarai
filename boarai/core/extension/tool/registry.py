@@ -9,9 +9,12 @@ Moved from core/extension/registry/tool_registry.py during architecture refactor
 """
 
 import asyncio
+import hashlib
 import inspect
+import json
 import logging
 import threading
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from types import SimpleNamespace
@@ -71,6 +74,8 @@ class ToolParameter:
     required: bool = True
     default: Any = None
     enum: Optional[List[str]] = None
+    # Extra JSON Schema constraints, e.g. array items and nested object fields.
+    schema: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         result = {"name": self.name, "type": self.type, "description": self.description, "required": self.required}
@@ -78,6 +83,8 @@ class ToolParameter:
             result["default"] = self.default
         if self.enum:
             result["enum"] = self.enum
+        if self.schema:
+            result["schema"] = deepcopy(self.schema)
         return result
 
 
@@ -135,6 +142,9 @@ class ToolDefinition:
     Hidden tools remain callable by name (internal callers, HTTP API,
     WebUI) — they just never cost prompt tokens."""
 
+    dangerous_actions: tuple[str, ...] = ()
+    """For aggregate tools, classify these actions as dangerous by default."""
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name, "description": self.description,
@@ -145,15 +155,17 @@ class ToolDefinition:
             "required_permissions": self.required_permissions,
             "timeout": self.timeout, "retry_count": self.retry_count,
             "llm_visible": self.llm_visible,
+            "dangerous_actions": list(self.dangerous_actions),
         }
 
     def to_openai_function(self) -> Dict[str, Any]:
         properties = {}
         required = []
         for param in self.parameters:
-            p = {"type": param.type, "description": param.description}
+            p = deepcopy(param.schema) if param.schema else {}
+            p.update(type=param.type, description=param.description)
             if param.enum:
-                p["enum"] = param.enum
+                p["enum"] = list(param.enum)
             properties[param.name] = p
             if param.required:
                 required.append(param.name)
@@ -580,6 +592,7 @@ class ToolRegistry:
                 tool_name,
                 _agent_config_stub(agent_tools, agent_categories, agent_auto_approve),
                 session_overrides=_session_overrides(session_id),
+                arguments=kwargs,
             )
             if _decision.verdict == "denied":
                 sec.audit_record("tool_deny", {
@@ -901,12 +914,14 @@ class ToolRegistry:
         return [t for t in self._tools.values() if t.status == status]
 
     def visible_tools_key(self) -> str:
-        """Same sorted names as the prompt cache, without building schemas."""
+        """Invalidate cached prompts on schema changes, even under the same tool names."""
         if self._visible_tools_key is None:
             with self._sync_lock:
-                self._visible_tools_key = ",".join(sorted(
-                    name for name, tool in self._tools.items() if name and tool.definition.llm_visible
-                ))
+                if self._visible_tools_key is None:
+                    # Compute once per registration change, not on every model turn.
+                    schemas = sorted(self.get_tool_definitions(), key=lambda d: d["function"]["name"])
+                    data = json.dumps(schemas, sort_keys=True, separators=(",", ":")).encode()
+                    self._visible_tools_key = hashlib.sha256(data).hexdigest()
         return self._visible_tools_key
 
     def get_tool_definitions(self) -> List[Dict[str, Any]]:

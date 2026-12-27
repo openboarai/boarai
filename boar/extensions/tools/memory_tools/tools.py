@@ -149,6 +149,7 @@ async def memory_recall(ctx, **kwargs) -> Dict:
           ToolParameter(name="importance", type="number", required=False, default=0.6,
                         description="Importance 0.0-1.0 (higher = more likely auto-injected)"),
           ToolParameter(name="tags", type="array", required=False,
+                        schema={"items": {"type": "string"}},
                         description="Optional list of tag strings"),
           ToolParameter(name="pod", type="string", required=False, default="user",
                         description="Pod scope: 'global', 'agent', 'session', user or project"),

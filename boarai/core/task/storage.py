@@ -22,12 +22,17 @@ from .models import Task
 logger = logging.getLogger(__name__)
 
 
+class TaskPersistenceError(OSError):
+    """A state write failed. Repeating the executor may repeat side effects."""
+
+
 class TaskStorage:
     """Task storage handler."""
 
     def __init__(self, storage_path: Path):
         """Initialize task storage."""
         self._storage_path = Path(storage_path).resolve()
+        self._write_lock = asyncio.Lock()
         self._ensure_directories()
 
     def _ensure_directories(self) -> None:
@@ -49,7 +54,11 @@ class TaskStorage:
         return path
 
     async def save_task(self, task: Task) -> bool:
-        """Save a task to storage (atomic write)."""
+        """Progress, step updates and lifecycle commits share the same temp path."""
+        async with self._write_lock:
+            return await self._write_task(task)
+
+    async def _write_task(self, task: Task) -> bool:
         try:
             task_path = self._get_task_path(task.task_id)
             task_data = task.to_dict()
@@ -60,10 +69,7 @@ class TaskStorage:
             async with aiofiles.open(tmp_path, "w", encoding="utf-8") as f:
                 await f.write(content)
                 await f.flush()
-                try:
-                    os.fsync(f.fileno())
-                except (OSError, AttributeError):
-                    pass
+                await asyncio.to_thread(os.fsync, f.fileno())
             os.replace(tmp_path, task_path)
 
             logger.debug(f"Saved task {task.task_id} to {task_path}")

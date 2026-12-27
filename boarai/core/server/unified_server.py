@@ -352,7 +352,10 @@ class UnifiedServer:
         self._app.router.add_delete("/api/extensions/{name}", ext_api.handle_uninstall)
 
         # Task API routes
+        from boarai.core.task.script_api import register_script_routes
+
         task_api = get_task_api_handler()
+        register_script_routes(self._app, task_api)
         self._app.router.add_get("/api/tasks", task_api.handle_list_tasks)
         self._app.router.add_post("/api/tasks", task_api.handle_create_task)
         self._app.router.add_get("/api/tasks/stats", task_api.handle_task_stats)

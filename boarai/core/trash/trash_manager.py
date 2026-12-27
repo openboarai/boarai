@@ -289,6 +289,17 @@ class TrashManager:
             metadata=metadata,
         )
 
+    async def trash_task_runs(self, folder: Path) -> Optional[str]:
+        """Move a task's complete run archive as one recoverable item."""
+        if folder.is_symlink() or not folder.is_dir():
+            return None
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+        return await self._trash_item(
+            item_type="file", item_id=f"runs_{folder.name}", source_path=folder,
+            dest_path=self._trash_dir / "files" / f"{stamp}_runs_{folder.name}",
+            ttl=TTL_FILE, metadata={"task_id": folder.name, "reason": "Task run archive"},
+        )
+
     async def trash_skill(
         self,
         skill_name: str,

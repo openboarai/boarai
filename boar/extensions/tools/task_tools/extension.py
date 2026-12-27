@@ -12,7 +12,7 @@ _MANIFEST = ExtensionManifest(
     name="task_tools",
     version="1.0.0",
     extension_type="tool",
-    description="Task management tools — create, update, list tasks",
+    description="Create, schedule, run and inspect AI and Python script tasks",
 )
 
 

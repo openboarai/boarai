@@ -182,10 +182,11 @@ class SecurityManager:
         tool_name: str,
         agent_config: Any = None,
         session_overrides: Optional[Dict[str, Any]] = None,
+        arguments: Any = None,
     ):
         """Authoritative single-tool approval verdict (see ToolGuard.evaluate_tool)."""
         return self.tool_guard.evaluate_tool(
-            tool_name, agent_config, session_overrides=session_overrides
+            tool_name, agent_config, session_overrides=session_overrides, arguments=arguments
         )
 
     def evaluate_batch(

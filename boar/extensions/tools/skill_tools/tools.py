@@ -184,6 +184,8 @@ async def skill_read_resource(ctx, **kwargs) -> Dict:
                                     "Procedure / Pitfalls / Verification. Omit on update "
                                     "to keep the current one."),
           ToolParameter(name="files", type="array", required=False,
+                        schema={"items": {"type": "object", "required": ["path", "content"],
+                                          "properties": {"path": {"type": "string"}, "content": {"type": "string"}}}},
                         description='Resource files shipped with the skill, e.g. '
                                     '[{"path": "scripts/fetch.py", "content": "..."}]. '
                                     'path must start with references/, scripts/ or '

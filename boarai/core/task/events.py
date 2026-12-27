@@ -102,7 +102,15 @@ async def publish_task_completed(task) -> None:
 
 async def publish_task_failed(task) -> None:
     """Publish task.failed event."""
+    from .run_files import diagnosis
+
+    kind = await _kind_str(task)
+    exit_code = task.result.exit_code if task.result else None
     await _publish_task_event(TASK_FAILED, task.task_id, {
+        "title": task.title,
+        "kind": kind,
+        "run_id": task.run_history[-1].run_id if task.run_history else None,
+        "diagnosis": diagnosis(task.error, exit_code) if kind == "script" else None,
         "error": task.error,
         "retry_count": task.retry_count,
         "max_retries": task.max_retries,

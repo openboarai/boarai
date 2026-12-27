@@ -3,6 +3,7 @@
 
 /* Import CSS Variables */
 @import url('./variables.css');
+@import url('./tasks.css');
 
 /*
  * Ensure <i data-lucide> always respects width/height BEFORE Lucide replaces
