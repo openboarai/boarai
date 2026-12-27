@@ -66,6 +66,7 @@ Mix Chinese AND English. Maximum 15 tags.
 Entries:
 {entries}
 
+Keep exact names and identifiers in their original language. Avoid decorative quotes and Markdown.
 Output a strictly valid JSON with these keys:
 - summary (string)
 - key_decisions (list of strings)
@@ -178,6 +179,8 @@ class ReincarnationEngine:
                     pass
                 if response and response.content and response.content.strip():
                     epitaph = response.content.strip()
+                    if epitaph.startswith(("```json\n", "```\n")) and epitaph.endswith("```"):
+                        epitaph = epitaph.split("\n", 1)[1][:-3].strip()
                     tags = []
                     # Try to extract JSON if LLM returned it
                     try:

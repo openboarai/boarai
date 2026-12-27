@@ -19,14 +19,17 @@ that this invariant has exactly one implementation.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
+import os
+import stat
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..runtime import write_text_atomic_async
-from .types import MemoryEntry
+from .types import LifecycleState, MemoryEntry, MemoryQuery
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,7 @@ class FilePodStore(PodStore):
         self._entries_cache: Dict[str, Any] = {}
         self._pod_cache_dirty: Set[str] = set()
         self._tag_index = None
+        self.revisions: Dict[str, int] = {}
 
     @property
     def boarai_dir(self) -> Path:
@@ -125,6 +129,10 @@ class FilePodStore(PodStore):
             return None
 
         rest = pod_uri[len("pod://"):]
+        if "/" in rest:
+            name = rest.split("/", 1)[1]
+            if not name or name in (".", "..") or any(c in name for c in "/\\:\x00"):
+                return None
 
         if rest.startswith("session/"):
             sid = rest[len("session/"):]
@@ -186,59 +194,130 @@ class FilePodStore(PodStore):
         return None
 
     async def read_entries(self, pod_uri: str) -> List[MemoryEntry]:
-        """Read all entries from a pod's JSON file."""
+        """Callers own their entries, including nested tags and metadata."""
+        return copy.deepcopy(await self._snapshot(pod_uri))
+
+    async def _snapshot(self, pod_uri: str) -> List[MemoryEntry]:
+        """Internal read-only view. Never expose or mutate cached entries."""
         path = self.resolve_pod_path(pod_uri)
-        if not path or not path.exists():
+        if path is None:
             return []
         try:
             stat = path.stat()
-            fingerprint = (stat.st_mtime_ns, stat.st_size)
-        except OSError as e:
-            logger.debug(f"Failed to stat pod {pod_uri}: {e}")
-            fingerprint = None
-
-        if fingerprint is not None:
-            cached = self._entries_cache.get(pod_uri)
-            if cached is not None and cached[0] == fingerprint:
-                return list(cached[1])
-
-        try:
-            import aiofiles
-            async with aiofiles.open(path, "r", encoding="utf-8") as f:
-                content = await f.read()
-            if not content.strip():
-                return []
-            data = json.loads(content)
-            if isinstance(data, list):
-                entries = [MemoryEntry.from_dict(e) for e in data]
-                if fingerprint is not None:
-                    self._entries_cache[pod_uri] = (fingerprint, list(entries))
-                return entries
+        except FileNotFoundError:
+            self._entries_cache.pop(pod_uri, None)
             return []
-        except Exception as e:
-            logger.error(f"Failed to read pod {pod_uri}: {e}")
-            return []
+        fingerprint = (stat.st_mtime_ns, stat.st_size)
+        cached = self._entries_cache.get(pod_uri)
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
+
+        # A read failure must never seed a read-modify-write with an empty list.
+        import aiofiles
+        async with aiofiles.open(path, "r", encoding="utf-8") as f:
+            data = json.loads(await f.read())
+        if not isinstance(data, list) or any(
+            not isinstance(row, dict) or not row.get("entry_id")
+            or not isinstance(row.get("content"), str)
+            or not isinstance(row.get("tags", []), list)
+            or not all(isinstance(tag, str) for tag in row.get("tags", []))
+            or not isinstance(row.get("metadata", {}), dict) for row in data
+        ):
+            raise ValueError(f"Invalid memory data in {pod_uri}")
+        entries = [MemoryEntry.from_dict(row) for row in data]
+        for entry in entries:
+            if entry.pod_uri and entry.pod_uri != pod_uri:
+                raise ValueError("Memory pod identity mismatch")
+            entry.pod_uri = pod_uri
+        self._entries_cache[pod_uri] = (fingerprint, entries)
+        return entries
 
     async def write_entries(self, pod_uri: str, entries: List[MemoryEntry]) -> None:
-        """Write entries to a pod's JSON file atomically (tmp + os.replace)."""
+        """Commit the pod before updating caches or the derived tag index."""
         path = self.resolve_pod_path(pod_uri)
-        if not path:
-            logger.error(f"Cannot resolve pod path: {pod_uri}")
-            return
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            data = [e.to_dict() for e in entries]
-            await write_text_atomic_async(
-                path, json.dumps(data, ensure_ascii=False, indent=2)
-            )
-            # The file just changed, so any cached parse of it is stale. Dropping
-            # it rather than replacing it keeps the next read authoritative even
-            # if the filesystem mtime resolution is coarse.
-            self._entries_cache.pop(pod_uri, None)
-            # Invalidate weave pod cache for this pod
-            self.cache_dirty.add(pod_uri)
-        except Exception as e:
-            logger.error(f"Failed to write pod {pod_uri}: {e}")
+        if path is None:
+            raise ValueError(f"Cannot resolve pod path: {pod_uri}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = [e.to_dict() for e in entries]
+        prior = self._entries_cache.get(pod_uri)
+        await write_text_atomic_async(path, json.dumps(data, ensure_ascii=False, indent=2))
+        self._entries_cache.pop(pod_uri, None)
+        self.cache_dirty.add(pod_uri)
+        old = prior[1] if prior else []
+        current = {e.entry_id: e for e in entries}
+        # Additions can wait for the next session. Edits and revocations cannot.
+        if any(e != current.get(e.entry_id) for e in old):
+            self.revisions[pod_uri] = self.revisions.get(pod_uri, 0) + 1
+        if self.tag_index:
+            await self.tag_index.sync_entries(old, entries)
+
+    async def browse_entries(self, pods: List[str], query: MemoryQuery):
+        """Count matching types in one pass and copy only the displayed page."""
+        from collections import Counter
+        counts = Counter()
+        rows = []
+        text = (query.text or "").strip().casefold()
+        for uri in pods:
+            for entry in await self._snapshot(uri):
+                if entry.lifecycle_state != LifecycleState.ACTIVE.value:
+                    continue
+                if query.agent_name and query.agent_name != entry.source_agent:
+                    continue
+                if query.tags and not any(tag in entry.tags for tag in query.tags):
+                    continue
+                if text and not any(text in (value or "").casefold()
+                                    for value in (entry.topic, entry.content, *entry.tags)):
+                    continue
+                counts[entry.entry_type] += 1
+                if not query.entry_type or query.entry_type == entry.entry_type:
+                    rows.append(entry)
+
+        def order(entry):
+            return (entry.importance if query.sort_by == "importance" else 0,
+                    entry.updated_at or entry.created_at or "", entry.pod_uri, entry.entry_id)
+
+        rows.sort(key=order, reverse=True)
+        page = rows[query.offset:query.offset + query.limit]
+        return copy.deepcopy(page), len(rows), dict(counts)
+
+    def list_pods(self) -> List[str]:
+        """Enumerate live, administrable pods without mounting them in chat."""
+        pods = ["pod://global"]
+        for kind, folder in (("shared", "memory/shared"), ("skill", "memory/skills"),
+                             ("session", "sessions"), ("agent", "agents")):
+            parent = self.boarai_dir / folder
+            nested = kind in ("session", "agent")
+            try:
+                with os.scandir(parent) as files:
+                    children = sorted(files, key=lambda item: item.name)
+            except FileNotFoundError:
+                continue
+            for item in children:
+                # Skip links and Windows junctions instead of resolving every
+                # complete path on every keystroke. Never follow linked pods.
+                if item.is_symlink() or (os.name == "nt" and
+                        item.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    continue
+                if nested:
+                    if not item.is_dir(follow_symlinks=False):
+                        continue
+                    path = Path(item.path) / "memory.json"
+                    try:
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if not stat.S_ISREG(info.st_mode) or (os.name == "nt" and
+                            info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        continue
+                    name = item.name
+                else:
+                    if not item.name.endswith(".json") or not item.is_file(follow_symlinks=False):
+                        continue
+                    name = item.name[:-5]
+                uri = f"pod://{kind}/{name}"
+                if self.resolve_pod_path(uri) is not None:
+                    pods.append(uri)
+        return pods
 
     def pod_lock(self, pod_uri: str) -> asyncio.Lock:
         """Return the per-pod lock (created lazily)."""

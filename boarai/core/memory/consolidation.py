@@ -89,27 +89,23 @@ class ConsolidationEngine:
             conflicts = self._detect_conflicts(entries)
             report.conflicts_found = len(conflicts)
 
-            # Step 2: Resolve conflicts
-            for conflict_key, conflict_entries in conflicts.items():
-                resolved = self._resolve_conflict_group(conflict_key, conflict_entries)
-                if resolved:
-                    report.conflicts_resolved += 1
-                    report.details.append(
-                        f"Resolved conflict '{conflict_key}': "
-                        f"{len(conflict_entries)} entries → 1 resolved"
-                    )
+            # A shared title is a review signal, not evidence of contradiction.
+            for topic, group in conflicts.items():
+                report.details.append(f"Review {len(group)} entries with topic {topic!r}")
 
-            # Step 3: Prune stale entries
-            pruned = self._prune_entries(entries)
-            report.entries_pruned = len(pruned)
-
-            # Keep only non-pruned entries
-            pruned_ids = set(e.entry_id for e in pruned)
+            from ..trash import get_trash_manager
+            pruned_ids = set()
+            for entry in self._prune_entries(entries):
+                if entry.metadata.get("learning_id"):
+                    continue
+                if not await get_trash_manager().trash_memory(entry.to_dict()):
+                    raise OSError("Could not preserve memory before consolidation")
+                pruned_ids.add(entry.entry_id)
+            report.entries_pruned = len(pruned_ids)
             entries = [e for e in entries if e.entry_id not in pruned_ids]
             report.total_entries_after = len(entries)
-
-            # Write back pruned set
-            await manager.pod_store.write_entries(pod_uri, entries)
+            if pruned_ids:
+                await manager.pod_store.write_entries(pod_uri, entries)
 
         # Publish event
         bus = get_event_bus()
@@ -137,7 +133,7 @@ class ConsolidationEngine:
             if e.lifecycle_state != LifecycleState.ACTIVE.value:
                 continue
             key = e.topic.lower().strip()[:100]
-            if not key:
+            if not key or key == "reviewed insight":
                 continue
             groups.setdefault(key, []).append(e)
 
@@ -152,38 +148,6 @@ class ConsolidationEngine:
                 conflicts[key] = group
 
         return conflicts
-
-    def _resolve_conflict_group(
-        self, topic_key: str, entries: List[MemoryEntry]
-    ) -> bool:
-        """Resolve a conflict group by selecting the best entry."""
-        if not entries:
-            return False
-
-        # Score each entry: importance-dominant, recency as tiebreaker
-        scored = []
-        for e in entries:
-            try:
-                t = datetime.fromisoformat(e.updated_at or e.created_at).timestamp()
-            except Exception:
-                t = 0
-            score = e.importance * 100 + (t / 1e9)
-            scored.append((score, e))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
-
-        # Mark all but the winner as distilled
-        winner = scored[0][1]
-        for _, e in scored[1:]:
-            e.lifecycle_state = LifecycleState.DISTILLED.value
-
-        # Mark winner with conflict info
-        winner.metadata["conflict_resolved"] = True
-        winner.metadata["conflict_sources"] = [e.entry_id for _, e in scored[1:]]
-        winner.importance = min(1.0, winner.importance + 0.05)  # Slight boost
-        winner.updated_at = datetime.now().isoformat()
-
-        return True
 
     async def _generate_insights(
         self, entries: List[MemoryEntry], pod_uri: str

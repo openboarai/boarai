@@ -28,15 +28,13 @@ from boarai.core.memory.types import EntryType, MemoryEntry, MemoryQuery
 
 logger = logging.getLogger(__name__)
 
-# Valid pod URI shortcuts: "" => global default
 _VALID_ENTRY_TYPES = {e.value for e in EntryType}
 
 
 async def _resolve_pod(pod, ctx, agent_name):
     from boarai.core import learning
     session, _ = await learning.origin(ctx)
-    allowed = dict(learning.scopes(session), agent="pod://agent/" + session.agent_name,
-                   session="pod://session/" + session.session_id, **{"global": "pod://global"})
+    allowed = learning.tool_pods(session)
     if pod in allowed.values():
         return pod
     if pod not in allowed:
@@ -77,20 +75,16 @@ def _format_entry(e: MemoryEntry, brief: bool = False,
 
 
 @tool(name="memory_recall",
-      description="Search long-term memory for entries matching a query. "
-                  "Useful when you need facts, decisions, preferences, or "
-                  "background that may have been stored across sessions but "
-                  "were not auto-injected into context. Returns top matches "
-                  "sorted by relevance/importance.",
+      description="Search all accessible memory scopes in ONE call. Use a short distinctive keyword "
+                  "and omit pod. If no matching fact is found, report unknown without retrying per scope.",
       security_profile=SecurityProfile.NONE,
       compress_strategy=CompressStrategy.LIST,
       suggested_category=SuggestedCategory.READONLY,
       parameters=[
           ToolParameter(name="query", type="string", required=True,
                         description="Natural-language or keyword query (CJK/English tokens)"),
-          ToolParameter(name="pod", type="string", required=False, default="global",
-                        description="Pod scope: '' or 'global', 'agent', 'session', "
-                                    "user or project"),
+          ToolParameter(name="pod", type="string", required=False, default="auto",
+                        description="auto (all accessible scopes), or restrict to user, project, session, agent or global"),
           ToolParameter(name="limit", type="integer", required=False, default=10,
                         description="Max results to return (max 50)"),
           ToolParameter(name="min_importance", type="number", required=False, default=0.0,
@@ -99,7 +93,7 @@ def _format_entry(e: MemoryEntry, brief: bool = False,
 async def memory_recall(ctx, **kwargs) -> Dict:
     """Recall memory entries matching the query across the given pod."""
     query = str(kwargs.get("query") or "").strip()
-    pod = str(kwargs.get("pod") or "global")
+    pod = str(kwargs.get("pod") or "auto")
     limit = int(kwargs.get("limit") or 10)
     min_importance = float(kwargs.get("min_importance") or 0.0)
     if not query:
@@ -108,33 +102,44 @@ async def memory_recall(ctx, **kwargs) -> Dict:
     if mm is None:
         return {"error": "Memory system unavailable"}
 
-    agent_name = _agent_name_from_kwargs(kwargs)
-    pod_uri = await _resolve_pod(pod, ctx, agent_name)
+    from boarai.core import learning
+    session, _ = await learning.origin(ctx)
+    scopes = learning.tool_pods(session)
+    if pod == "auto":
+        uris = list(scopes.values())
+    elif scopes.get(pod, pod) in scopes.values():
+        uris = [scopes.get(pod, pod)]
+    else:
+        raise ValueError("Unknown or inaccessible memory scope")
+    aliases = {uri: key for key, uri in scopes.items()}
     mq = MemoryQuery(
         text=query,
-        pod_uris=[pod_uri],
+        pod_uris=uris,
         min_importance=max(0.0, min(1.0, min_importance)),
         limit=max(1, min(limit, 50)),
         sort_by="relevance",
         sort_desc=True,
     )
     try:
-        hits = await mm.recall(mq, pod_uris=[pod_uri])
+        hits = await mm.recall(mq, pod_uris=uris)
     except Exception as e:  # noqa: BLE001
         logger.error("memory_recall failed: %s", e)
         return {"error": f"Failed to recall memory: {e}"}
 
     return {
         "query": query,
-        "pod": pod_uri,
+        "pod": "auto" if pod == "auto" else uris[0],
+        "searched": [aliases[uri] for uri in uris],
         "count": len(hits),
-        "entries": [_format_entry(h, brief=True) for h in hits],
+        "entries": [dict(_format_entry(h, brief=True), pod=aliases[h.pod_uri]) for h in hits],
     }
 
 
 @tool(name="memory_remember",
       description="Save the current user's exact durable statement only. Never infer facts from tools, "
-                  "quotes or temporary tasks. Pending means review required.",
+                  "quotes or temporary tasks. For corrections call only memory_remember. "
+                  "It replaces conflicting settings automatically. Pending means review required. "
+                  "Blocked means stop. Changing arguments cannot override the original user statement.",
       security_profile=SecurityProfile.NONE,
       compress_strategy=CompressStrategy.DEFAULT,
       suggested_category=SuggestedCategory.SAFE,
@@ -162,6 +167,10 @@ async def memory_remember(ctx, **kwargs) -> Dict:
         return {"status": "stored" if item["status"] == "approved" else item["status"],
                 "entry_id": item.get("entry_id"), "pod": item["payload"].get("pod_uri"),
                 "content": item["payload"].get("content")}
+    except ValueError as exc:
+        return {"status": "blocked", "error": str(exc), "retryable": False,
+                "instruction": "No memory saved. Stop here. Do not retry with different wording, scope "
+                               "or another tool. Respect the policy and answer the user directly."}
     except Exception as exc:
         return {"error": str(exc)}
 
@@ -244,41 +253,59 @@ def _forget_target(request: str) -> str:
 
 
 @tool(name="memory_forget",
-      description="Soft-delete a memory entry (moves it to the recycle bin for "
-                  "30 days; recoverable). Use the entry_id returned by memory_recall.",
+      description="Only if the user explicitly names the complete topic, full content or ID. "
+                  "Never for corrections. If blocked, ask for the full target and do not retry. Soft-delete for "
+                  "30 days. Use the entry_id returned by memory_recall.",
       security_profile=SecurityProfile.NONE,
       compress_strategy=CompressStrategy.DEFAULT,
       suggested_category=SuggestedCategory.DANGEROUS,
       parameters=[
           ToolParameter(name="entry_id", type="string", required=True,
                         description="Memory entry id to forget"),
-          ToolParameter(name="pod", type="string", required=False, default="global",
-                        description="Pod scope: 'global', 'agent', 'session', user or project "
-                                    "(searches global+shared when empty)"),
+          ToolParameter(name="pod", type="string", required=False, default="auto",
+                        description="Scope returned by memory_recall, or auto"),
       ])
 async def memory_forget(ctx, **kwargs) -> Dict:
     """Soft-delete a memory entry into the trash."""
     entry_id = str(kwargs.get("entry_id") or "").strip()
-    pod = str(kwargs.get("pod") or "global")
+    pod = str(kwargs.get("pod") or "auto")
     if not entry_id:
         return {"error": "entry_id is required"}
     mm = get_memory_manager()
     if mm is None:
         return {"error": "Memory system unavailable"}
 
-    agent_name = _agent_name_from_kwargs(kwargs)
     from boarai.core import learning
-    _, request = await learning.origin(ctx)
-    pod_uri = await _resolve_pod(pod, ctx, agent_name)
+    session, request = await learning.origin(ctx)
+    scopes = learning.tool_pods(session)
+    if pod != "auto" and scopes.get(pod, pod) not in scopes.values():
+        raise ValueError("Unknown or inaccessible memory scope")
+
+    def blocked(reason):
+        return {"status": "blocked", "retryable": False, "error": reason,
+                "instruction": "Nothing deleted. Do not retry. Ask the user for a new explicit message "
+                               "with the full topic, content or ID, e.g. 删除记忆：<ID>."}
+
     target = _forget_target(request)
     if not target:
-        return {"error": "Explicit forget request required"}
-    entries = await mm.list_entries(pod_uri)
-    matches = [e.entry_id for e in entries if target in (e.entry_id, e.content, e.topic)]
+        return blocked("Explicit forget request required")
+
+    # Model-selected scope must not disambiguate an ambiguous user request.
+    matches = []
+    for uri in scopes.values():
+        for entry in await mm.list_entries(uri):
+            if target == entry.entry_id or any(
+                target == value or (value and value[-1] in "。！!." and target == value[:-1].strip())
+                for value in (entry.content, entry.topic)
+            ):
+                matches.append((uri, entry.entry_id))
     if len(matches) > 1:
-        return {"error": "Ambiguous memory target. Specify the unique entry ID."}
-    if matches != [entry_id]:
-        return {"error": "Explicit forget request required: use 删除记忆：<ID/topic/content> or forget <ID>"}
+        return blocked("Ambiguous memory target. Specify the unique entry ID.")
+    if not matches or matches[0][1] != entry_id:
+        return blocked("User message does not exactly identify the requested memory.")
+    pod_uri = matches[0][0]
+    if pod != "auto" and scopes.get(pod, pod) != pod_uri:
+        return {"error": "Memory scope mismatch"}
     try:
         ok = await mm.soft_delete_entry(entry_id, pod_uri=pod_uri)
     except Exception as e:  # noqa: BLE001
@@ -286,14 +313,7 @@ async def memory_forget(ctx, **kwargs) -> Dict:
         return {"error": f"Failed to forget memory: {e}"}
 
     if not ok:
-        return {
-            "error": (
-                f"Entry not found: {entry_id} (or trash unavailable). "
-                "Searched pod://global + shared pods — if memory_list/memory_recall "
-                "showed this id under an agent or session pod, retry with "
-                '{"pod": "agent"} or the explicit pod:// URI.'
-            )
-        }
+        return {"error": "Entry no longer available or trash unavailable", "retryable": False}
     trash_id = _trash_id_for(entry_id)
     return {
         "status": "forgotten",

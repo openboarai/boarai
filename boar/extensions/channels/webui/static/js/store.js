@@ -1617,12 +1617,15 @@ const BoarAiStore = {
     async getMemoryEntries(query) {
       const params = new URLSearchParams();
       if (query?.pod) params.append('pod', query.pod);
+      if (query?.offset) params.append('offset', String(query.offset));
       if (query?.text) params.append('text', query.text);
+      if (query?.sort) params.append('sort', query.sort);
       if (query?.entry_type) params.append('entry_type', query.entry_type);
       if (query?.limit) params.append('limit', String(query.limit));
       const response = await fetch(`/api/memory/entries?${params.toString()}`);
       const result = await response.json();
-      return result.success ? result.data : { entries: [] };
+      if (!result.success) throw new Error(result.error?.message || 'Memory query failed');
+      return result.data;
     },
 
     async deleteMemoryEntry(entryId, pod) {
@@ -1656,9 +1659,14 @@ const BoarAiStore = {
       return await response.json();
     },
 
-    async consolidateMemory() {
-      const response = await fetch('/api/memory/consolidate', { method: 'POST' });
-      return await response.json();
+    async consolidateMemory(pod) {
+      const response = await fetch('/api/memory/consolidate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pod_uri: pod || 'pod://global' }),
+      });
+      const result = await response.json();
+      if (!result.success) throw new Error(result.error?.message || 'Consolidation failed');
+      return result.data;
     },
   },
   

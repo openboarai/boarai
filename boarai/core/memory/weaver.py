@@ -72,6 +72,13 @@ class MemoryWeaver:
         self._frozen.discard(context)
         self._cache.pop(context, None)
 
+    def release_session(self, session_id: str) -> None:
+        """Release both the default and role-specific horizons."""
+        prefix = f"session:{session_id}"
+        for key in self._frozen.union(self._cache):
+            if key == prefix or key.startswith(prefix + ":role:"):
+                self.release_context(key)
+
     def _matches_filter(self, entry: MemoryEntry, synapse: MemorySynapse) -> bool:
         """Check if an entry matches a synapse's filter rules."""
         filters = synapse.filters
@@ -98,6 +105,7 @@ class MemoryWeaver:
 
     def _resolve_conflict(self, entries: List[MemoryEntry]) -> List[MemoryEntry]:
         """Resolve conflicts: same topic, different content."""
+        self._last_conflicts = 0
         if len(entries) < 2:
             return entries
 
@@ -105,8 +113,9 @@ class MemoryWeaver:
         groups: Dict[str, List[MemoryEntry]] = {}
         for e in entries:
             key = e.topic.lower().strip()
-            if key:
-                groups.setdefault(key, []).append(e)
+            if not key or key == "reviewed insight" or e.metadata.get("learning_id"):
+                key = e.entry_id
+            groups.setdefault(key, []).append(e)
 
         resolved = []
         self._last_conflicts = 0
@@ -175,20 +184,15 @@ class MemoryWeaver:
 
         manager = self._manager
         previous = self._cache.get(context)
-        if previous and previous.get("scope", ()) != tuple(scoped_pods):
+        revisions = getattr(manager.pod_store, "revisions", {})
+        if previous and (
+            previous.get("scope", ()) != tuple(scoped_pods)
+            or previous.get("expires", float("inf")) <= datetime.now().timestamp()
+            or any(revisions.get(uri, 0) != version for uri, version in previous.get("versions", {}).items())
+        ):
             self.release_context(context)
 
-        # Step 0: Session-level cache — skip re-weaving when nothing changed.
-        #
-        # v1.5 session-freeze semantics: the first weave of a session fixes the
-        # memory-horizon prefix for the WHOLE session (immutable). Even if new
-        # memories are written mid-session (pod dirty) or turns elapse, the
-        # frozen context ALWAYS returns the first result — this keeps the
-        # system prompt prefix byte-stable so provider prefix caches keep
-        # hitting. New memories are still reachable via memory_recall tools.
-        #
-        # Non-frozen contexts (e.g. ad-hoc weave calls) keep the old
-        # turn-based cache to avoid pathological re-weaving.
+        # Freeze additions for prefix stability. Explicit changes and TTL take precedence.
         if context in self._frozen:
             cache = self._cache.get(context)
             if cache is not None:
@@ -204,6 +208,7 @@ class MemoryWeaver:
             # never leak into this session's prompt prefix.
             self._cache[context] = {
                 "turns": turns_elapsed,
+                "scope": tuple(scoped_pods),
                 "text": None,
                 "tokens": 0,
                 "entries": 0,
@@ -235,6 +240,9 @@ class MemoryWeaver:
         if not synapses:
             return WeaveResult(knowledge_text=None)
 
+        versions = {s.source_pod_uri: revisions.get(s.source_pod_uri, 0) for s in synapses}
+        expires = min((s.expires_at() for s in synapses if s.ttl is not None), default=float("inf"))
+
         # Step 2: Retrieve + filter entries from all source pods
         all_candidates: List[tuple] = []  # (adjusted_score, entry, synapse)
         for synapse in synapses:
@@ -257,13 +265,8 @@ class MemoryWeaver:
         # Step X: Pattern resonance detection (zero-latency, hash-collision only)
         self._detect_pattern_resonance(context, [c[1] for c in all_candidates])
 
-        # Step 2b: Supplement with tag index lookup (semantic expansion)
-        if user_input:
-            index_entries = await self._index_lookup(user_input, all_candidates)
-            if index_entries:
-                mounted = {s.source_pod_uri for s in synapses}
-                all_candidates.extend(c for c in index_entries if c[1].pod_uri in mounted)
-
+        # This scan already covers every mounted entry. Index hits outside it
+        # failed a mount filter, lifecycle check or score threshold.
         # Step 3: Sort by adjusted score
         all_candidates.sort(key=lambda x: x[0], reverse=True)
 
@@ -330,6 +333,8 @@ class MemoryWeaver:
         self._cache[context] = {
             "turns": turns_elapsed,
             "text": knowledge_text,
+            "versions": versions,
+            "expires": expires,
             "scope": tuple(scoped_pods),
             "tokens": token_estimate,
             "entries": len(woven_entries),
@@ -382,64 +387,6 @@ class MemoryWeaver:
 
         if found:
             logger.debug(f"[Resonance] 检测到模式共振，正在抛锻造信号")
-
-    async def _index_lookup(
-        self,
-        user_input: str,
-        existing_candidates: List[tuple],
-    ) -> List[tuple]:
-        """Supplement existing candidates via tag inverted index."""
-        if not self._manager or not self._manager.pod_store.tag_index:
-            return []
-
-        index = self._manager.pod_store.tag_index
-        manager = self._manager
-
-        # Extract simple keywords: split + filter short words
-        keywords = [k for k in user_input.lower().split() if len(k) >= 2]
-        if not keywords:
-            return []
-
-        # O(1) dictionary lookup
-        hit_map = index.search(keywords, top_k=10)
-
-        # Collect unique entry IDs
-        seen_ids = {c[1].entry_id for c in existing_candidates}
-        new_ids: Set[str] = set()
-        for ids in hit_map.values():
-            new_ids.update(ids)
-        new_ids -= seen_ids
-
-        if not new_ids:
-            return []
-
-        # Load entries and score
-        results = []
-        for entry_id in new_ids:
-            entry = await manager.pod_store.find_entry_by_id(entry_id)
-            if not entry:
-                continue
-            if entry.lifecycle_state != "active":
-                continue
-            # Default score for index hits (lower than synapse hits)
-            score = entry.importance * 0.3
-            if score > 0:
-                results.append((score, entry, None))
-
-        if results:
-            logger.debug(
-                f"Index lookup: {len(keywords)} keywords → "
-                f"{len(new_ids)} new entries from {len(hit_map)} tags"
-            )
-        return results
-
-    def _extract_keywords(self, text: str) -> List[str]:
-        """Extract meaningful keywords for index lookup."""
-        import re
-        # Split on non-word chars, keep only alphanumeric + CJK + hyphens
-        words = re.findall(r'[\w\u4e00-\u9fff-]+', text.lower())
-        # Filter out single chars and very long words
-        return [w[:20] for w in words if 2 <= len(w) <= 30]
 
 
 # ==================== Global Singleton ====================

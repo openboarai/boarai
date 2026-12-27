@@ -90,6 +90,8 @@ async def initialize_system(project_root: Path):
         # Initialize memory system (Synaptic Memory Mesh)
         from boarai.core.memory import get_memory_manager, get_memory_weaver
         mm = get_memory_manager(data_dir=data_dir, event_bus=get_event_bus())
+        from boarai.core.learning import recover
+        await recover()
         await mm.start()
         # Link weaver to manager
         mw = get_memory_weaver()

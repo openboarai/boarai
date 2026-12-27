@@ -26,6 +26,9 @@ import logging
 import shutil
 import threading
 import time
+import uuid
+
+from ..runtime import write_text_atomic_async
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -90,6 +93,7 @@ class TrashManager:
         self._index_path = self._trash_dir / "trash.json"
         self._snapshot_dir = self._root / "snapshots" / "files"
         self._entries: Dict[str, TrashEntry] = {}
+        self._loaded = False
         self._lock = asyncio.Lock()
         self._cleanup_task: Optional[asyncio.Task] = None
         # Snapshot file names protected from TTL cleanup because a session
@@ -112,6 +116,7 @@ class TrashManager:
         (self._trash_dir / "files").mkdir(exist_ok=True)
         (self._trash_dir / "memory").mkdir(exist_ok=True)
         self._snapshot_dir.mkdir(parents=True, exist_ok=True)
+        await self._recover_memory_files()
         # Run initial cleanup
         await self._auto_cleanup()
         # Start periodic cleanup
@@ -130,74 +135,76 @@ class TrashManager:
 
     async def _load_index(self) -> None:
         """Load trash.json into memory."""
-        if not self._index_path.exists():
+        try:
+            content = await asyncio.to_thread(self._index_path.read_text, encoding="utf-8")
+        except FileNotFoundError:
+            self._loaded = True
             return
-        try:
-            content = await asyncio.to_thread(
-                self._index_path.read_text, encoding="utf-8",
-            )
-            if content.strip():
-                data = json.loads(content)
-                self._entries = {
-                    k: TrashEntry.from_dict(v) for k, v in data.items()
-                }
-        except (json.JSONDecodeError, FileNotFoundError):
-            self._entries = {}
+        data = json.loads(content)
+        self._entries = {k: TrashEntry.from_dict(v) for k, v in data.items()}
+        self._loaded = True
 
-    async def _save_index(self) -> None:
-        """Persist trash.json to disk."""
-        try:
-            data = {k: v.to_dict() for k, v in self._entries.items()}
-            await asyncio.to_thread(
-                lambda: self._index_path.write_text(
-                    json.dumps(data, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                ),
-            )
-        except Exception as e:
-            logger.error(f"Failed to save trash index: {e}")
+    async def _save_index(self, extra: Optional[TrashEntry] = None) -> None:
+        """Commit the index atomically, optionally reserving a move before it starts."""
+        self._trash_dir.mkdir(parents=True, exist_ok=True)
+        data = {k: v.to_dict() for k, v in self._entries.items()}
+        if extra:
+            data[extra.trash_id] = extra.to_dict()
+        await write_text_atomic_async(self._index_path, json.dumps(data, ensure_ascii=False, indent=2))
 
-    # ==================== Trash Operations ====================
+    @staticmethod
+    def _memory_record(entry: Dict[str, Any], dest: Path, now: datetime) -> TrashEntry:
+        """Build the index entry from a recoverable payload."""
+        return TrashEntry(
+            trash_id=dest.stem, type="memory", original_path=f"pod:{entry['pod_uri']}",
+            trash_path=str(dest), deleted_at=now.isoformat(),
+            expires_at=(now + timedelta(seconds=TTL_MEMORY)).isoformat(),
+            reason=f"TTL {TTL_MEMORY}s",
+            metadata={"entry_id": entry["entry_id"], "pod_uri": entry["pod_uri"],
+                      "topic": entry.get("topic", ""), "content_preview": entry["content"][:80],
+                      "entry_type": entry.get("entry_type", "")},
+        )
+
+    async def _recover_memory_files(self) -> None:
+        """Re-index intact memory copies left by an interrupted or legacy index write."""
+        async with self._lock:
+            recovered = {}
+            for path in (self._trash_dir / "memory").glob("*.json"):
+                if path.is_symlink() or path.stem in self._entries:
+                    continue
+                try:
+                    data = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+                    if not isinstance(data.get("content"), str) or not data.get("entry_id"):
+                        continue
+                    record = self._memory_record(data, path, datetime.fromtimestamp(path.stat().st_mtime))
+                    record.expires_at = (datetime.now() + timedelta(seconds=TTL_MEMORY)).isoformat()
+                    recovered[path.stem] = record
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    logger.warning("Unreadable orphaned memory copy: %s", path.name)
+            if recovered:
+                self._entries.update(recovered)
+                await self._save_index()
 
     async def trash_memory(self, entry: Dict[str, Any]) -> Optional[str]:
-        """Store a memory entry in the trash as a JSON payload copy."""
+        """Commit a recoverable copy and its index before allowing pod deletion."""
         try:
-            entry_id = entry.get("entry_id", "")
-            pod_uri = entry.get("pod_uri", "")
-            ts = int(time.time())
-            trash_id = f"{ts}_{entry_id}"
-            dest_dir = self._trash_dir / "memory"
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            dest = dest_dir / f"{trash_id}.json"
-            await asyncio.to_thread(
-                dest.write_text,
-                json.dumps(entry, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            now = datetime.now()
-            entry_obj = TrashEntry(
-                trash_id=trash_id,
-                type="memory",
-                original_path=f"pod:{pod_uri}",
-                trash_path=str(dest),
-                deleted_at=now.isoformat(),
-                expires_at=(now + timedelta(seconds=TTL_MEMORY)).isoformat(),
-                reason=f"TTL {TTL_MEMORY}s",
-                metadata={
-                    "entry_id": entry_id,
-                    "pod_uri": pod_uri,
-                    "topic": entry.get("topic", ""),
-                    "content_preview": (entry.get("content") or "")[:80],
-                    "entry_type": entry.get("entry_type", ""),
-                },
-            )
+            dest = self._trash_dir / "memory" / f"{uuid.uuid4().hex}.json"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            record = self._memory_record(entry, dest, datetime.now())
             async with self._lock:
-                self._entries[trash_id] = entry_obj
-                await self._save_index()
-            logger.info(f"Memory trashed: {entry_id} → {trash_id}")
-            return trash_id
-        except Exception as e:
-            logger.error(f"Failed to trash memory {entry.get('entry_id', '')}: {e}")
+                if not self._loaded:
+                    await self._load_index()
+                await write_text_atomic_async(dest, json.dumps(entry, ensure_ascii=False, indent=2))
+                try:
+                    await self._save_index(record)
+                except Exception:
+                    # The caller still owns the original. Clean up only this uncommitted copy.
+                    dest.unlink(missing_ok=True)
+                    raise
+                self._entries[record.trash_id] = record
+            return record.trash_id
+        except Exception as exc:
+            logger.error("Failed to trash memory: %s", exc)
             return None
 
     async def read_trash_payload(self, trash_id: str) -> Optional[Dict[str, Any]]:
@@ -219,16 +226,20 @@ class TrashManager:
     async def restore_memory(self, trash_id: str) -> Tuple[bool, str]:
         """Write a trashed memory payload back to its pod; return (ok, failure reason)."""
         payload = await self.read_trash_payload(trash_id)
-        if not payload:
+        if not isinstance(payload, dict) or not payload:
             return False, "Trashed memory payload missing"
         from boarai.core.memory import get_memory_manager
 
         mm = get_memory_manager()
         if not mm:
             return False, "Memory manager unavailable"
+        record = self._entries.get(trash_id)
+        if not record or any(record.metadata.get(k) != payload.get(k) for k in ("pod_uri", "entry_id")):
+            return False, "Memory payload does not match the trash record"
         if not await mm.restore_entry(payload):
             return False, "Restore failed"
-        await self.purge(trash_id)  # the live copy is back; drop the trash copy
+        if not await self.purge(trash_id):
+            return False, "Restored, but could not remove the trash copy"
         return True, ""
 
     async def trash_session(
@@ -356,19 +367,10 @@ class TrashManager:
 
         ts = datetime.now()
         if dest_path is None:
-            dest_name = f"{ts.strftime('%Y-%m-%d_%H%M%S')}_{item_id}"
+            dest_name = f"{ts.strftime('%Y-%m-%d_%H%M%S_%f')}_{item_id}"
             dest_path = self._trash_dir / f"{item_type}s" / dest_name
 
-        # Move to trash (rename, not copy — O(1) on same filesystem)
-        try:
-            await asyncio.to_thread(
-                lambda: _safe_move(str(source_path), str(dest_path)),
-            )
-        except Exception as e:
-            logger.error(f"Failed to trash {item_type} {item_id}: {e}")
-            return None
-
-        trash_id = f"trash_{ts.strftime('%Y%m%d%H%M%S%f')}"
+        trash_id = f"trash_{uuid.uuid4().hex}"
 
         entry = TrashEntry(
             trash_id=trash_id,
@@ -383,8 +385,23 @@ class TrashManager:
         )
 
         async with self._lock:
-            self._entries[trash_id] = entry
-            await self._save_index()
+            try:
+                if not self._loaded:
+                    await self._load_index()
+                if dest_path.exists():
+                    raise FileExistsError(dest_path)
+                # Reserve on disk before moving. The worker sees pending entries only
+                # once the move is complete. An index failure leaves the source intact.
+                await self._save_index(entry)
+                try:
+                    await asyncio.to_thread(_safe_move, str(source_path), str(dest_path))
+                except Exception:
+                    await self._save_index()
+                    raise
+                self._entries[trash_id] = entry
+            except Exception as exc:
+                logger.error("Failed to trash %s %s: %s", item_type, item_id, exc)
+                return None
 
         logger.info(f"Trashed {item_type}: {item_id} → {dest_path}")
         return trash_id
@@ -539,6 +556,16 @@ class TrashManager:
                 logger.warning(f"Original path already exists, cannot restore: {original_path}")
                 return False
 
+            # Session-scoped learning may have been revoked after the move.
+            if entry.type == "session":
+                from .. import learning
+                memory = trash_path / "memory.json"
+                if memory.is_file():
+                    items = json.loads(await asyncio.to_thread(memory.read_text, encoding="utf-8"))
+                    journal = learning.state()
+                    kept = [row for row in items if learning.restorable(row, journal)]
+                    if len(kept) != len(items):
+                        await write_text_atomic_async(memory, json.dumps(kept, ensure_ascii=False, indent=2))
             # Move back
             try:
                 original_path.parent.mkdir(parents=True, exist_ok=True)
@@ -572,6 +599,7 @@ class TrashManager:
                         trash_path.unlink(missing_ok=True)
                 except Exception as e:
                     logger.error(f"Failed to purge {trash_id}: {e}")
+                    return False
 
             del self._entries[trash_id]
             await self._save_index()
@@ -609,25 +637,31 @@ class TrashManager:
         entry = self._entries.get(trash_id)
         return entry is not None and entry.distill_mode == "distilled"
 
-    async def mark_distilled(self, trash_id: str) -> bool:
-        """Mark a trash entry as distilled."""
+    async def _finish_distill(self, trash_id: str, status: str) -> bool:
+        """Transition pending work only after a durable index update."""
         async with self._lock:
             entry = self._entries.get(trash_id)
-            if not entry:
+            if not entry or entry.distill_mode != "pending":
                 return False
-            entry.distill_mode = "distilled"
-            await self._save_index()
+            entry.distill_mode = status
+            try:
+                await self._save_index()
+            except Exception:
+                entry.distill_mode = "pending"
+                raise
             return True
 
+    async def mark_distilled(self, trash_id: str) -> bool:
+        """Record a completed distillation."""
+        return await self._finish_distill(trash_id, "distilled")
+
+    async def mark_distill_empty(self, trash_id: str) -> bool:
+        """Record a readable transcript without eligible statements."""
+        return await self._finish_distill(trash_id, "empty")
+
     async def mark_distill_failed(self, trash_id: str) -> bool:
-        """Mark a trash entry as distillation failed."""
-        async with self._lock:
-            entry = self._entries.get(trash_id)
-            if not entry:
-                return False
-            entry.distill_mode = "failed"
-            await self._save_index()
-            return True
+        """Record a failed distillation."""
+        return await self._finish_distill(trash_id, "failed")
 
     async def reset_distill_mode(self, trash_id: str) -> bool:
         """Reset distill_mode (e.g., on restore)."""

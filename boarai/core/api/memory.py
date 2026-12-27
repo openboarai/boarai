@@ -55,26 +55,47 @@ class MemoryAPIHandler:
         try:
             query = MemoryQuery(
                 text=request.query.get("text"),
+                sort_by="importance" if request.query.get("sort") == "importance" else "updated_at",
                 entry_type=request.query.get("entry_type"),
                 agent_name=request.query.get("agent"),
-                limit=int(request.query.get("limit", 50)),
-                offset=int(request.query.get("offset", 0)),
+                limit=max(1, min(200, int(request.query.get("limit", 50)))),
+                offset=max(0, int(request.query.get("offset", 0))),
             )
             tags_str = request.query.get("tags")
             if tags_str:
                 query.tags = [t.strip() for t in tags_str.split(",") if t.strip()]
 
-            pod_uris = request.query.get("pod")
-            pods = [pod_uris] if pod_uris else None
-
-            entries = await self._manager.recall(query, pod_uris=pods)
+            # The access-gated management surface has the same scope as backup.
+            # Chat tools continue to use their own, session-derived allowlist.
+            from collections import Counter
+            pod = request.query.get("pod")
+            list_pods = getattr(self._manager.pod_store, "list_pods", None)
+            available = list_pods() if list_pods else ["pod://global"]
+            if pod and pod not in available:
+                raise ValueError("Unknown memory pod")
+            pods = [pod] if pod else available
+            browse = getattr(self._manager.pod_store, "browse_entries", None)
+            if browse:
+                entries, total, counts = await browse(pods, query)
+            else:
+                start, limit, kind = query.offset, query.limit, query.entry_type
+                query.offset, query.limit, query.entry_type = 0, None, None
+                matches = await self._manager.recall(query, pod_uris=pods)
+                counts = dict(Counter(e.entry_type for e in matches))
+                if kind:
+                    matches = [e for e in matches if e.entry_type == kind]
+                entries, total = matches[start:start + limit], len(matches)
             return web.json_response({
                 "success": True,
                 "data": {
                     "entries": [e.to_dict() for e in entries],
-                    "count": len(entries),
+                    "count": len(entries), "total": total,
+                    "entries_by_type": counts,
+                    "pods": available,
                 },
-            })
+            }, headers={"Cache-Control": "no-store"})
+        except (ValueError, TypeError) as exc:
+            return web.json_response({"success": False, "error": {"message": str(exc)}}, status=400)
         except Exception as e:
             logger.error(f"Memory list error: {e}")
             return web.json_response(
@@ -126,6 +147,11 @@ class MemoryAPIHandler:
                 status=400,
             )
         try:
+            if not isinstance(data, dict) or any(
+                key in data and not isinstance(data[key], str)
+                for key in ("topic", "content", "entry_type", "pod")
+            ):
+                return web.json_response({"success": False, "error": {"message": "Invalid fields"}}, status=400)
             ok = await self._manager.update_entry(
                 entry_id=entry_id,
                 pod_uri=data.get("pod") or None,

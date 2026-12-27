@@ -5814,7 +5814,12 @@ ${SESSION_TOOLBAR_SNIPPET}
         const response = await fetch(url, { method: 'DELETE' });
         if (!response.ok) throw new Error(response.statusText);
         discardDraft(session.id);
-        window.BoarAiStore.actions.success(label);
+        const result = forget ? await response.json() : null;
+        if (result?.data?.preserved_edits?.length) {
+          window.BoarAiStore.actions.warning(this.t('memory.preserved'));
+        } else {
+          window.BoarAiStore.actions.success(label);
+        }
       } catch (e) {
         window.BoarAiStore.actions.error(e.message);
       } finally {

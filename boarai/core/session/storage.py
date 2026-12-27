@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import copy
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -215,85 +216,26 @@ class SessionStorage:
             logger.error(f"Failed to load legacy session {session_id}: {e}")
             return None
 
-    @staticmethod
-    def _sync_rmtree(path: Path) -> bool:
-        """Safely remove a directory tree, handling permission issues (Windows)."""
-        import stat
-        import shutil
-
-        def _onerror(func, fpath, excinfo):
-            """Clear read-only bit and retry once."""
-            try:
-                os.chmod(fpath, stat.S_IWRITE)
-                func(fpath)
-            except Exception:
-                # Give up on this file — skip it
-                pass
-
-        try:
-            shutil.rmtree(str(path), onerror=_onerror)
-            return True
-        except Exception:
-            return False
-
     async def delete_session(self, session_id: str, distill: bool = False, title: Optional[str] = None) -> bool:
-        """Delete session folder from storage."""
-        try:
-            session_dir = self._get_session_dir(session_id)
+        """Move a session into indexed trash without falling back to hard deletion."""
+        from boarai.core.trash import get_trash_manager
 
-            if not session_dir.exists():
-                self._drop_journal(session_id)
-                return True
-
-            # The directory is about to be moved or deleted, so the cached
-            # journal points at a path that is about to die.
-            self._drop_journal(session_id)
-
-            # Try soft-delete via TrashManager
-            try:
-                from boarai.core.trash import get_trash_manager
-                tm = get_trash_manager()
-                if tm:
-                    from datetime import datetime
-                    session_title = title or ""
-                    if not session_title:
-                        session_title = await asyncio.to_thread(
-                            self._read_session_title, session_dir, session_id
-                        )
-                    result = await tm.trash_session(
-                        session_id=session_id,
-                        session_dir=session_dir,
-                        distill=distill,
-                        metadata={
-                            "deleted_at": datetime.now().isoformat(),
-                            "deleted_by": "api",
-                            "session_id": session_id,
-                            "title": session_title,
-                        },
-                    )
-                    if result is not None:
-                        logger.info(f"Session {session_id} moved to trash")
-                        return True
-                    # trash_session returned None = move failed, fall through to rmtree
-                    logger.warning(
-                        f"Trash move returned None for {session_id}, "
-                        f"falling back to rmtree"
-                    )
-            except Exception as e:
-                logger.warning(f"Trash move failed, falling back to rmtree: {e}")
-
-            # Fallback: hard delete
-            ok = await asyncio.to_thread(self._sync_rmtree, session_dir)
-            if not ok:
-                logger.error(f"Failed to delete session directory: {session_dir}")
+        async with self._save_lock(session_id):
+            folder = self._get_session_dir(session_id)
+            if folder == self._storage_path or folder.resolve().parent != self._storage_path:
+                raise ValueError("Invalid session directory")
+            if not folder.is_dir():
                 return False
-            logger.debug(f"Deleted session {session_id} from {session_dir}")
-
+            session_title = title or await asyncio.to_thread(self._read_session_title, folder, session_id)
+            result = await get_trash_manager().trash_session(
+                session_id=session_id, session_dir=folder, distill=distill,
+                metadata={"deleted_at": datetime.now().isoformat(), "deleted_by": "api",
+                          "session_id": session_id, "title": session_title},
+            )
+            if not result:
+                raise OSError("Could not move session to the recycle bin")
+            self._drop_journal(session_id)
             return True
-
-        except Exception as e:
-            logger.error(f"Failed to delete session {session_id}: {e}")
-            return False
 
     @staticmethod
     def _transcript_file(session_dir: Path) -> Optional[Path]:

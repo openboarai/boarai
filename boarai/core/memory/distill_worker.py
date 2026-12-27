@@ -76,7 +76,7 @@ class DistillWorker:
                     return False
             return True
         except Exception:
-            return True  # Assume idle if can't check
+            return False
 
     async def _process_pending(self) -> None:
         """Process all pending distillation entries."""
@@ -116,31 +116,46 @@ class DistillWorker:
 
         if not entries:
             logger.debug(f"No distillable data for {entry.trash_id}")
-            await self._trash.mark_distilled(entry.trash_id)
+            await self._trash.mark_distill_empty(entry.trash_id)
             return
 
-        # Run LLM distillation
-        try:
-            from .reincarnation import ReincarnationEngine
-            engine = ReincarnationEngine(self._manager)
-            epitaph, tags = await engine.distill_to_epitaph(entries, self._llm)
-
-            sid = entry.metadata.get("session_id") or entry.trash_id
-            if entry.type == "agent" and epitaph:
+        # Do not send forgotten or already-restored material for review.
+        if entry.type == "session" and learning.forgotten(entry.metadata.get("session_id")):
+            await self._trash.mark_distill_empty(entry.trash_id)
+            return
+        if not any(e.trash_id == entry.trash_id for e in self._trash.get_pending_distillation()):
+            return
+        from .reincarnation import ReincarnationEngine
+        engine = ReincarnationEngine(self._manager)
+        sid = entry.metadata.get("session_id") or entry.trash_id
+        # Never publish private statements into global memory, or mix project and
+        # user facts in a single draft. Session-only statements are not portable.
+        groups = {}
+        for row in entries:
+            groups.setdefault(row.pod_uri, []).append(row)
+        saved = False
+        for uri, rows in groups.items():
+            epitaph, _ = await engine.distill_to_epitaph(rows, self._llm)
+            if not epitaph:
+                continue
+            if entry.type == "agent":
                 await self._save_epitaph(entry, epitaph)
-            elif epitaph and not learning.blocked(epitaph):
-                await learning.submit("memory", dict(pod_uri="pod://global", topic="Reviewed insight",
+            else:
+                if not any(e.trash_id == entry.trash_id for e in self._trash.get_pending_distillation()):
+                    return
+                # Direct sources have already passed the quotation filter. Models
+                # often add typographic quotes around names in a summary.
+                epitaph = epitaph.translate(str.maketrans("“”「」", '""""')).strip()
+                if learning.memory_blocked(epitaph):
+                    continue
+                await learning.submit("memory", dict(pod_uri=uri, topic=epitaph[:80],
                                       content=epitaph[:1200], entry_type="insight", importance=0.5),
                                       [sid], "distill")
+            saved = True
+        if saved:
             await self._trash.mark_distilled(entry.trash_id)
-
-            logger.info(
-                f"Distillation complete: {entry.type} {entry.trash_id}"
-                + (f", {len(tags)} tags" if tags else "")
-            )
-
-        except Exception as e:
-            raise
+        else:
+            await self._trash.mark_distill_empty(entry.trash_id)
 
         # Reset retry count on success
         self._retry_counts.pop(entry.trash_id, None)
@@ -149,37 +164,32 @@ class DistillWorker:
         """Load session messages from trash and build MemoryEntry list."""
         from .types import MemoryEntry, EntryType
 
-        # Find session JSON (named {session_id}.json, not session.json)
-        session_json = None
-        for f in trash_path.glob("*.json"):
-            # Skip non-session JSON files
-            if f.name in ("memory.json", "prompt_cache.json", "task_state.json"):
-                continue
-            session_json = f
-            break
-        if not session_json:
-            # Search one level deeper
-            for f in trash_path.rglob("*.json"):
-                if f.name in ("memory.json", "prompt_cache.json", "task_state.json"):
-                    continue
-                session_json = f
-                break
-        if not session_json or not session_json.exists():
-            return None
+        from boarai.core.session.manager import Session
+        from boarai.core.session.storage import SessionStorage
+        from boarai.core.session.journal import ENTRY_SESSION, decode_entry
 
-        try:
-            content = await asyncio.to_thread(
-                session_json.read_text, encoding="utf-8",
-            )
-            data = json.loads(content)
-        except (json.JSONDecodeError, FileNotFoundError):
-            return None
-
-        messages = data.get("messages", [])
-        compressed = data.get("compressed_summary", "")
-
-        if not messages and not compressed:
-            return None
+        sid = entry.metadata.get("session_id")
+        if not sid:
+            raise ValueError("Missing source session ID")
+        name = SessionStorage._sanitize_id(sid)
+        journal = trash_path / f"{name}.jsonl"
+        if journal.is_file():
+            raw = await asyncio.to_thread(journal.read_text, encoding="utf-8")
+            rows = [decode_entry(line) for line in raw.splitlines() if line.strip()]
+            if not rows or not all(rows) or rows[0].get("type") != ENTRY_SESSION:
+                raise ValueError("Incomplete session journal")
+            session = Session.from_entries(rows)
+            if session.session_id != sid:
+                raise ValueError("Journal does not belong to the deleted session")
+            messages = [m.to_dict() for m in session.messages[-50:]]
+        else:
+            raw = await asyncio.to_thread((trash_path / f"{name}.json").read_text, encoding="utf-8")
+            data = json.loads(raw)
+            if data.get("session_id", sid) != sid or not isinstance(data.get("messages"), list):
+                raise ValueError("Invalid legacy session")
+            session = Session(session_id=sid, source=data.get("source", ""),
+                              metadata=data.get("metadata") or {}, workspace_path=data.get("workspace_path", ""))
+            messages = data["messages"]
 
         entries = []
 
@@ -188,13 +198,18 @@ class DistillWorker:
         for msg in messages[-50:]:
             role = msg.get("role", "")
             content = msg.get("content", "")
-            if role != "user" or not isinstance(content, str) or learning.blocked(content):
+            if role != "user" or not isinstance(content, str):
                 continue
-            if not learning.explicit(content, "memory") and not content.startswith(("我偏好", "我喜欢", "本项目使用", "I prefer")):
+            try:
+                learning.validate_memory_statement(content)
+            except ValueError:
+                continue
+            uri = learning.memory_scope(session, content)
+            if uri.startswith("pod://session/"):
                 continue
             etype = EntryType.FACT.value
             entries.append(MemoryEntry(
-                pod_uri=f"pod://session/{entry.metadata.get('session_id', '')}",
+                pod_uri=uri,
                 topic=content[:120],
                 content=content[:1000],
                 entry_type=etype,

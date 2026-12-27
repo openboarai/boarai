@@ -149,13 +149,19 @@ class MemorySynapse:
         w = self.weight * ((1 - self.decay_rate) ** turns_elapsed)
         return max(0.0, w)
 
+    def expires_at(self) -> Optional[float]:
+        """Apply a fixed lifetime measured from creation, even before first use."""
+        if self.ttl is None:
+            return None
+        try:
+            return datetime.fromisoformat(self.created_at).timestamp() + float(self.ttl)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return 0.0
+
     def is_alive(self, turns_elapsed: int = 0) -> bool:
-        """Check if synapse is still alive."""
-        if self.ttl and self.last_accessed:
-            elapsed = (datetime.now() - datetime.fromisoformat(self.last_accessed)).total_seconds()
-            if elapsed > self.ttl:
-                return False
-        return self.current_weight(turns_elapsed) > 0.05
+        """Check lifetime and weight independently."""
+        expires = self.expires_at()
+        return (expires is None or datetime.now().timestamp() < expires) and self.current_weight(turns_elapsed) > 0.05
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -196,7 +202,7 @@ class MemoryQuery:
     session_id: Optional[str] = None
     pod_uris: Optional[List[str]] = None
     min_importance: float = 0.0
-    limit: int = 10
+    limit: Optional[int] = 10
     offset: int = 0
     sort_by: str = "importance"
     sort_desc: bool = True

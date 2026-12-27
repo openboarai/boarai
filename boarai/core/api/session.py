@@ -244,6 +244,27 @@ class SessionAPIHandler:
             logger.error("Error setting workspace: %s", e)
             return self._error_response(500, "INTERNAL_ERROR", "Failed to set workspace")
 
+    async def _delete_with_learning(self, session_id, distill, forget):
+        """Keep deletion and forget retry semantics identical over HTTP and WS."""
+        from boarai.core import learning
+        from boarai.core.trash import get_trash_manager
+
+        deleted = await self._service.delete_session(session_id, distill=distill)
+        if not deleted:
+            if not forget:
+                return None
+            if not learning.forgotten(session_id) and not any(
+                (r.get("metadata") or {}).get("session_id") == session_id
+                for r in get_trash_manager().list_trash(item_type="session", limit=None)
+            ):
+                return None
+        result = {"session_id": session_id}
+        if forget:
+            result["preserved_edits"] = await learning.forget_source(session_id)
+        if distill:
+            result["distill"] = "pending"
+        return result
+
     async def handle_delete_session(self, request: web.Request) -> web.Response:
         """DELETE /api/sessions/{session_id} - Delete session."""
         try:
@@ -253,17 +274,9 @@ class SessionAPIHandler:
             forget = request.query.get("forget", "").lower() == "true"
             if forget and distill:
                 return self._error_response(400, "CONFLICT", "Choose forget or distill")
-            # Forget only records created by this learning journal.
-            deleted = await self._service.delete_session(session_id, distill=distill)
-            if not deleted:
+            data = await self._delete_with_learning(session_id, distill, forget)
+            if data is None:
                 return self._error_response(404, "SESSION_NOT_FOUND", f"Session {session_id} not found")
-
-            if forget:
-                from boarai.core.learning import forget_source
-                await forget_source(session_id)
-            data = {"session_id": session_id}
-            if distill:
-                data["distill"] = "pending"
             resp = self._success_response(data, message="Session deleted")
             spawn(self._safe_broadcast("session.deleted", {"session_id": session_id}))
             return resp
@@ -1090,11 +1103,8 @@ class SessionAPIHandler:
                     await self._reply(ws, {"id": msg_id, "type": "session.delete.response",
                                          "status": "error", "payload": {"code": "CONFLICT"}})
                     return
-                deleted = await self._service.delete_session(session_id, distill=distill)
-                if deleted and forget:
-                    from boarai.core.learning import forget_source
-                    await forget_source(session_id)
-                if not deleted:
+                result = await self._delete_with_learning(session_id, distill, forget)
+                if result is None:
                     await self._reply(ws, {
                         "id": msg_id,
                         "type": "session.delete.response",
@@ -1108,7 +1118,7 @@ class SessionAPIHandler:
                     "id": msg_id,
                     "type": "session.delete.response",
                     "status": "ok",
-                    "payload": {"session_id": session_id},
+                    "payload": result,
                 })
                 await self._broadcast_event("session.deleted", {"session_id": session_id})
 

@@ -1323,18 +1323,22 @@ class SessionManager:
         except Exception:
             pass
 
-        # 5. Move to trash (same-disk rename, fast, no lock held)
+        # Publish deletion only once the recoverable copy is committed.
         try:
-            storage_ok = await self._storage.delete_session(
+            if distill and session and not await self._storage.save_session(session):
+                raise OSError("Could not persist the transcript before distillation")
+            if not await self._storage.delete_session(
                 session_id, distill=distill, title=session.title if session else None
-            )
-            if not storage_ok:
-                logger.error(
-                    f"Failed to move session {session_id} to trash — "
-                    f"files may remain on disk"
-                )
-        except Exception as e:
-            logger.error(f"Session deletion error for {session_id}: {e}")
+            ):
+                raise OSError("Could not move session to trash")
+        except Exception:
+            if session:
+                async with self._lock:
+                    self._sessions.setdefault(session_id, session)
+            raise
+
+        from boarai.core.memory import get_memory_manager
+        await get_memory_manager().on_session_end(session_id, session.agent_name if session else "default")
 
         # 6. Return immediately — no waiting for background tasks
         logger.info(f"Deleted session: {session_id} (distill={distill})")

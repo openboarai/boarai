@@ -52,6 +52,23 @@ class TagIndex:
         async with self._lock:
             self._index = {}
 
+    async def sync_entries(self, before, after) -> None:
+        """Update affected IDs in one pass and flush once per commit."""
+        old = {e.entry_id: e.tags for e in before if e.tags}
+        new = {e.entry_id: e.tags for e in after if e.tags}
+        changed = {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
+        if not changed:
+            return
+        async with self._lock:
+            for ids in self._index.values():
+                ids.difference_update(changed)
+            self._index = {tag: ids for tag, ids in self._index.items() if ids}
+            for key in changed:
+                for tag in new.get(key, []):
+                    if tag.strip():
+                        self._index.setdefault(tag.strip().lower(), set()).add(key)
+        await self._async_flush()
+
     async def add(self, entry_id: str, tags: List[str]) -> None:
         """Add an entry's tags to the index and auto-flush."""
         if not tags:
@@ -103,12 +120,8 @@ class TagIndex:
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
                 serializable = {k: list(v) for k, v in self._index.items()}
-                await asyncio.to_thread(
-                    lambda: self._path.write_text(
-                        json.dumps(serializable, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    ),
-                )
+                from ..runtime import write_text_atomic_async
+                await write_text_atomic_async(self._path, json.dumps(serializable, ensure_ascii=False, indent=2))
                 logger.debug(f"TagIndex flushed: {len(self._index)} tags")
             except Exception as e:
                 logger.error(f"TagIndex flush failed: {e}")

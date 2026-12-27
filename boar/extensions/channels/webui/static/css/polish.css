@@ -1293,3 +1293,77 @@ body.fm-resizing-v *, body.fm-resizing-h * { cursor: inherit !important; }
   opacity: 0;
   transform: translateY(8px);
 }
+
+/* Memory management */
+.memory-panel {
+  container-type: inline-size;
+  color: var(--text-primary); font-size: 14px; max-width: 1120px; margin-inline: auto;
+}
+.memory-panel svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.memory-panel :is(button, select, a):focus-visible, .mem-find:focus-within { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.memory-panel button { display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; gap: 7px; color: var(--text-secondary); }
+.memory-panel button:disabled { cursor: default; opacity: .46; }
+.memory-panel button:hover:enabled, .mem-head a:hover { background: var(--primary-soft); color: var(--primary-color); }
+.mem-head, .mem-head h2, .mem-types, .mem-meta, .mem-ops, .mem-sheet footer { display: flex; align-items: center; gap: 10px; }
+.mem-head { margin: 0 0 16px; flex-wrap: wrap; font-size: 13px; }
+.mem-head h2 { margin-right: auto; font-size: 19px; font-weight: 650; }
+.mem-head h2 svg { width: 24px; height: 24px; color: var(--primary-color); }
+.mem-head a { color: var(--primary-color); padding: 6px; border-radius: 7px; }
+.mem-head button, .mem-sheet footer button { padding: 0 11px; font-size: 13px; background: var(--ui-surface); border: 1px solid var(--ui-border); min-height: 34px; }
+.mem-head .mem-merge { color: var(--text-primary); }
+.mem-sheet { background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: 16px; overflow: hidden; box-shadow: 0 4px 16px var(--shadow-color-light); }
+.mem-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(165px, 24%) minmax(134px, 16%); padding: 18px 20px 12px; gap: 10px; }
+.mem-find, .mem-controls select { min-width: 0; height: 39px; padding-inline: 11px; border: 1px solid var(--ui-border); border-radius: 9px; color: var(--text-primary); background: var(--ui-surface); font-size: 13px; }
+.mem-find { display: flex; align-items: center; gap: 10px; color: var(--text-secondary); background: var(--ui-surface-muted); }
+.mem-find input[type=search] { width: 100%; min-width: 0; background: transparent; border: 0; color: var(--text-primary); padding: 0; outline: none; box-shadow: none; font-size: 14px; }
+.mem-find input::placeholder { color: var(--text-secondary); }
+.mem-types { flex-wrap: wrap; padding: 0 18px 14px; gap: 4px; }
+.memory-panel [data-kind] { --mem-tone: rgb(var(--primary-700)); }
+.memory-panel [data-kind=decision] { --mem-tone: rgb(var(--sun-700)); }
+.memory-panel [data-kind=preference] { --mem-tone: rgb(var(--mint-700)); }
+.memory-panel [data-kind=insight], .memory-panel [data-kind=summary] { --mem-tone: color-mix(in srgb, rgb(var(--primary-700)) 62%, rgb(var(--error-700))); }
+.memory-panel [data-kind=lesson] { --mem-tone: rgb(var(--error-700)); }
+.memory-panel [data-kind=procedure], .memory-panel [data-kind=pattern] { --mem-tone: color-mix(in srgb, rgb(var(--primary-700)) 45%, rgb(var(--mint-700))); }
+.mem-types button { padding: 6px 10px; font-size: 13px; font-weight: 500; }
+.mem-types i { width: 7px; height: 7px; border-radius: 50%; background: var(--mem-tone); }
+.mem-types span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.mem-types button[aria-pressed=true] { background: var(--primary-soft); color: var(--primary-color); font-weight: 650; }
+.mem-rows { max-height: max(300px, 100dvh - 326px); overflow-y: auto; border-top: 1px solid var(--ui-border); scrollbar-width: thin; }
+.mem-rows article { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; padding: 16px 20px; align-items: start; }
+.mem-rows article + article, .mem-sheet footer { border-top: 1px solid var(--ui-border); }
+.mem-rows article:hover { background: var(--ui-surface-muted); }
+.mem-kind { padding: 3px 9px; font-size: 12px; font-weight: 550; color: var(--mem-tone); background: color-mix(in srgb,var(--mem-tone) 10%,var(--ui-surface)); border-radius: 6px; }
+.dark .mem-kind { color: color-mix(in srgb,var(--mem-tone) 36%,var(--text-primary)); background: color-mix(in srgb,var(--mem-tone) 25%,var(--ui-surface)); }
+.mem-body { min-width: 0; overflow-wrap: anywhere; line-height: 1.65; }
+.mem-body h3 { font-weight: 600; margin-bottom: 3px; font-size: 15px; }
+.mem-body p { white-space: pre-line; }
+.mem-body .mem-more, .mem-empty button { color: var(--primary-color); }
+.mem-meta { flex-wrap: wrap; font-size: 12px; margin-top: 6px; gap: 4px 12px; color: var(--text-secondary); }
+.mem-meta button { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; max-width: min(230px,100%); }
+.mem-meta button:hover { text-decoration: underline; }
+.mem-ops { color: var(--text-secondary); gap: 2px; margin-top: -4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.mem-ops span { margin-right: 10px; }
+.mem-ops b { color: var(--accent-yellow); }
+.mem-ops button { width: 32px; height: 32px; }
+.mem-ops button:last-child:hover:enabled { color: var(--error-color); background: color-mix(in srgb, var(--error-color) 10%, var(--ui-surface)); }
+.mem-empty { text-align: center; padding: 56px 12px; color: var(--text-secondary); }
+.mem-sheet footer { padding: 11px 20px; background: var(--ui-surface-muted); font-size: 13px; color: var(--text-secondary); }
+.mem-sheet footer span { margin-right: auto; font-variant-numeric: tabular-nums; }
+@container (max-width: 660px) {
+  .mem-head { gap: 6px; margin-bottom: 12px; }
+  .mem-head h2 { width: 100%; margin-bottom: 6px; }
+  .mem-head a { margin-right: auto; }
+  .mem-controls { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); padding: 12px; gap: 8px; }
+  .mem-find { grid-column: 1 / -1; }
+  .mem-types { padding: 0 8px 10px; gap: 2px; }
+  .mem-types button { padding: 6px 8px; gap: 5px; }
+  .mem-rows { max-height: max(268px, 100dvh - 426px); }
+  .mem-rows article { grid-template-columns: 1fr auto; gap: 4px; padding: 12px 14px; }
+  .mem-kind { justify-self: start; }
+  .mem-ops { grid-row: 1; grid-column: 2; }
+  .mem-ops button { width: 36px; height: 36px; }
+  .mem-body { grid-column: 1 / -1; }
+  .mem-meta { gap: 4px 8px; }
+  .mem-sheet footer { padding: 10px 12px; gap: 5px; flex-wrap: wrap; }
+  .mem-sheet footer button { padding: 0 8px; }
+}

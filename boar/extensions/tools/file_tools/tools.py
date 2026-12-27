@@ -1730,8 +1730,21 @@ async def file_copy(ctx, source: str, destination: str) -> Dict:
         return {"error": f"Failed to copy: {e}"}
 
 
-def _trash_visible(ctx, entry: Dict) -> bool:
+async def _memory_trash_scopes(ctx):
+    """Resolve memory visibility from the active chat, never from tool arguments."""
+    from boarai.core import learning
+
+    try:
+        session, _ = await learning.origin(ctx)
+        return set(learning.tool_pods(session).values())
+    except (ValueError, AttributeError):
+        return set()
+
+
+def _trash_visible(ctx, entry: Dict, memory_scopes=()) -> bool:
     """Scope file operations to the deleting session, including shared temp files."""
+    if entry.get("type") == "memory":
+        return (entry.get("metadata") or {}).get("pod_uri") in memory_scopes
     if entry.get("type") != "file":
         return True
     owner = (entry.get("metadata") or {}).get("session_id")
@@ -1782,8 +1795,9 @@ async def trash_list(ctx, item_type: str = "", limit: int = 30) -> Dict:
                              f"(expected '', 'file', 'session', 'agent', or 'memory')"}
         cap = max(1, min(int(limit), 200))
         entries = []
+        scopes = await _memory_trash_scopes(ctx) if item_type in (None, "memory") else set()
         for entry in tm.list_trash(item_type=item_type, limit=None):
-            if _trash_visible(ctx, entry):
+            if _trash_visible(ctx, entry, scopes):
                 entries.append(entry)
                 if len(entries) == cap:
                     break
@@ -1819,7 +1833,8 @@ async def trash_restore(ctx, trash_id: str) -> Dict:
             return {"error": "Trash manager unavailable"}
 
         entry = tm.get_trash(trash_id)
-        if not entry or not _trash_visible(ctx, entry):
+        scopes = await _memory_trash_scopes(ctx) if entry and entry.get("type") == "memory" else set()
+        if not entry or not _trash_visible(ctx, entry, scopes):
             return {"error": f"Trash entry not found: {trash_id}"}
 
         if entry.get("type") == "memory":

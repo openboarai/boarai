@@ -83,6 +83,7 @@ class SynapticMeshProvider(MemoryProvider):
         # Contexts whose default mounts are already guaranteed, so the synapse
         # file is not re-read every turn. Cleared on unmount.
         self._mounts_checked: Set[str] = set()
+        self._session_pods: Dict[str, str] = {}
 
         # Consumer for skill forging requests.
         self._forge_queue: asyncio.Queue = asyncio.Queue()
@@ -154,10 +155,6 @@ class SynapticMeshProvider(MemoryProvider):
 
             await self._store.write_entries(pod_uri, entries)
 
-        # Sync tags to inverted index
-        if self._store.tag_index and entry.tags:
-            await self._store.tag_index.add(entry.entry_id, entry.tags)
-
         if publish and self._event_bus:
             await publish_event(
                 MEMORY_STORED,
@@ -201,23 +198,24 @@ class SynapticMeshProvider(MemoryProvider):
         self, pod_uri: str, entries: List[MemoryEntry]
     ) -> List[str]:
         """Store multiple entries atomically."""
-        existing = await self._store.read_entries(pod_uri)
-        now = datetime.now().isoformat()
-        ids = []
-        for entry in entries:
-            entry.pod_uri = pod_uri
-            entry.created_at = entry.created_at or now
-            entry.updated_at = now
-            for i, e in enumerate(existing):
-                if e.entry_id == entry.entry_id:
-                    existing[i] = entry
-                    break
-            else:
-                existing.append(entry)
-            ids.append(entry.entry_id)
+        async with self._store.pod_lock(pod_uri):
+            existing = await self._store.read_entries(pod_uri)
+            now = datetime.now().isoformat()
+            ids = []
+            for entry in entries:
+                entry.pod_uri = pod_uri
+                entry.created_at = entry.created_at or now
+                entry.updated_at = now
+                for i, e in enumerate(existing):
+                    if e.entry_id == entry.entry_id:
+                        existing[i] = entry
+                        break
+                else:
+                    existing.append(entry)
+                ids.append(entry.entry_id)
 
-        await self._store.write_entries(pod_uri, existing)
-        return ids
+            await self._store.write_entries(pod_uri, existing)
+            return ids
 
     async def recall(
         self,
@@ -293,7 +291,8 @@ class SynapticMeshProvider(MemoryProvider):
             results.sort(key=_by_importance, reverse=True)
 
         # Apply limit
-        return results[query.offset:query.offset + query.limit]
+        end = None if query.limit is None else query.offset + query.limit
+        return results[query.offset:end]
 
     @staticmethod
     def _tokenize(text: str) -> Set[str]:
@@ -329,21 +328,35 @@ class SynapticMeshProvider(MemoryProvider):
                         return False
                     entries.pop(i)
                     await self._store.write_entries(pod, entries)
-                    if self._store.tag_index:
-                        await self._store.tag_index.remove(entry_id)
                     return True
         return False
 
     async def restore_entry(self, entry_dict: Dict[str, Any]) -> bool:
         """Restore a trashed memory entry back to its original pod."""
         try:
+            if not entry_dict.get("entry_id") or not isinstance(entry_dict.get("content"), str):
+                return False
             entry = MemoryEntry.from_dict(entry_dict)
-        except Exception as e:
-            logger.error(f"Failed to parse trashed memory payload: {e}")
+            entry.lifecycle_state = LifecycleState.ACTIVE.value
+            pod = entry.pod_uri
+            async with self._store.pod_lock(pod):
+                from .. import learning
+                if entry.metadata.get("learning_id") and not learning.restorable(entry_dict, learning.state()):
+                    return False
+                if pod.startswith("pod://session/") and not await self._store.pod_file_exists(pod):
+                    return False
+                entries = await self._store.read_entries(pod)
+                for current in entries:
+                    if current.entry_id == entry.entry_id:
+                        return current.to_dict() == entry.to_dict()
+                if self._find_similar_entry(entries, entry):
+                    return False
+                entries.append(entry)
+                await self._store.write_entries(pod, entries)
+                return any(e.to_dict() == entry.to_dict() for e in await self._store.read_entries(pod))
+        except (OSError, ValueError, TypeError) as exc:
+            logger.error("Memory restore failed: %s", exc)
             return False
-        entry.lifecycle_state = LifecycleState.ACTIVE.value
-        await self.remember(entry.pod_uri, entry, publish=False, dedupe=True)
-        return True
 
     async def forget(self, entry_id: str, pod_uri: Optional[str] = None) -> bool:
         """Delete a memory entry by ID."""
@@ -363,9 +376,6 @@ class SynapticMeshProvider(MemoryProvider):
                         break
                 else:
                     continue
-            # Clean up tag index
-            if self._store.tag_index:
-                await self._store.tag_index.remove(entry_id)
             if self._event_bus:
                 await publish_event(
                     MEMORY_DELETED,
@@ -426,11 +436,9 @@ class SynapticMeshProvider(MemoryProvider):
                     if importance is not None:
                         e.importance = max(0.0, min(1.0, importance))
                     if tags is not None:
-                        if self._store.tag_index:
-                            await self._store.tag_index.remove(entry_id)
+                        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+                            raise ValueError("Expected a list of tags")
                         e.tags = list(tags)
-                        if self._store.tag_index and tags:
-                            await self._store.tag_index.add(entry_id, tags)
                     e.updated_at = datetime.now().isoformat()
                     await self._store.write_entries(pod, entries)
                     return True
@@ -461,7 +469,7 @@ class SynapticMeshProvider(MemoryProvider):
             return [MemorySynapse.from_dict(s) for s in data]
         except Exception as e:
             logger.error(f"Failed to read synapses: {e}")
-            return []
+            raise
 
     async def _write_synapses_unlocked(self, synapses: List[MemorySynapse]) -> None:
         """Write synapses atomically WITHOUT taking ``_synapse_lock``."""
@@ -528,6 +536,8 @@ class SynapticMeshProvider(MemoryProvider):
                     break
         if removed is None:
             return False
+        from .weaver import get_memory_weaver
+        get_memory_weaver().release_context(removed.target_context)
         if self._event_bus:
             await publish_event(
                 MEMORY_SYNAPSE_REMOVED,
@@ -555,6 +565,10 @@ class SynapticMeshProvider(MemoryProvider):
             if not s.is_alive(turns_elapsed):
                 continue
             active.append(s)
+        session_pod = self._session_pods.get(context)
+        if session_pod and not any(s.source_pod_uri == session_pod for s in synapses
+                                   if s.target_context == context):
+            active.append(MemorySynapse(source_pod_uri=session_pod, target_context=context, decay_rate=0))
         return active
 
     async def mount_pod(
@@ -584,9 +598,9 @@ class SynapticMeshProvider(MemoryProvider):
         context: Optional[str] = None,
     ) -> None:
         """Session hook: guarantee the context mounts the global and agent pods."""
-        await self.ensure_default_mounts(
-            context or f"session:{session_id}", agent_name,
-        )
+        context = context or f"session:{session_id}"
+        self._session_pods[context] = f"pod://session/{session_id}"
+        await self.ensure_default_mounts(context, agent_name)
 
     async def on_session_end(
         self,
@@ -597,7 +611,12 @@ class SynapticMeshProvider(MemoryProvider):
         try:
             from .weaver import get_memory_weaver
 
-            get_memory_weaver().release_context(f"session:{session_id}")
+            get_memory_weaver().release_session(session_id)
+            prefix = f"session:{session_id}"
+            self._session_pods = {key: uri for key, uri in self._session_pods.items()
+                                  if uri != f"pod://session/{session_id}"}
+            self._mounts_checked = {ctx for ctx in self._mounts_checked
+                                    if ctx != prefix and not ctx.startswith(prefix + ":role:")}
         except Exception as e:  # noqa: BLE001
             logger.debug(f"weaver context release skipped for {session_id}: {e}")
 
@@ -692,22 +711,18 @@ class SynapticMeshProvider(MemoryProvider):
 
     async def unmount_pod(self, pod_uri: str, context: str = "") -> bool:
         """Remove synapses matching a pod URI and optionally a context."""
-        synapses = await self._read_synapses()
-        removed = False
-        new_synapses = []
-        for s in synapses:
-            condition = s.source_pod_uri == pod_uri
-            if context:
-                condition = condition and s.target_context == context
-            if condition:
-                removed = True
-            else:
-                new_synapses.append(s)
-        if removed:
-            await self._write_synapses(new_synapses)
-            # Auto-mount caches may now be stale — re-check on next ensure
-            self._mounts_checked.clear()
-        return removed
+        async with self._synapse_lock:
+            synapses = await self._read_synapses_unlocked()
+            removed = [s for s in synapses if s.source_pod_uri == pod_uri
+                       and (not context or s.target_context == context)]
+            if not removed:
+                return False
+            await self._write_synapses_unlocked([s for s in synapses if s not in removed])
+            from .weaver import get_memory_weaver
+            for synapse in removed:
+                self._mounts_checked.discard(synapse.target_context)
+                get_memory_weaver().release_context(synapse.target_context)
+            return True
 
     # ==================== Orphan Synapse Cleanup ====================
 
@@ -881,25 +896,20 @@ class SynapticMeshProvider(MemoryProvider):
         if not self._store.tag_index:
             return 0
         await self._store.tag_index.clear()
-        pods = ["pod://global", "pod://shared"]
-        for base, prefix in [
-            (self.boarai_dir / "sessions", "pod://session"),
-            (self.boarai_dir / "agents", "pod://agent"),
-        ]:
-            if base.is_dir():
-                for name in sorted(os.listdir(str(base))):
-                    if not (base / name).is_dir():
-                        continue
-                    pods.append(f"{prefix}/{name}")
-        indexed = 0
+        pods = self._store.list_pods()
+        tagged = []
         for pod in pods:
             try:
                 for e in await self._store.read_entries(pod):
                     if e.tags:
-                        await self._store.tag_index.add(e.entry_id, e.tags)
-                        indexed += 1
+                        tagged.append(e)
             except Exception as e:
                 logger.debug(f"Index rebuild skip pod {pod}: {e}")
+        indexed = len(tagged)
+        if tagged:
+            await self._store.tag_index.sync_entries([], tagged)
+        else:
+            await self._store.tag_index.flush()
         logger.info(
             "TagIndex rebuilt from %s pods (%s entries indexed)",
             len(pods), indexed,
@@ -909,29 +919,10 @@ class SynapticMeshProvider(MemoryProvider):
     async def export_pods(self) -> Dict[str, Any]:
         """Export all memory pods (global/shared/session/agent/skill) as JSON."""
         result: Dict[str, Any] = {}
-        for pod_uri in ["pod://global"]:
+        for pod_uri in self._store.list_pods():
             entries = await self._store.read_entries(pod_uri)
             if entries:
                 result[pod_uri] = [e.to_dict() for e in entries]
-        shared_dir = self.boarai_dir / "memory" / "shared"
-        if shared_dir.is_dir():
-            for f in sorted(shared_dir.glob("*.json")):
-                pod_uri = f"pod://shared/{f.stem}"
-                entries = await self._store.read_entries(pod_uri)
-                if entries:
-                    result[pod_uri] = [e.to_dict() for e in entries]
-        for base, prefix in [
-            (self.boarai_dir / "sessions", "pod://session"),
-            (self.boarai_dir / "agents", "pod://agent"),
-        ]:
-            if base.is_dir():
-                for name in sorted(os.listdir(str(base))):
-                    if not (base / name).is_dir():
-                        continue
-                    pod_uri = f"{prefix}/{name}"
-                    entries = await self._store.read_entries(pod_uri)
-                    if entries:
-                        result[pod_uri] = [e.to_dict() for e in entries]
         # Include synapses (mount graph) so a full backup can rebuild mounts
         synapses = await self._read_synapses()
         if synapses:
@@ -987,6 +978,8 @@ class SynapticMeshProvider(MemoryProvider):
     def set_llm_service(self, service: Any) -> None:
         """Inject LLM service for distillation (lazy, may be None)."""
         self._llm_service = service
+        if self._distill_worker:
+            self._distill_worker.set_llm(service)
 
     def set_session_manager(self, mgr: Any) -> None:
         """Inject session manager for auto-extraction."""
@@ -998,20 +991,19 @@ class SynapticMeshProvider(MemoryProvider):
         """Get memory system statistics."""
         stats = MemoryStats()
 
-        # Count global entries
-        global_entries = await self._store.read_entries("pod://global")
-        stats.total_entries = len(global_entries)
-
-        # Count synapses
-        synapses = await self._read_synapses()
-        stats.total_synapses = len(synapses)
-
-        # Count by type
-        type_counts: Dict[str, int] = {}
-        for e in global_entries:
-            t = e.entry_type
-            type_counts[t] = type_counts.get(t, 0) + 1
-        stats.entries_by_type = type_counts
+        tags = set()
+        for uri in self._store.list_pods():
+            entries = await self._store.read_entries(uri)
+            stats.total_pods += bool(entries)
+            for entry in entries:
+                if entry.lifecycle_state != LifecycleState.ACTIVE.value:
+                    continue
+                stats.total_entries += 1
+                kind = entry.entry_type
+                stats.entries_by_type[kind] = stats.entries_by_type.get(kind, 0) + 1
+                tags.update(entry.tags)
+        stats.total_tags = len(tags)
+        stats.total_synapses = len(await self._read_synapses())
 
         # Count staging
         staging_path = self.boarai_dir / "memory" / "staging" / "global_insights.json"

@@ -266,32 +266,20 @@ const DataPage = {
         </div>
 
         <!-- Memory Management Tab -->
-        <div v-if="activeTab === 'memoryManagement'" class="space-y-4">
-        <router-link to="/settings?tab=learning" class="inline-block text-sm text-primary mb-3 hover:underline">{{ t('settings.learning') }} →</router-link>
-          <!-- Stats Cards (by memory type). Two columns under 420px squeeze
-               the labels into 3-4 lines, so polish.css drops .data-stat-grid
-               to one column there. -->
-          <div class="data-stat-grid grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div v-for="tc in memTypeCards" :key="tc.key" class="${UiClasses.card} p-4">
-              <div class="flex items-center justify-between mb-2">
-                <span class="text-sm ${UiClasses.statLabel}">{{ memTypeLabel(tc.key) }}</span>
-                <span class="w-3 h-3 rounded-full" :class="tc.dot"></span>
-              </div>
-              <div class="text-2xl font-bold text-gray-900 dark:text-white">{{ memStats.by_type?.[tc.key] || 0 }}</div>
-            </div>
-          </div>
-
-          <!-- Actions -->
-          <div class="flex items-center gap-2">
-            <button @click="loadMemoryData" :disabled="memLoading"
-                    class="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors">
-              {{ t('common.refresh') || 'Refresh' }}
+        <div v-if="activeTab === 'memoryManagement'" class="memory-panel">
+          <header class="mem-head">
+            <h2>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+              {{ t('memory.entries') }}
+            </h2>
+            <router-link to="/settings?tab=learning">{{ t('settings.learning') }} ↗</router-link>
+            <button @click="loadMemoryData" :disabled="memLoading" :aria-label="t('common.refresh')" :title="t('common.refresh')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
             </button>
-            <button @click="doConsolidate" :disabled="memLoading"
-                    class="px-4 py-2 text-sm font-medium bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors">
-              {{ t('memory.consolidate') || 'Consolidate' }}
+            <button @click="doConsolidate" :disabled="memLoading" class="mem-merge">
+              {{ t('memory.consolidate') }} · {{ memPod ? t('memory.selected') : t('memory.global') }}
             </button>
-          </div>
+          </header>
 
           <!-- Staging List -->
           <card-section v-if="stagingList.length > 0" :title="t('memory.staging')" body-class="p-0">
@@ -312,63 +300,68 @@ const DataPage = {
             </div>
           </card-section>
 
-          <!-- Memory Entries Search -->
-          <card-section icon="brain" :title="t('memory.entries')" body-class="p-3">
-            <div class="flex items-center gap-2">
-              <input v-model="memSearch" @keyup.enter="searchMemory" type="text"
-                     :placeholder="t('memory.search') || 'Search...'"
-                     class="flex-1 px-3 py-2 text-sm bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
-              <select v-model="memTypeFilter" @change="searchMemory"
-                      class="px-3 py-2 text-sm bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white">
-                <option value="">{{ t('common.all') || 'All' }}</option>
-                <option value="fact">{{ memTypeLabel('fact') }}</option>
-                <option value="decision">{{ memTypeLabel('decision') }}</option>
-                <option value="preference">{{ memTypeLabel('preference') }}</option>
-                <option value="insight">{{ memTypeLabel('insight') }}</option>
-                <option value="lesson">{{ memTypeLabel('lesson') }}</option>
+          <section class="mem-sheet" :aria-label="t('memory.entries')" :aria-busy="memLoading">
+            <div class="mem-controls">
+              <label class="mem-find">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                <input type="search" v-model="memSearch" @input="queueMemorySearch"
+                       @keydown.enter="!$event.isComposing && searchMemory()"
+                       :placeholder="t('memory.searchHint')" :aria-label="t('memory.search')">
+              </label>
+              <select v-model="memPod" @change="searchMemory()" :title="memPod || t('memory.allPods')" :aria-label="t('memory.scope')">
+                <option value="">{{ t('memory.allPods') }}</option>
+                <option v-for="pod in memPods" :key="pod" :value="pod">{{ memoryScopeLabel(pod) }}</option>
+              </select>
+              <select v-model="memSort" @change="searchMemory()" :aria-label="t('memory.sort')">
+                <option value="updated_at">{{ t('memory.recent') }}</option>
+                <option value="importance">{{ t('memory.importantFirst') }}</option>
               </select>
             </div>
-            <div class="divide-y divide-gray-100 dark:divide-gray-700 max-h-[calc(100vh-240px)] overflow-y-auto">
-              <div v-if="memEntries.length === 0 && !memLoading" class="px-4 py-8 text-center text-gray-500 text-sm">
-                {{ t('memory.noEntries') || 'No memory entries' }}
+            <div class="mem-types" :aria-label="t('memory.entryType')" role="group">
+              <button v-for="type in memTypes" :key="type" :data-kind="type" :aria-pressed="memTypeFilter === type"
+                      @click="memTypeFilter = type; searchMemory()">
+                <i v-if="type"></i>{{ type ? memTypeLabel(type) : t('memory.allTypes') }}
+                <span>{{ type ? memStats.by_type[type] || 0 : memCount }}</span>
+              </button>
+            </div>
+            <div class="mem-rows" ref="memRows">
+              <div v-if="!memEntries.length" role="status" class="mem-empty">
+                <p>{{ memLoading ? t('memory.loading') : memError || t('memory.noEntries') }}</p>
+                <button v-if="!memLoading && (memSearch || memTypeFilter || memPod)" @click="resetMemoryFilters">{{ t('memory.reset') }}</button>
               </div>
-              <div v-for="entry in memEntries" :key="entry.entry_id" class="group px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-750">
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="px-2 py-0.5 text-xs rounded-full font-medium" :class="memTypeClass(entry.entry_type)">
-                      {{ memTypeLabel(entry.entry_type) }}
-                    </span>
-                    <span v-for="tag in memVisibleTags(entry)" :key="tag"
-                          class="px-2 py-0.5 text-[11px] rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
-                      {{ memTagLabel(tag) }}
-                    </span>
-                    <span v-if="entry.metadata?.channel" class="text-[11px] text-gray-400 dark:text-gray-400">
-                      {{ memChannelLabel(entry.metadata.channel) }}
-                    </span>
-                    <span v-if="entry.importance" class="text-[11px] text-sun-500">★ {{ entry.importance.toFixed(1) }}</span>
-                  </div>
-                  <p class="text-sm text-gray-800 dark:text-gray-200 mt-1.5 leading-relaxed break-words">{{ entry.content ? entry.content.substring(0, 200) : '' }}</p>
-                  <div class="flex items-center justify-between gap-2 mt-1">
-                    <div class="flex items-center gap-2 min-w-0 text-[11px] text-gray-400 dark:text-gray-400">
-                      <span class="truncate">{{ memPodPath(entry.pod_uri) }}</span>
-                      <a href="#" @click.prevent="copyPodUri(entry)"
-                         class="shrink-0 text-primary hover:underline font-mono truncate max-w-[130px]"
-                         :title="entry.pod_uri">{{ entry.pod_uri }}</a>
-                    </div>
-                    <span class="shrink-0 text-[11px] text-gray-400 dark:text-gray-400">{{ formatDateTime(entry.created_at) }}</span>
-                  </div>
-                  <div class="flex items-center justify-end gap-1 mt-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <button @click="editMemoryEntry(entry)" class="px-2 py-0.5 text-[11px] rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300">
-                      {{ t('memory.edit') || 'Edit' }}
+              <article v-for="entry in memEntries" :key="entry.pod_uri + entry.entry_id">
+                <span class="mem-kind" :data-kind="entry.entry_type">{{ memTypeLabel(entry.entry_type) }}</span>
+                <div class="mem-body">
+                  <h3 v-if="entry.topic && !entry.content.startsWith(entry.topic)">{{ entry.topic }}</h3>
+                  <p>{{ memExpanded.has(entry) ? entry.content : entry.content.slice(0, 200) }}<button v-if="entry.content.length > 200" class="mem-more"
+                    :aria-expanded="memExpanded.has(entry)" @click="memExpanded.has(entry) ? memExpanded.delete(entry) : memExpanded.add(entry)">
+                    {{ memExpanded.has(entry) ? t('memory.collapse') : '… ' + t('memory.expand') }}</button></p>
+                  <div class="mem-meta">
+                    <button @click="copyPodUri(entry)" :title="entry.pod_uri + ' · ' + memPodPath(entry.pod_uri)">
+                      {{ memoryScopeLabel(entry.pod_uri, true) }}
                     </button>
-                    <button @click="deleteMemoryEntry(entry)" class="px-2 py-0.5 text-[11px] rounded hover:bg-red-100 dark:hover:bg-red-900/30 text-red-500">
-                      {{ t('memory.delete') || 'Delete' }}
-                    </button>
+                    <time>{{ formatDateTime(entry.updated_at || entry.created_at) }}</time>
+                    <span v-if="entry.metadata?.channel">{{ memChannelLabel(entry.metadata.channel) }}</span>
+                    <span v-for="tag in memVisibleTags(entry)" :key="tag" class="mem-tag">#{{ memTagLabel(tag) }}</span>
                   </div>
                 </div>
-              </div>
+                <div class="mem-ops">
+                  <span :title="t('memory.importance')"><b>★</b> {{ entry.importance.toFixed(2) }}</span>
+                  <button :title="t('memory.edit')" :aria-label="t('memory.edit')" @click="editMemoryEntry(entry)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/></svg>
+                  </button>
+                  <button :title="t('memory.delete')" :aria-label="t('memory.delete')" @click="deleteMemoryEntry(entry)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+                  </button>
+                </div>
+              </article>
             </div>
-          </card-section>
+            <footer v-if="memTotal">
+              <span aria-live="polite">{{ memOffset + 1 }}–{{ memOffset + memEntries.length }} / {{ memTotal }}</span>
+              <button :disabled="!memOffset || memLoading" @click="searchMemory(memOffset - memLimit)">{{ t('memory.prev') }}</button>
+              <button :disabled="memLoading || memOffset + memEntries.length >= memTotal" @click="searchMemory(memOffset + memLimit)">{{ t('memory.next') }}</button>
+            </footer>
+          </section>
         </div>
 
         <!-- Recycle Bin Tab -->
@@ -424,6 +417,9 @@ const DataPage = {
                       </span>
                       <span v-if="item.distill_mode === 'pending'" class="text-xs px-2 py-0.5 rounded-full bg-sun-100 text-sun-700 dark:bg-sun-900/30 dark:text-sun-300">
                         {{ t('recycleBin.distillPending') }}
+                      </span>
+                      <span v-if="item.distill_mode === 'empty' || item.distill_mode === 'failed'" class="text-xs">
+                        {{ t('memory.' + item.distill_mode) }}
                       </span>
                       <span v-if="item.distill_mode === 'distilled'" class="text-xs px-2 py-0.5 rounded-full bg-mint-100 text-mint-700 dark:bg-mint-900/30 dark:text-mint-300">
                         {{ t('recycleBin.distilled') }}
@@ -713,15 +709,19 @@ const DataPage = {
       toolSearch: '',
 
       // Memory management state
-      memStats: { total_tags: 0, total_entries_indexed: 0, by_type: {} },
-      memTypeCards: [
-        { key: 'fact', dot: 'bg-primary-500', labelKey: 'memory.typeFact' },
-        { key: 'decision', dot: 'bg-sun-500', labelKey: 'memory.typeDecision' },
-        { key: 'preference', dot: 'bg-mint-500', labelKey: 'memory.typePreference' },
-        { key: 'insight', dot: 'bg-primary-500', labelKey: 'memory.typeInsight' },
-        { key: 'lesson', dot: 'bg-red-500', labelKey: 'memory.typeLesson' },
-      ],
+      memStats: { by_type: {} },
+      memSort: 'updated_at',
+      memTimer: null,
+      memExpanded: new Set(),
+      memQuery: '',
+      memError: '',
       memEntries: [],
+      memPod: '',
+      memPods: ['pod://global'],
+      memTotal: 0,
+      memOffset: 0,
+      memLimit: 50,
+      memRequest: 0,
       memSearch: '',
       memTypeFilter: '',
       memLoading: false,
@@ -756,6 +756,8 @@ const DataPage = {
   },
 
   beforeUnmount() {
+    clearTimeout(this.memTimer);
+    ++this.memRequest;
     this._statsController?.abort();
   },
 
@@ -777,6 +779,17 @@ const DataPage = {
   },
 
   computed: {
+    memTypes() {
+      const order = ['fact', 'decision', 'preference', 'insight', 'procedure', 'lesson', 'summary', 'pattern'];
+      return [...new Set(['', ...order.filter(key => this.memStats.by_type[key]),
+                         ...Object.keys(this.memStats.by_type), this.memTypeFilter])];
+    },
+    memCount() {
+      return Object.values(this.memStats.by_type).reduce((a, b) => a + b, 0);
+    },
+    memFilterKey() {
+      return JSON.stringify([this.memPod, this.memSearch.trim(), this.memTypeFilter, this.memSort]);
+    },
     tabs() {
       return ['ownerSettings', 'roleManagement', 'memoryManagement', 'recycleBin', 'usageStats']
         .map(id => ({ id, label: this.t('data.' + id) }));
@@ -1408,47 +1421,73 @@ const DataPage = {
     // ── Memory Management ──
 
     async loadMemoryData() {
-      this.memLoading = true;
+      await Promise.all([this.searchMemory(this.memOffset), this.loadStaging()]);
+    },
+
+    async loadStaging() {
       try {
-        const store = window.BoarAiStore;
-        if (store?.api?.getMemoryStats) {
-          const stats = await store.api.getMemoryStats();
-          if (stats) {
-            this.memStats = {
-              total_tags: stats.total_tags || 0,
-              total_entries_indexed: stats.total_entries_indexed || 0,
-              by_type: stats.entries_by_type || {},
-            };
-          }
-        }
-        if (store?.api?.getMemoryStaging) {
-          const staging = await store.api.getMemoryStaging();
-          const insights = staging?.insights || [];
-          this.stagingList = insights;
-          this.stagingCount = insights.filter(i => i.status !== 'confirmed').length;
-          this.autoConfirmedCount = insights.filter(i => i.status === 'confirmed').length;
-        }
-        await this.searchMemory();
+        const staging = await window.BoarAiStore.api.getMemoryStaging();
+        this.stagingList = staging?.insights || [];
+        this.stagingCount = this.stagingList.filter(i => i.status !== 'confirmed').length;
+        this.autoConfirmedCount = this.stagingList.length - this.stagingCount;
       } catch (e) {
-        console.error('Load memory data failed:', e);
-      } finally {
-        this.memLoading = false;
+        window.BoarAiStore?.actions?.error(e.message);
       }
     },
 
-    async searchMemory() {
+    memoryScopeLabel(pod, compact = false) {
+      if (pod === 'pod://global') return this.t('memory.global');
+      const match = pod.match(/^pod:\/\/shared\/learn-(user|project|role)-(.+)$/);
+      if (!match) return pod;
+      const id = match[2];
+      return this.t('memory.' + match[1]) + ' · ' + (compact && id.length > 8 ? id.slice(0, 8) + '…' : id);
+    },
+
+    queueMemorySearch(event) {
+      if (event.isComposing) return;
+      clearTimeout(this.memTimer);
+      ++this.memRequest;
+      this.memTimer = setTimeout(() => this.searchMemory(), 220);
+    },
+
+    resetMemoryFilters() {
+      this.memSearch = this.memPod = this.memTypeFilter = '';
+      this.searchMemory();
+    },
+
+    async searchMemory(offset = 0) {
+      clearTimeout(this.memTimer);
+      const request = ++this.memRequest;
+      this.memLoading = true;
+      this.memError = '';
       try {
-        const store = window.BoarAiStore;
-        if (store?.api?.getMemoryEntries) {
-          const query = {};
-          if (this.memSearch) query.text = this.memSearch;
-          if (this.memTypeFilter) query.entry_type = this.memTypeFilter;
-          query.limit = 50;
-          const data = await store.api.getMemoryEntries(query);
-          this.memEntries = data?.entries || [];
+        const data = await window.BoarAiStore.api.getMemoryEntries({
+          pod: this.memPod, text: this.memSearch.trim(), entry_type: this.memTypeFilter,
+          limit: this.memLimit, offset, sort: this.memSort,
+        });
+        if (request !== this.memRequest) return;
+        if (offset > 0 && offset >= data.total) {
+          return this.searchMemory(Math.floor(Math.max(0, data.total - 1) / this.memLimit) * this.memLimit);
         }
+        this.memPods = data.pods;
+        if (this.memOffset !== offset || this.memQuery !== this.memFilterKey) {
+          this.$refs.memRows?.scrollTo(0, 0);
+        }
+        this.memQuery = this.memFilterKey;
+        this.memOffset = offset;
+        this.memTotal = data.total;
+        this.memEntries = data.entries;
+        this.memExpanded.clear();
+        this.memStats.by_type = data.entries_by_type;
       } catch (e) {
-        console.error('Search memory failed:', e);
+        if (request !== this.memRequest) return;
+        this.memEntries = [];
+        this.memTotal = 0;
+        this.memStats.by_type = {};
+        this.memError = e.message;
+        window.BoarAiStore?.actions?.error(e.message);
+      } finally {
+        if (request === this.memRequest) this.memLoading = false;
       }
     },
 
@@ -1461,16 +1500,6 @@ const DataPage = {
         lesson: '教训',
       };
       return (this.currentLanguage === 'zh' ? map[type] : undefined) || type;
-    },
-
-    memTypeClass(type) {
-      if (type === 'insight') return 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300';
-      if (type === 'decision') return 'bg-sun-100 text-sun-700 dark:bg-sun-900/30 dark:text-sun-300';
-      if (type === 'preference') return 'bg-mint-100 text-mint-700 dark:bg-mint-900/30 dark:text-mint-300';
-      if (type === 'pattern') return 'bg-mint-100 text-mint-700 dark:bg-mint-900/30 dark:text-mint-300';
-      if (type === 'lesson') return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300';
-      if (type === 'procedure') return 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300';
-      return 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300';
     },
 
     memTagLabel(tag) {
@@ -1531,7 +1560,7 @@ const DataPage = {
         if (result.success) {
           window.BoarAiStore?.actions?.success(this.t('memory.updated') || 'Memory updated');
           this.memEditVisible = false;
-          await this.loadMemoryData();
+          await this.searchMemory(this.memOffset);
         } else {
           window.BoarAiStore?.actions?.error(result.error?.message || this.t('memory.saveFailed') || 'Update failed');
         }
@@ -1560,7 +1589,7 @@ const DataPage = {
         const result = await window.BoarAiStore.api.deleteMemoryEntry(entry.entry_id, entry.pod_uri);
         if (result.success) {
           window.BoarAiStore?.actions?.success(this.t('memory.deleted') || 'Memory deleted');
-          await this.loadMemoryData();
+          await this.searchMemory(this.memOffset);
         } else {
           window.BoarAiStore?.actions?.error(result.error?.message || this.t('memory.deleteFailed') || 'Delete failed');
         }
@@ -1574,12 +1603,12 @@ const DataPage = {
       try {
         const store = window.BoarAiStore;
         if (store?.api?.consolidateMemory) {
-          await store.api.consolidateMemory();
+          await store.api.consolidateMemory(this.memPod);
           window.BoarAiStore?.actions?.success(this.t('notifications.consolidationStarted'));
           await this.loadMemoryData();
         }
       } catch (e) {
-        console.error('Consolidate failed:', e);
+        window.BoarAiStore?.actions?.error(e.message);
       }
     },
 
