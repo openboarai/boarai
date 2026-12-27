@@ -20,7 +20,7 @@ from ..protocol import (
     Message,
     StreamChunk,
 )
-from ..thinking import decide_thinking, resolve_thinking_spec
+from ..thinking import decide_thinking
 from .base import HTTPProviderBase
 
 logger = logging.getLogger(__name__)
@@ -112,13 +112,7 @@ class OpenAICompatibleProvider(HTTPProviderBase):
         # layer resolves the model's catalog record (plus any provider-level or
         # per-model override) and clamps the requested level to the levels that
         # model actually supports.
-        spec = resolve_thinking_spec(
-            model_name,
-            provider_name=self._name,
-            api_base=self._api_base,
-            options=self._options,
-            model_info=self._model_info,
-        )
+        spec = self.thinking_spec(model_name)
         decision = decide_thinking(spec, request.reasoning_effort)
 
         body = {

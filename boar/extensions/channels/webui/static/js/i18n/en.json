@@ -747,6 +747,8 @@
     "thinking": "Thinking",
     "thinkingNone": "Default",
     "thinkingOff": "Off",
+    "thinkingDisabled": "Thinking controls disabled globally",
+    "thinkingSaveFailed": "Could not save thinking mode. Restored the previous setting.",
     "thinkingAutoTip": "Uses the session's default; when no default is configured, no thinking field is sent.",
     "thinkingOffTip": "Disable thinking. Models that cannot disable reasoning use their lowest level.",
     "thinkingOffNoFieldTip": "This model has no off switch: nothing is sent and the model's own default applies.",

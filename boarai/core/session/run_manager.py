@@ -70,6 +70,7 @@ class RunManager:
         start_immediately: bool = True,
         model_source: str = "default",
         kind: str = "chat",
+        thinking_mode: Optional[str] = None,
     ) -> str:
         """Create a run and optionally start it immediately."""
         self._compression.cancel_timer(session_id)
@@ -90,6 +91,7 @@ class RunManager:
         )
         run._model_source = model_source or "default"
         run.kind = kind or "chat"
+        run.thinking_mode = thinking_mode
 
         if start_immediately:
             self.start_run(run.run_id)

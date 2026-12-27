@@ -288,6 +288,7 @@ models:
         adaptive: true
         levels: [low, high, max]
         level_map: {medium: high, xhigh: max}
+        disable_by_omission: true
         can_disable: false      # 该端点上「关闭」就是不发字段
         supports_effort: true
   - id: kimi-k2-thinking
@@ -307,6 +308,7 @@ models:
         adaptive: true
         levels: [low, medium, high]
         level_map: {xhigh: high}
+        disable_by_omission: true
         can_disable: false
         supports_effort: true
   - id: kimi-k2-turbo-preview

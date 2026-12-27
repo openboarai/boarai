@@ -72,9 +72,6 @@ REASONING_EFFORT_MAP: Dict[ThinkingMode, str] = {
 VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "off", "none"})
 REASONING_EFFORT_OFF = "none"
 
-# Anthropic / Bedrock only accept low|medium|high (no xhigh)
-ANTHROPIC_EFFORTS = frozenset({"low", "medium", "high"})
-
 # Legacy token budgets (unused by main path; kept for optional callers)
 THINKING_TOKEN_BUDGET: Dict[ThinkingMode, Optional[int]] = {
     ThinkingMode.AUTO: None,
@@ -82,15 +79,6 @@ THINKING_TOKEN_BUDGET: Dict[ThinkingMode, Optional[int]] = {
     ThinkingMode.LIGHT: 2048,
     ThinkingMode.DEEP: 8192,
     ThinkingMode.ULTRA: 32768,
-}
-
-# Deprecated: thinking mode is API body reasoning_effort, not prompt text.
-THINKING_CONSTRAINT_PROMPTS: Dict[ThinkingMode, str] = {
-    ThinkingMode.AUTO: "",
-    ThinkingMode.OFF: "",
-    ThinkingMode.LIGHT: "",
-    ThinkingMode.DEEP: "",
-    ThinkingMode.ULTRA: "",
 }
 
 @dataclass
@@ -103,7 +91,7 @@ class ThinkingConfig:
     """Whether to display reasoning/thinking blocks to the user in UI."""
 
     max_tokens: Optional[int] = None
-    """Override LLM max_tokens. If None, determined by THINKING_TOKEN_BUDGET."""
+    """Override LLM max_tokens. If None, keep the provider default."""
 
     budget_tokens: Optional[int] = None
     """Anthropic extended thinking budget_tokens. Used when model supports it."""
@@ -205,18 +193,7 @@ def load_thinking_settings() -> tuple[ThinkingMode, bool]:
         config = getattr(parser, "config", None) if parser else None
         thinking = getattr(config, "thinking", None) if config else None
         if thinking is not None:
-            raw_value = getattr(thinking, "default_mode", "")
-            raw = (
-                raw_value.value
-                if isinstance(raw_value, ThinkingMode)
-                else str(raw_value or "")
-            )
-            raw = raw.strip().lower()
-            if raw:
-                try:
-                    default_mode = ThinkingMode(raw)
-                except ValueError:
-                    pass
+            default_mode = ThinkingMode(normalize_thinking_mode(getattr(thinking, "default_mode", None)))
             raw_enabled = getattr(thinking, "enabled", True)
             if isinstance(raw_enabled, str):
                 enabled = raw_enabled.strip().lower() not in (
@@ -243,13 +220,8 @@ def normalize_reasoning_effort(raw: Optional[str]) -> Optional[str]:
         return None
     if s in ("none", "off", "false", "0"):
         return REASONING_EFFORT_OFF
-    ui_map = {
-        "light": "low",
-        "deep": "medium",
-        "ultra": "xhigh",
-    }
-    if s in ui_map:
-        return ui_map[s]
+    if s in REASONING_EFFORT_MAP:
+        return REASONING_EFFORT_MAP[ThinkingMode(s)]
     if s in ("low", "medium", "high", "xhigh"):
         return s
     logger.debug("Unknown reasoning_effort %r; treating as auto", raw)

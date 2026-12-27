@@ -224,7 +224,7 @@ class ContextPrep:
 
         run_cfg = load_run_config()
         default_thinking_mode, thinking_enabled = load_thinking_settings()
-        session_tm = getattr(session, "thinking_mode", None)
+        session_tm = getattr(run, "thinking_mode", None) or getattr(session, "thinking_mode", None)
         route = resolve_run_route(
             user_input,
             session_thinking_mode=session_tm,

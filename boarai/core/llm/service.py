@@ -41,11 +41,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 from .manager import LLMManager, get_llm_manager
 from .catalog import get_context_window
-from .thinking import (
-    decide_thinking,
-    requested_level,
-    resolve_thinking_spec,
-)
+from .thinking import decide_thinking, resolve_thinking_spec
 from .protocol import (
     LLMError,
     LLMRequest,
@@ -317,42 +313,26 @@ class LLMService:
             return None
 
         model_name = model or getattr(provider, "_default_model", "") or ""
-        spec = resolve_thinking_spec(
-            model_name,
-            provider_name=provider.name,
-            api_base=getattr(provider, "_api_base", ""),
-            options=getattr(provider, "_options", {})
-            if isinstance(getattr(provider, "_options", {}), dict)
-            else {},
-            model_info=getattr(provider, "_model_info", {})
-            if isinstance(getattr(provider, "_model_info", {}), dict)
-            else {},
+        from boarai.core.session.thinking.config import (
+            ThinkingMode, load_thinking_settings, resolve_thinking_config,
         )
-        try:
-            from boarai.core.session.thinking.config import load_thinking_settings
 
-            default_mode, default_enabled = load_thinking_settings()
-            server_default = default_mode.value
-        except Exception:  # noqa: BLE001 - display metadata only
-            default_mode = None
-            default_enabled = True
-            server_default = "none"
-        auto_level = None
-        if (
-            default_enabled
-            and default_mode is not None
-            and default_mode.value != "none"
-        ):
-            auto_level = requested_level(default_mode.value)
-        modes = {
-            "none": auto_level,
-            "off": "none",
-            "light": "low",
-            "deep": "medium",
-            "ultra": "xhigh",
-        }
+        if hasattr(provider, "thinking_spec"):
+            spec = provider.thinking_spec(model_name)
+        else:
+            spec = resolve_thinking_spec(
+                model_name, provider_name=provider.name,
+                api_base=getattr(provider, "_api_base", ""),
+                provider_type=getattr(provider, "protocol", "openai"),
+                options=getattr(provider, "_options", {}),
+                model_info=getattr(provider, "_model_info", {}),
+            )
+        default_mode, enabled = load_thinking_settings()
         effective: Dict[str, Dict[str, Any]] = {}
-        for mode, effort in modes.items():
+        for choice in ThinkingMode:
+            mode = choice.value
+            selected = default_mode if choice == ThinkingMode.AUTO else choice
+            effort = resolve_thinking_config(selected).apply_to_turn().get("reasoning_effort") if enabled else None
             decision = decide_thinking(spec, effort)
             effective[mode] = {
                 "level": decision.level,
@@ -374,7 +354,8 @@ class LLMService:
             "can_disable": can_disable,
             "off_clamped": off["level"] not in (None, "off"),
             "supports_effort": spec.supports_effort,
-            "server_default": server_default,
+            "server_default": default_mode.value,
+            "enabled": enabled,
             "effective": effective,
         }
 

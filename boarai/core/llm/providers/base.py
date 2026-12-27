@@ -38,6 +38,17 @@ logger = logging.getLogger(__name__)
 class HTTPProviderBase(LLMProvider):
     """Base for providers that speak JSON over ``aiohttp``."""
 
+    protocol = "openai"
+
+    def thinking_spec(self, model: str):
+        """Resolve the same protocol and overrides for preview and generation."""
+        from ..thinking import resolve_thinking_spec
+
+        return resolve_thinking_spec(
+            model, provider_name=self._name, api_base=self._api_base,
+            provider_type=self.protocol, options=self._options, model_info=self._model_info,
+        )
+
     # Supplied by subclasses (see the module docstring).
     _name: str
     _timeout: float

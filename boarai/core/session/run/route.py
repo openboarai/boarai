@@ -12,6 +12,7 @@ from typing import Any, Optional
 from boarai.core.session.thinking.config import (
     ThinkingConfig,
     ThinkingMode,
+    normalize_thinking_mode,
     resolve_thinking_config,
 )
 from boarai.core.session.thinking.engine import ThinkingChannel, ThinkingRouter
@@ -34,22 +35,6 @@ class RunRouteDecision:
     auto_route: bool = True
 
 
-def _parse_thinking_mode(raw: Optional[str]) -> Optional[ThinkingMode]:
-    """Parse a persisted/UI thinking mode."""
-    if raw is None:
-        return None
-    s = raw.value if isinstance(raw, ThinkingMode) else str(raw)
-    s = s.strip().lower()
-    if not s:
-        return None
-    if s in ("auto", "default"):
-        return ThinkingMode.AUTO
-    try:
-        return ThinkingMode(s)
-    except ValueError:
-        return None
-
-
 def resolve_run_route(
     user_input: str,
     *,
@@ -70,75 +55,28 @@ def resolve_run_route(
             auto_route=auto_route,
         )
 
-    session_mode = _parse_thinking_mode(session_thinking_mode)
-
-    explicit: Optional[ThinkingMode] = None
-    for candidate in (session_mode, default_mode):
-        if candidate is not None and candidate != ThinkingMode.AUTO:
-            explicit = candidate
-            break
-
-    router = ThinkingRouter(default_mode=ThinkingMode.AUTO, enable_auto=True)
-
-    if not auto_route:
-        # Channel auto-routing is off, but the thinking level is still the
-        # user's explicit choice. The old code read default_mode here, which
-        # silently turned every run off.
-        thinking = resolve_thinking_config(explicit or ThinkingMode.AUTO, model or "")
-        channel = (
-            ThinkingChannel.PLAN
-            if explicit == ThinkingMode.ULTRA
-            else ThinkingChannel.STANDARD
+    mode = ThinkingMode(normalize_thinking_mode(session_thinking_mode))
+    if mode == ThinkingMode.AUTO:
+        mode = default_mode
+    thinking = resolve_thinking_config(mode, model or "")
+    # Effort and execution strategy are independent. Only intent routing
+    # may introduce a plan constraint, never the user's effort selection.
+    channel = ThinkingChannel.STANDARD
+    reason = "auto_route_disabled"
+    if auto_route:
+        routing = ThinkingRouter(default_mode=ThinkingMode.AUTO, enable_auto=True).route(
+            user_input=user_input or "", thinking_mode=None, model=model or "",
         )
-        return RunRouteDecision(
-            channel=channel.value,
-            reason=(
-                "auto_route_disabled"
-                if explicit is None
-                else f"explicit_mode={explicit.value}"
-            ),
-            tools_enabled=True,
-            thinking_mode=thinking.mode.value,
-            thinking_config=thinking,
-            plan_constraint=PLAN_CONSTRAINT if channel == ThinkingChannel.PLAN else "",
-            auto_route=False,
-        )
-
-    if explicit is None:
-        # Automatic: choose the execution channel by keywords, but send no
-        # thinking field. "Default" means the model's default, not "low".
-        routing = router.route(
-            user_input=user_input or "",
-            thinking_mode=None,
-            model=model or "",
-        )
-        channel = routing.channel
-        thinking = ThinkingConfig(mode=ThinkingMode.AUTO)
-        reason = routing.reason
-    else:
-        channel = (
-            ThinkingChannel.PLAN
-            if explicit == ThinkingMode.ULTRA
-            else ThinkingChannel.STANDARD
-        )
-        thinking = resolve_thinking_config(explicit, model or "")
-        reason = f"explicit_mode={explicit.value}"
-
-    # Tools are ALWAYS available, regardless of channel/thinking level.
-    # The thinking level only controls reasoning depth — never the agent's
-    # ability to call tools. Keeping tools on the wire also stabilizes the
-    # prompt cache for DeepSeek-style providers.
-    tools_enabled = True
-    plan_constraint = PLAN_CONSTRAINT if channel == ThinkingChannel.PLAN else ""
+        channel, reason = routing.channel, routing.reason
 
     return RunRouteDecision(
-        channel=channel.value if hasattr(channel, "value") else str(channel),
+        channel=channel.value,
         reason=reason,
-        tools_enabled=tools_enabled,
+        tools_enabled=True,
         thinking_mode=thinking.mode.value,
         thinking_config=thinking,
-        plan_constraint=plan_constraint,
-        auto_route=True,
+        plan_constraint=PLAN_CONSTRAINT if channel == ThinkingChannel.PLAN else "",
+        auto_route=auto_route,
     )
 
 

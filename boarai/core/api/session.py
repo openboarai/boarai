@@ -15,7 +15,7 @@ from aiohttp import web
 
 from boarai.core.event import EventType, get_event_bus, publish_event
 from boarai.core.session import Session, get_run_manager, get_session_manager
-from boarai.core.session.service import SessionService, update_changes
+from boarai.core.session.service import SessionService, save_run_input, update_changes
 from boarai.core.runtime import parse_json_object, spawn
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,8 @@ class SessionAPIHandler:
                 title=data.get("title", "New Session"),
                 metadata=data.get("metadata", {}),
                 source=data.get("source", "api"),
+                model=data.get("model"),
+                thinking_mode=data.get("thinking_mode"),
                 agent_name=data.get("agent_name", "default"),
             )
 
@@ -764,9 +766,6 @@ class SessionAPIHandler:
             if not session:
                 return self._error_response(404, "SESSION_NOT_FOUND", f"Session {session_id} not found")
 
-            # Save to storage
-            await self._session_manager.save_session(session_id)
-
             resp = self._success_response(session.to_summary_dict())
             spawn(self._safe_broadcast("session.archived", {"session_id": session_id}))
             return resp
@@ -1041,6 +1040,8 @@ class SessionAPIHandler:
                     title=payload.get("title", "New Session"),
                     metadata=payload.get("metadata", {}),
                     source=payload.get("source", "system"),
+                    model=payload.get("model"),
+                    thinking_mode=payload.get("thinking_mode"),
                     agent_name=payload.get("agent_name", "default"),
                 )
                 # Send response FIRST, then broadcast — this ensures the client
@@ -1561,7 +1562,9 @@ class SessionAPIHandler:
                         session_id, msg, "user", content, metadata,
                     )
 
-                await self._session_manager.save_session(session_id)
+                model, thinking_mode = await save_run_input(
+                    self._session_manager, session, model, payload,
+                )
                 if titled:
                     await self._broadcast_event("session.updated", {
                         "session_id": session_id,
@@ -1577,23 +1580,6 @@ class SessionAPIHandler:
                 # Determine agent from session or payload
                 agent_name = payload.get("agent_name", getattr(session, 'agent_name', 'default'))
 
-                # Resolve model: client override → session default → None (let LLMManager pick)
-                model_changed = bool(model and model != session.model)
-                if model_changed:
-                    session.model = model  # persist client override
-                elif not model and session.model:
-                    model = session.model  # restore from last session
-
-                # Persist thinking_mode to session
-                thinking_mode = payload.get("thinking_mode")
-                tm_changed = bool(thinking_mode and thinking_mode != session.thinking_mode)
-                if tm_changed:
-                    from boarai.core.session.thinking.config import normalize_thinking_mode
-
-                    session.thinking_mode = normalize_thinking_mode(thinking_mode)
-                if model_changed or tm_changed:
-                    await self._session_manager.save_session(session_id)
-
                 # Dual-path vision routing happens in the executor (it decides
                 # from the resolved main model whether image attachments must be
                 # described by the vision sidecar). The main model is NEVER
@@ -1605,6 +1591,7 @@ class SessionAPIHandler:
                     model,
                     agent_name=agent_name,
                     start_immediately=False,
+                    thinking_mode=thinking_mode,
                 )
 
                 # The browser must receive run_id before the background task can

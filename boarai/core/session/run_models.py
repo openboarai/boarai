@@ -40,6 +40,7 @@ class Run:
         self.task: Optional[asyncio.Task] = None
         self.error: Optional[str] = None
         self.model: Optional[str] = None
+        self.thinking_mode: Optional[str] = None
         self.full_response: str = ""
         # Live text of the turn currently streaming (reset at every turn start).
         # Reconnecting clients resume from THIS, not from full_response: the

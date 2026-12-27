@@ -16,6 +16,7 @@ Rules for this module:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Callable, Dict, Optional
 
@@ -56,6 +57,38 @@ user intent strong enough to freeze a session.
 def update_changes(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Project a client payload onto the mutable session fields."""
     return {name: payload.get(name) for name in SESSION_UPDATE_FIELDS}
+
+
+def _settings_lock(session):
+    # Run creation and session patches share this per-session write boundary.
+    if not hasattr(session, "_settings_lock"):
+        session._settings_lock = asyncio.Lock()
+    return session._settings_lock
+
+
+async def _save(manager, session) -> None:
+    if not await manager.save_session(session.session_id):
+        raise OSError("Failed to persist session")
+
+
+async def save_run_input(manager, session, model, payload):
+    """Persist the incoming message and its options together, returning a run snapshot."""
+    from .thinking.config import normalize_thinking_mode
+
+    async with _settings_lock(session):
+        old_model, old_mode = session.model, session.thinking_mode
+        session.model = model or old_model
+        mode = old_mode
+        if payload.get("thinking_mode") is not None:
+            mode = normalize_thinking_mode(payload["thinking_mode"])
+            if payload.get("persist_thinking_mode") is not False:
+                session.thinking_mode = mode
+        try:
+            await _save(manager, session)
+        except (Exception, asyncio.CancelledError):
+            session.model, session.thinking_mode = old_model, old_mode
+            raise
+        return session.model, mode
 
 
 def stamp_default_approval_mode(session) -> None:
@@ -150,6 +183,8 @@ class SessionService:
         agent_name: str = "default",
         source: str = "api",
         metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+        thinking_mode: Optional[str] = None,
     ):
         """Create, decorate and persist a session. Returns the Session."""
         session = await self._manager.create_session(agent_name=agent_name)
@@ -159,18 +194,20 @@ class SessionService:
         # Global model / agent / workspace defaults, applied before the first
         # save so the client receives a fully-formed session.
         self._apply_defaults(session)
-        await self._manager.save_session(session.session_id)
+        if model:
+            session.model = model
+        if thinking_mode is not None:
+            from .thinking.config import normalize_thinking_mode
+
+            session.thinking_mode = normalize_thinking_mode(thinking_mode)
+        await _save(self._manager, session)
         return session
 
     async def update_session(self, session_id: str, payload: Dict[str, Any]):
         """Patch the mutable fields, persist, and return the Session."""
-        session = await self._manager.update_session_fields(
+        return await self._manager.update_session_fields(
             session_id=session_id, **update_changes(payload)
         )
-        if session is None:
-            return None
-        await self._manager.save_session(session_id)
-        return session
 
     async def delete_session(self, session_id: str, *, distill: bool = False) -> bool:
         """Delete (or trash) a session; False when it does not exist."""

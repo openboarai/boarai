@@ -1537,71 +1537,64 @@ class SessionManager:
         workspace_path: Optional[str] = None,
         approval_mode: Optional[str] = None,
     ) -> Optional[Session]:
-        """Update specific session fields."""
+        """Commit a patch before notifying subscribers, restoring fields on failure."""
+        from .service import _save, _settings_lock
+        from .thinking.config import normalize_thinking_mode
+
         session = await self.get_session(session_id)
         if not session:
             return None
-
-        if title is not None:
-            session.title = title
-        if pinned is not None:
-            session.pinned = pinned
-        if archived is not None:
-            session.archived = archived
-        if metadata is not None:
-            session.metadata = metadata
-        if agent_name is not None:
-            session.agent_name = agent_name
-        if thinking_mode is not None:
-            from .thinking.config import normalize_thinking_mode
-
-            session.thinking_mode = normalize_thinking_mode(thinking_mode)
-        if model is not None:
-            session.model = model
-        if workspace_path is not None:
-            session.workspace_path = workspace_path
-        if approval_mode is not None and isinstance(approval_mode, str):
-            am = approval_mode.strip().lower()
-            if am in ("ask", "auto", "allow"):  # UI aliases
-                am = "on" if am == "ask" else "off"
-            prev_mode = session.security_overrides.get("approval_mode")
-            if am == "":
-                session.security_overrides.pop("approval_mode", None)
-            elif am in ("deny", "on", "off"):
-                session.security_overrides["approval_mode"] = am
-            # Unknown values are ignored (keep the current override).
-            # Non-string types are rejected outright (no str() coercion).
-            new_mode = session.security_overrides.get("approval_mode")
-            if new_mode != prev_mode:
-                # H4: session security-override switches are security-relevant
-                # events — best-effort audit trail (never breaks the update).
-                try:
-                    from boarai.core.security import get_security_manager
-
-                    sec = get_security_manager()
-                    if sec and getattr(sec, "_initialized", False):
-                        sec.audit_record("approval", {
-                            "decision": "session_override",
-                            "session_id": session_id,
-                            "field": "approval_mode",
-                            "old": prev_mode,
-                            "new": new_mode,
-                        })
-                except Exception:  # noqa: BLE001
-                    logger.debug("session_override audit skipped")
-
-        session.updated_at = datetime.now()
-
-        # Publish event
         changes = {
-            "title": title,
-            "pinned": pinned,
-            "archived": archived,
-            "metadata": metadata,
-            "agent_name": agent_name,
-            "workspace_path": workspace_path,
-            "approval_mode": approval_mode,
+            "title": title, "pinned": pinned, "archived": archived,
+            "metadata": metadata, "agent_name": agent_name, "model": model,
+            "workspace_path": workspace_path, "approval_mode": approval_mode,
+            "thinking_mode": normalize_thinking_mode(thinking_mode) if thinking_mode is not None else None,
         }
+        patch = {k: v for k, v in changes.items() if v is not None and k != "approval_mode"}
+        async with _settings_lock(session):
+            patch["updated_at"] = datetime.now()
+            previous = {k: getattr(session, k) for k in patch}
+            for key, value in patch.items():
+                setattr(session, key, value)
+            prev_mode = new_mode = None
+            if isinstance(approval_mode, str):
+                previous["security_overrides"] = dict(session.security_overrides)
+                am = approval_mode.strip().lower()
+                if am in ("ask", "auto", "allow"):  # UI aliases
+                    am = "on" if am == "ask" else "off"
+                prev_mode = session.security_overrides.get("approval_mode")
+                if am == "":
+                    session.security_overrides.pop("approval_mode", None)
+                elif am in ("deny", "on", "off"):
+                    session.security_overrides["approval_mode"] = am
+                # Unknown values are ignored (keep the current override).
+                # Non-string types are rejected outright (no str() coercion).
+                new_mode = session.security_overrides.get("approval_mode")
+            try:
+                await _save(self, session)
+            except (Exception, asyncio.CancelledError):
+                for key, value in previous.items():
+                    setattr(session, key, value)
+                raise
+
+        if new_mode != prev_mode:
+            # H4: session security-override switches are security-relevant
+            # events — best-effort audit trail (never breaks the update).
+            try:
+                from boarai.core.security import get_security_manager
+
+                sec = get_security_manager()
+                if sec and getattr(sec, "_initialized", False):
+                    sec.audit_record("approval", {
+                        "decision": "session_override",
+                        "session_id": session_id,
+                        "field": "approval_mode",
+                        "old": prev_mode,
+                        "new": new_mode,
+                    })
+            except Exception:  # noqa: BLE001
+                logger.debug("session_override audit skipped")
+
         await publish_event(
             EventType.SESSION_UPDATED,
             {"session_id": session_id, "changes": changes},

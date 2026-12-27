@@ -14,6 +14,13 @@ const MD_PARSER = new DOMParser();
 
 // Keep file handles in this tab only. Text survives a reload in sessionStorage.
 const composerDrafts = new Map();
+const thinkingWrites = new Map();
+const thinkingModes = new Set(['none', 'off', 'light', 'deep', 'ultra']);
+const normalizeThinking = raw => {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'false' || value === '0') return 'off';
+  return thinkingModes.has(value) ? value : 'none';
+};
 let lastComposerId = null;
 
 function composerFor(id) {
@@ -1365,7 +1372,7 @@ const SESSION_TOOLBAR_SNIPPET = `
                           :title="thinkingModeLabel"
                           :aria-label="t('sessions.thinkingMode') + ': ' + thinkingModeLabel"
                           panel-class="session-popover-thinking min-w-[150px]"
-                          @toggle="closeOtherToolbarPopovers('thinking'); showThinkingPopover = !showThinkingPopover">
+                          @toggle="closeOtherToolbarPopovers('thinking'); showThinkingPopover = !showThinkingPopover; if (showThinkingPopover) loadThinkingCapabilities()">
            <button v-for="opt in thinkingModeOptions" :key="opt.v"
                    @click="selectThinkingMode(opt.v)"
                    :title="opt.tip || ''"
@@ -3007,6 +3014,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       // supported levels, clamped "off" note). Loaded from /api/llm/thinking.
       thinkingCapabilities: null,
       _thinkingCapsSeq: 0,
+      _thinkingEdit: 0,
+      _modelEdit: 0,
       // Session tool-approval mode: 'deny' | 'ask' | 'allow' (server authoritative,
       // persisted as security_overrides.approval_mode = deny/on/off)
       approvalMode: 'ask',
@@ -3712,6 +3721,9 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     thinkingModeOptions() {
       const caps = this.thinkingCapabilities;
+      if (caps?.enabled === false) {
+        return [{ v: 'none', l: this.t('sessions.thinkingDisabled'), disabled: true }];
+      }
       const effective = (v) => (caps && caps.effective ? caps.effective[v] : null);
       const hasFields = (entry) => !!(entry && entry.fields && Object.keys(entry.fields).length);
       const withLevel = (v, label) => {
@@ -3750,7 +3762,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         {
           v: 'off',
           l: withLevel('off', this.t('sessions.thinkingOff')),
-          display: this.t('sessions.thinkingOff'),
+          display: offSendsNothing ? this.t('sessions.thinkingNone') : withLevel('off', this.t('sessions.thinkingOff')),
           disabled: offUnsupported,
           tip: offTip,
         },
@@ -3760,7 +3772,9 @@ ${SESSION_TOOLBAR_SNIPPET}
       ];
     },
     thinkingModeLabel() {
+      if (this.thinkingCapabilities?.enabled === false) return this.t('sessions.thinkingDisabled');
       const hit = this.thinkingModeOptions.find((o) => o.v === this.thinkingMode);
+      if (hit?.disabled) return this.t('sessions.thinkingNone');
       return hit ? (hit.display || hit.l) : this.thinkingMode;
     },
     approvalModeOptions() {
@@ -3830,6 +3844,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Load sessions, models, and agents from API
     this.loadSessions();
     this.loadModels();
+    this.loadThinkingCapabilities();
     this.loadAgents();
     // Landing on the welcome screen: preselect the configured new-session
     // default approval mode (same source as Settings → Sessions).
@@ -4350,7 +4365,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       this.sessions = this.sessions.filter(s => s.id !== sessionId);
       if (this.activeSession?.id === sessionId && this.canLeaveFiles()) {
-        this.activeSession = null;
+        this._clearSessionSelection();
         this.messages = [];
         this._suppressAutoSelect = true;
         this.$router.push({ name: 'sessions' });
@@ -4391,6 +4406,18 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (!sid) {
         this.loadSessions();
         return;
+      }
+      // Single-field broadcasts already contain the authoritative mode.
+      if (changes.thinking_mode != null) {
+        if (!thinkingWrites.has(sid)) {
+          const mode = normalizeThinking(changes.thinking_mode);
+          this._syncThinkingModeToSessionList(sid, mode);
+          if (this.activeSession?.id === sid) {
+            this._thinkingEdit++;
+            this.thinkingMode = mode;
+          }
+        }
+        if (Object.keys(changes).every(key => key === 'thinking_mode' || changes[key] == null)) return;
       }
       const newTitle = changes.title ?? data.title;
       if (newTitle != null && String(newTitle).trim()) {
@@ -5989,7 +6016,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       
       // If deleted session was active, clear and navigate back
       if (this.activeSession?.id === session.id) {
-        this.activeSession = null;
+        this._clearSessionSelection();
         this.messages = [];
         this._suppressAutoSelect = true;
         this.$router.push({ name: 'sessions' });
@@ -6078,7 +6105,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       
       // If active session was deleted, clear and navigate back
       if (this.activeSession && idSet.has(this.activeSession.id)) {
-        this.activeSession = null;
+        this._clearSessionSelection();
         this.messages = [];
         this._suppressAutoSelect = true;
         // Invalidate in-flight message/stats loads for the cleared session
@@ -6162,9 +6189,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       // Thinking mode is session-scoped: apply from list data immediately.
       // Set the model first so the capability lookup uses the right one.
-      if (session.model) {
-        this.selectedModel = session.model;
-      }
+      this.selectedModel = session.model || null;
       this._applySessionThinkingMode(session);
       // Approval mode is session-scoped too (security_overrides.approval_mode)
       this._applySessionApprovalMode(session);
@@ -6255,10 +6280,14 @@ ${SESSION_TOOLBAR_SNIPPET}
         }
       }
       if (this._leftSessions || this.$route.params.id !== id || this._pendingDeleteIds?.has(id)) return;
-      if (row && this.activeSession?.id === id) Object.assign(this.activeSession, row);
+      if (row && this.activeSession?.id === id) {
+        // A list reload may have started before the current toolbar edit.
+        row.thinking_mode = this.thinkingMode;
+        Object.assign(this.activeSession, row);
+      }
       else if (row) this.selectSession(row, false);
       else if (this.activeSession?.id === id && this.canLeaveFiles()) {
-        this.activeSession = null;
+        this._clearSessionSelection();
         this.messages = [];
       }
     },
@@ -6334,6 +6363,9 @@ ${SESSION_TOOLBAR_SNIPPET}
       const older = !!(options && options.older);
 
       const seq = ++this._loadMessagesSeq;
+      const thinkingEdit = this._thinkingEdit;
+      const modelEdit = this._modelEdit;
+      const hadPendingMode = thinkingWrites.has(sessionId);
       this.isLoadingMessages = true;
       try {
         // Protect optimistic UI only when a live run already has local bubbles.
@@ -6492,10 +6524,14 @@ ${SESSION_TOOLBAR_SNIPPET}
           if (seq !== this._loadMessagesSeq || this.activeSession?.id !== sessionId) return;
           if (sessionData) {
             this._applySessionApprovalMode(sessionData);
-            if (sessionData.model) {
-              this.selectedModel = sessionData.model;
+            const modelChanged = modelEdit === this._modelEdit && sessionData.model !== undefined
+              && this.selectedModel !== (sessionData.model || null);
+            if (modelChanged) this.selectedModel = sessionData.model || null;
+            if (!hadPendingMode && thinkingEdit === this._thinkingEdit && sessionData.thinking_mode !== undefined) {
+              this._applySessionThinkingMode(sessionData);
+            } else if (modelChanged) {
+              this.loadThinkingCapabilities();
             }
-            this._applySessionThinkingMode(sessionData);
             if (sessionData.workspace_path !== undefined && this.activeSession) {
               this.activeSession.workspace_path = sessionData.workspace_path || '';
             }
@@ -6503,7 +6539,7 @@ ${SESSION_TOOLBAR_SNIPPET}
             const row = this.sessions.find(s => s.id === sessionId);
             if (row) {
               row.thinking_mode = this.thinkingMode;
-              if (sessionData.model !== undefined) row.model = sessionData.model || '';
+              if (modelEdit === this._modelEdit && sessionData.model !== undefined) row.model = sessionData.model || '';
               if (sessionData.security_overrides !== undefined) {
                 row.security_overrides = sessionData.security_overrides || {};
               }
@@ -6542,7 +6578,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         if (isGone || (this._pendingDeleteIds && this._pendingDeleteIds.has(sessionId))
             || this.activeSession?.id !== sessionId || seq !== this._loadMessagesSeq) {
           if (this.activeSession?.id === sessionId && isGone && this.canLeaveFiles()) {
-            this.activeSession = null;
+            this._clearSessionSelection();
             this.messages = [];
           }
           return;
@@ -6753,6 +6789,13 @@ ${SESSION_TOOLBAR_SNIPPET}
       return this.messages.some(m => String(m && m.id || '').includes('_temp'));
     },
     
+    _clearSessionSelection() {
+      this.activeSession = null;
+      this.selectedModel = null;
+      this.thinkingMode = 'none';
+      this.loadThinkingCapabilities();
+    },
+
     startNewDraft(navigate = true) {
       if (!this.canLeaveFiles()) return;
       lastComposerId = '';
@@ -6761,7 +6804,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         this._flushMessageMutationsNow();
         this._cancelPendingSoftReloads();
         this._clearRunTimeout();
-        this.activeSession = null;
+        this._clearSessionSelection();
         this.messages = [];
         this._resetMessagePagination();
         this._activeRunId = null;
@@ -6799,30 +6842,14 @@ ${SESSION_TOOLBAR_SNIPPET}
             title: 'New Session',
             source: 'webui',
             agent_name: preAgent,
+            model: preModel,
+            thinking_mode: preThinking,
           }),
         });
         const json = await res.json();
         if (!json.success) throw new Error(json.error?.message || 'Failed');
         const data = json.data;
         const newSession = window.BoarAiStore.api.mapSession(data, this.currentAgentName);
-        // Persist welcome-pane selections BEFORE opening the session, so the
-        // loadMessages fetch inside selectSession already sees them (avoids a
-        // GET/PUT race that would revert the UI back to server defaults).
-        const prePatch = {};
-        if (preThinking && preThinking !== (newSession.thinking_mode || 'none')) prePatch.thinking_mode = preThinking;
-        if (preModel && preModel !== (newSession.model || '')) prePatch.model = preModel;
-        if (Object.keys(prePatch).length) {
-          try {
-            await fetch(`/api/sessions/${data.session_id}`, {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(prePatch),
-            });
-            Object.assign(newSession, prePatch);
-          } catch (e) {
-            console.warn('Failed to persist preselected session options:', e);
-          }
-        }
         // A fresh session defaults to 'ask'; only persist an explicit pick.
         if (preApproval && preApproval !== 'ask') {
           const preApprovalBackend = preApproval === 'deny' ? 'deny' : 'off';
@@ -7371,13 +7398,17 @@ ${SESSION_TOOLBAR_SNIPPET}
       this.sendGuard = true;
 
       try {
+        if (this._leftSessions || this.activeSession?.id !== sid) {
+          this._setSessionRunning(sid, false);
+          return;
+        }
         const runResult = await window.BoarAiStore.api.sendChatMessage(
           sid,
           String(userContent),
           this.selectedModel || null,
           this.currentAgentName || 'default',
           // Retry reuses the existing user turn — do not append a duplicate message
-          { reuse_last_user: true },
+          { reuse_last_user: true, thinking_mode: this.thinkingMode, persist_thinking_mode: false },
         );
         assistantMsg._runId = runResult?.run_id;
         if (runResult?.run_id) {
@@ -7503,7 +7534,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       
       try {
         // Send chat message via WebSocket (store handles streaming via callbacks)
-        // Thinking mode is session-persisted; run path reads session.thinking_mode
+        // Snapshot the selection without replaying an older save over a later edit.
         // Attachment references travel with the run; retry reuses the stored
         // user message so no new attachment payload is sent.
         const pendingRefs = !skipUserBubble && this.pendingAttachments.length
@@ -7514,7 +7545,7 @@ ${SESSION_TOOLBAR_SNIPPET}
           actualContent,
           this.selectedModel || null,
           this.currentAgentName || 'default',
-          reuseLastUser ? { reuse_last_user: true } : undefined,
+          { reuse_last_user: reuseLastUser, thinking_mode: this.thinkingMode, persist_thinking_mode: false },
           pendingRefs,
         );
         if (!skipUserBubble) sentDraft.files = [];
@@ -8027,47 +8058,39 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     /** Normalize + apply thinking_mode from session payload (including "none"). */
     _applySessionThinkingMode(sessionOrData) {
-      const raw = sessionOrData?.thinking_mode;
-      const mode = (raw === undefined || raw === null || raw === '')
-        ? 'none'
-        : String(raw).toLowerCase();
-      const allowed = new Set(['none', 'off', 'light', 'deep', 'ultra']);
-      this.thinkingMode = allowed.has(mode) ? mode : 'none';
-      if (this.activeSession) {
-        this.activeSession.thinking_mode = this.thinkingMode;
-      }
+      const pending = thinkingWrites.get(this.activeSession?.id);
+      if (pending) pending.owner = this;
+      this.thinkingMode = pending?.desired ?? normalizeThinking(sessionOrData?.thinking_mode);
+      if (this.activeSession) this.activeSession.thinking_mode = this.thinkingMode;
       this.loadThinkingCapabilities();
     },
 
-    /** Load the effective thinking mapping for the selected model. */
     async loadThinkingCapabilities() {
-      const seq = (this._thinkingCapsSeq || 0) + 1;
-      this._thinkingCapsSeq = seq;
+      const seq = ++this._thinkingCapsSeq;
       const model = this.selectedModel || '';
-      // Per-model cache: session switching and reloads re-probe the same model
-      // repeatedly, but the mapping only changes when LLM config is edited.
-      if (!this._thinkingCapsCache) this._thinkingCapsCache = new Map();
-      if (this._thinkingCapsCache.has(model)) {
-        this.thinkingCapabilities = this._thinkingCapsCache.get(model);
-        return;
-      }
-      // Hard timeout: a hung probe must release its same-origin connection
-      // instead of sitting pending (a superseded probe otherwise keeps its
-      // socket until the server answers, contributing to connection pile-up).
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 10000);
-      try {
-        const url = '/api/llm/thinking' + (model ? `?model=${encodeURIComponent(model)}` : '');
-        const response = await fetch(url, { signal: ctrl.signal });
-        const json = await response.json();
-        if (seq !== this._thinkingCapsSeq) return;
-        this.thinkingCapabilities = (json && json.success) ? json.data : null;
-        this._thinkingCapsCache.set(model, this.thinkingCapabilities);
-      } catch (e) {
-        if (seq !== this._thinkingCapsSeq) return;
+      const cache = this._thinkingCapsCache ||= new Map();
+      let entry = cache.get(model);
+      if (!entry || entry.expires <= Date.now()) {
         this.thinkingCapabilities = null;
-      } finally {
-        clearTimeout(timer);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
+        const url = '/api/llm/thinking' + (model ? '?model=' + encodeURIComponent(model) : '');
+        const promise = fetch(url, { signal: ctrl.signal }).then(async response => {
+          const result = await response.json();
+          if (!response.ok || !result.success || !result.data) throw new Error('Capability lookup failed');
+          return result.data;
+        }).finally(() => clearTimeout(timer));
+        entry = { promise, expires: Date.now() + 30000 };
+        cache.set(model, entry);
+      }
+      if (this._thinkingCapsModel !== model) this.thinkingCapabilities = null;
+      this._thinkingCapsModel = model;
+      try {
+        const data = await entry.promise;
+        if (seq === this._thinkingCapsSeq) this.thinkingCapabilities = data;
+      } catch {
+        if (cache.get(model)?.promise === entry.promise) cache.delete(model);
+        if (seq === this._thinkingCapsSeq) this.thinkingCapabilities = null;
       }
     },
 
@@ -8080,31 +8103,48 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (row) row.thinking_mode = mode;
     },
 
-    // Thinking mode: session-scoped only (persist + read from session data)
-    selectThinkingMode(mode) {
-      this.thinkingMode = mode;
+    async selectThinkingMode(mode) {
       this.showThinkingPopover = false;
-      this.onThinkingModeChange();
+      if (this.thinkingCapabilities?.enabled === false || mode === this.thinkingMode) return;
+      const id = this.activeSession?.id;
+      const previous = this.thinkingMode;
+      this.thinkingMode = mode;
+      this._thinkingEdit++;
+      if (!id) return;
+      this._syncThinkingModeToSessionList(id, mode);
+      // One writer per session. While a save is in flight only retain the latest intent.
+      const pending = thinkingWrites.get(id);
+      if (pending) {
+        pending.desired = mode;
+        pending.owner = this;
+        return;
+      }
+      const state = { desired: mode, confirmed: previous, owner: this };
+      thinkingWrites.set(id, state);
+      try {
+        while (state.desired !== state.confirmed) {
+          const sent = state.desired;
+          try {
+            await window.BoarAiStore.api.updateSessionThinkingMode(id, sent);
+            state.confirmed = sent;
+          } catch {
+            if (state.desired !== sent) continue;
+            const owner = state.owner;
+            owner._syncThinkingModeToSessionList(id, state.confirmed);
+            if (owner.activeSession?.id === id) owner.thinkingMode = state.confirmed;
+            window.BoarAiStore.actions.error(owner.t('sessions.thinkingSaveFailed'));
+            break;
+          }
+        }
+      } finally {
+        thinkingWrites.delete(id);
+      }
     },
 
     selectApprovalMode(mode) {
       this.approvalMode = mode;
       this.showApprovalPopover = false;
       this.onApprovalModeChange();
-    },
-
-    onThinkingModeChange() {
-      const sessionId = this.activeSession?.id;
-      if (!sessionId) return;
-      const mode = this.thinkingMode || 'none';
-      this._syncThinkingModeToSessionList(sessionId, mode);
-      window.BoarAiStore.api.updateSessionThinkingMode(sessionId, mode)
-        .then(() => {
-          this._syncThinkingModeToSessionList(sessionId, mode);
-        })
-        .catch((e) => {
-          console.warn('Failed to persist thinking_mode:', e);
-        });
     },
 
     /** Normalize + apply approval mode from session payload (security_overrides). */
@@ -8162,6 +8202,8 @@ ${SESSION_TOOLBAR_SNIPPET}
         });
     },
     onModelChange() {
+      this._modelEdit++;
+      if (this.activeSession) this.activeSession.model = this.selectedModel;
       // Persist to session JSON on backend (authoritative source)
       if (this.activeSession?.id) {
         window.BoarAiStore.api.updateSessionModel(this.activeSession.id, this.selectedModel)

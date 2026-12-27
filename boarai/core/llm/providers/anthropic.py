@@ -20,7 +20,7 @@ from ..protocol import (
     MessageRole,
     StreamChunk,
 )
-from ..thinking import decide_thinking, resolve_thinking_spec
+from ..thinking import decide_thinking
 from .base import HTTPProviderBase
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,8 @@ class AnthropicProvider(HTTPProviderBase):
     """Anthropic Claude LLM provider."""
     
     
+    protocol = "anthropic"
+
     def __init__(
         self,
         name: str,
@@ -159,14 +161,7 @@ class AnthropicProvider(HTTPProviderBase):
         # ``output_config.effort``; older models use an opt-in token budget. An
         # explicit off sends ``thinking: {type: disabled}`` where the model
         # accepts it and omits the field elsewhere.
-        spec = resolve_thinking_spec(
-            model_name,
-            provider_name=self._name,
-            api_base=self._api_base,
-            provider_type="anthropic",
-            options=self._options,
-            model_info=self._model_info,
-        )
+        spec = self.thinking_spec(model_name)
         decision = decide_thinking(spec, request.reasoning_effort)
         thinking_fields = dict(decision.fields)
         if not thinking_fields and request.thinking_budget and request.thinking_budget > 0:

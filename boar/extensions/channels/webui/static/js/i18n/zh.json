@@ -747,6 +747,8 @@
     "thinking": "思考过程",
     "thinkingNone": "默认",
     "thinkingOff": "关闭",
+    "thinkingDisabled": "全局已禁用思考设置",
+    "thinkingSaveFailed": "思考模式保存失败，已恢复上次保存的设置。",
     "thinkingAutoTip": "使用会话默认档位；未配置默认档位时不发送思考参数。",
     "thinkingOffTip": "关闭思考；不支持关闭的模型会使用最低档。",
     "thinkingOffNoFieldTip": "该模型没有关闭开关：不发送任何思考参数，使用模型自身默认行为。",

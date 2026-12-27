@@ -67,7 +67,11 @@ class TurnPreflightMixin:
         for i in range(len(session_raw) - 1, -1, -1):
             if session_raw[i].get("role") == "user":
                 content = session_raw[i].get("content") or ""
-                if constraint not in content:
+                if isinstance(content, list):
+                    if not any(isinstance(part, dict) and constraint in (part.get("text") or "")
+                               for part in content):
+                        session_raw[i]["content"] = [*content, {"type": "text", "text": constraint}]
+                elif isinstance(content, str) and constraint not in content:
                     session_raw[i]["content"] = content + constraint
                 break
 
