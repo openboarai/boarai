@@ -138,7 +138,10 @@ const { createRouter, createWebHashHistory } = VueRouter;
 // network round-trip there would delay the access gate itself.
 // ---------------------------------------------------------------------------
 const PAGE_SCRIPTS = {
-  sessions: '/static/js/pages/sessions.js',
+  // Serve the production bundle for the heaviest page. Keep sessions.js as
+  // the readable source and regenerate sessions.min.js with Terser when it
+  // changes.
+  sessions: '/static/js/pages/sessions.min.js',
   tasks: '/static/js/pages/tasks.js',
   extensions: '/static/js/pages/extensions.js',
   data: '/static/js/pages/data.js',

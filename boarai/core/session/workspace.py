@@ -8,7 +8,9 @@ Cross-platform helpers for:
 """
 from __future__ import annotations
 
+import heapq
 import logging
+import os
 import platform
 import string
 from pathlib import Path
@@ -421,9 +423,26 @@ def browse_directory(
         pass
 
     entries: List[Dict[str, Any]] = []
-    truncated = False
+    limit = max(0, max_entries)
+
+    def visible(children):
+        for child in children:
+            if not show_hidden and (
+                child.name.startswith(".") or child.name in DEFAULT_HIDE_NAMES
+            ):
+                continue
+            try:
+                is_dir = child.is_dir()
+                if is_dir or child.is_file():
+                    yield (not is_dir, child.name.lower(), child)
+            except OSError:
+                continue
+
     try:
-        children = list(path.iterdir())
+        # scandir streams entries and reuses directory metadata. Keep one
+        # extra visible item to distinguish a full page from a truncated one.
+        with os.scandir(path) as stream:
+            children = heapq.nsmallest(limit + 1, visible(stream), key=lambda row: row[:2])
     except PermissionError:
         return {
             "ok": False,
@@ -441,29 +460,7 @@ def browse_directory(
             "entries": [],
         }
 
-    def sort_key(c: Path):
-        try:
-            is_dir = c.is_dir()
-        except OSError:
-            is_dir = False
-        return (0 if is_dir else 1, c.name.lower())
-
-    children.sort(key=sort_key)
-
-    for child in children:
-        name = child.name
-        if not show_hidden:
-            if name.startswith(".") and name not in (".", ".."):
-                continue
-            if name in DEFAULT_HIDE_NAMES:
-                continue
-        try:
-            is_dir = child.is_dir()
-            is_file = child.is_file()
-        except OSError:
-            continue
-        if not is_dir and not is_file:
-            continue
+    for is_file, _, child in children[:limit]:
         # size/mtime feed the file-manager tree (WebUI hides them when absent;
         # broken symlinks / permission quirks just yield nulls).
         size: Optional[int] = None
@@ -477,16 +474,13 @@ def browse_directory(
             pass
         entries.append(
             {
-                "name": name,
-                "path": str(child.resolve()) if is_dir else str(child),
-                "type": "dir" if is_dir else "file",
+                "name": child.name,
+                "path": child.path if is_file else str(Path(child.path).resolve()),
+                "type": "file" if is_file else "dir",
                 "size": size,
                 "mtime": mtime,
             }
         )
-        if len(entries) >= max_entries:
-            truncated = True
-            break
 
     parent = None
     if path.parent != path:
@@ -500,7 +494,7 @@ def browse_directory(
         "path": str(path),
         "parent": parent,
         "entries": entries,
-        "truncated": truncated,
+        "truncated": len(children) > limit,
         "in_sandbox": in_sandbox,
         "platform": platform.system(),
     }

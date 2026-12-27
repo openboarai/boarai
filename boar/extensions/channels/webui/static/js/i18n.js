@@ -34,6 +34,7 @@ function detectLanguage() {
 
 // Current language
 let currentLanguage = detectLanguage();
+let languageRequest = 0;
 
 // Fallback messages (English) for immediate use
 const fallbackMessages = {
@@ -118,7 +119,7 @@ const fallbackMessages = {
     dark: 'Dark',
     system: 'System',
     english: 'English',
-    chinese: 'ä¸­æ–‡',
+    chinese: '中文',
     loading: 'Loading BoarAi WebUI...',
     minAgo: '{minutes} min ago',
     justNow: 'Just now'
@@ -266,12 +267,11 @@ function getCurrentLanguage() {
  * @returns {Promise<void>}
  */
 async function setLanguage(lang) {
-  // Load language file if not cached
-  if (!messages[lang]) {
-    await loadLanguageFile(lang);
-  }
-  
-  // Always update language - even if file load failed, we use fallback
+  if (!Object.hasOwn(messages, lang)) return;
+  const request = ++languageRequest;
+  if (!messages[lang]) await loadLanguageFile(lang);
+  // Keep the visible selection and text in sync on failure or rapid switches.
+  if (!messages[lang] || request !== languageRequest) return;
   currentLanguage = lang;
   try {
     localStorage.setItem('boarai-language', lang);
@@ -293,12 +293,12 @@ async function setLanguage(lang) {
  * @returns {string} Translated message
  */
 function t(key, params = {}) {
+  const keys = key.split('.');
   const lookup = (source) => {
     if (!source || typeof source !== 'object') return null;
-    const keys = key.split('.');
     let message = source;
     for (const k of keys) {
-      if (message && typeof message === 'object' && k in message) {
+      if (message && typeof message === 'object' && Object.hasOwn(message, k)) {
         message = message[k];
       } else {
         return null;
@@ -307,7 +307,7 @@ function t(key, params = {}) {
     return typeof message === 'string' ? message : null;
   };
 
-  // Loaded locale ?built-in fallback ?English file ?raw key
+  // Loaded locale → built-in fallback → English file → raw key
   let message =
     lookup(messages[currentLanguage]) ||
     lookup(fallbackMessages) ||
@@ -315,7 +315,7 @@ function t(key, params = {}) {
     key;
 
   for (const [paramKey, paramValue] of Object.entries(params)) {
-    message = message.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), paramValue);
+    message = message.replaceAll('{' + paramKey + '}', () => paramValue);
   }
 
   return message;
@@ -362,12 +362,14 @@ async function loadLanguageFile(lang) {
  * @returns {Promise<void>}
  */
 async function initI18n() {
-  // Always warm English so fallback chain works even when UI is zh
-  await Promise.all([
-    loadLanguageFile(currentLanguage),
-    currentLanguage !== 'en' ? loadLanguageFile('en') : Promise.resolve(),
-  ]);
-  
+  // The dictionaries have matching keys. Fetch the other locale only when
+  // selected, or when the preferred language is unavailable on first load.
+  await loadLanguageFile(currentLanguage);
+  if (!messages[currentLanguage] && currentLanguage !== 'en') {
+    await loadLanguageFile('en');
+    currentLanguage = 'en';
+  }
+
   // Update document lang attribute
   document.documentElement.setAttribute('lang', currentLanguage);
   

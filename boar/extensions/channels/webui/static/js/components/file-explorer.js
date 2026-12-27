@@ -14,79 +14,38 @@
  * pages/sessions.js can register them in `components`.
  */
 
-/* ext -> badge chip (text + tailwind classes). Mirrors the colored file-type
-   chips of IDE explorers; tailwind play CDN generates classes on DOM insert. */
-const FM_BADGES = {
-  py: ['PY', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  js: ['JS', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  mjs: ['JS', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  cjs: ['JS', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  ts: ['TS', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  tsx: ['TS', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  jsx: ['JS', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  json: ['{}', 'bg-mint-500/10 text-mint-800 dark:text-mint-300'],
-  md: ['MD', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  html: ['<>', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  htm: ['<>', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  vue: ['VU', 'bg-mint-500/10 text-mint-800 dark:text-mint-300'],
-  css: ['#', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  scss: ['#', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  less: ['#', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  yml: ['Y', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  yaml: ['Y', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  sh: ['$', 'bg-mint-500/10 text-mint-800 dark:text-mint-300'],
-  bash: ['$', 'bg-mint-500/10 text-mint-800 dark:text-mint-300'],
-  sql: ['SQ', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  c: ['C', 'bg-gray-500/10 text-gray-700 dark:text-gray-300'],
-  h: ['H', 'bg-gray-500/10 text-gray-700 dark:text-gray-300'],
-  cpp: ['C+', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  hpp: ['C+', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  go: ['GO', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  rs: ['RS', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  java: ['JV', 'bg-red-500/10 text-red-700 dark:text-red-300'],
-  png: ['IMG', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  jpg: ['IMG', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  jpeg: ['IMG', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  gif: ['IMG', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  webp: ['IMG', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  svg: ['IMG', 'bg-primary-500/10 text-primary-700 dark:text-primary-300'],
-  zip: ['ZIP', 'bg-sun-400/20 text-sun-800 dark:text-sun-300'],
-  pdf: ['PDF', 'bg-red-500/10 text-red-700 dark:text-red-300'],
-  txt: ['TX', 'bg-gray-500/10 text-gray-700 dark:text-gray-300'],
+// Extension groups share immutable badge descriptors and syntax names.
+const FM_TYPES = Object.create(null);
+const FM_COLORS = {
+  blue: 'bg-primary-500/10 text-primary-700 dark:text-primary-300',
+  gold: 'bg-sun-400/20 text-sun-800 dark:text-sun-300',
+  mint: 'bg-mint-500/10 text-mint-800 dark:text-mint-300',
+  gray: 'bg-gray-500/10 text-gray-700 dark:text-gray-300',
+  red: 'bg-red-500/10 text-red-700 dark:text-red-300',
 };
-
-const FM_LANGS = {
-  py: 'python',
-  js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
-  ts: 'typescript', tsx: 'typescript',
-  json: 'json',
-  sh: 'bash', bash: 'bash',
-  html: 'html', htm: 'html', vue: 'html',
-  css: 'css', scss: 'css', less: 'css',
-  yml: 'yaml', yaml: 'yaml',
-  sql: 'sql',
-  c: 'c', h: 'c',
-  cpp: 'cpp', hpp: 'cpp',
-  java: 'java',
-  cs: 'csharp',
-  go: 'go',
-  rs: 'rust',
-};
+for (const [extensions, text, color, lang = ''] of [
+  ['py', 'PY', 'blue', 'python'], ['js mjs cjs jsx', 'JS', 'gold', 'javascript'],
+  ['ts tsx', 'TS', 'blue', 'typescript'], ['json', '{}', 'mint', 'json'],
+  ['md', 'MD', 'blue'], ['html htm', '<>', 'gold', 'html'], ['vue', 'VU', 'mint', 'html'],
+  ['css scss less', '#', 'blue', 'css'], ['yml yaml', 'Y', 'gold', 'yaml'],
+  ['sh bash', '$', 'mint', 'bash'], ['sql', 'SQ', 'blue', 'sql'],
+  ['c', 'C', 'gray', 'c'], ['h', 'H', 'gray', 'c'], ['cpp hpp', 'C+', 'blue', 'cpp'],
+  ['go', 'GO', 'blue', 'go'], ['rs', 'RS', 'gold', 'rust'], ['java', 'JV', 'red', 'java'],
+  ['cs', 'CS', 'gray', 'csharp'], ['zip', 'ZIP', 'gold'], ['pdf', 'PDF', 'red'], ['txt', 'TX', 'gray'],
+  ['png jpg jpeg gif webp bmp ico svg', 'IMG', 'blue'],
+]) {
+  const badge = { text, cls: FM_COLORS[color], lang };
+  for (const ext of extensions.split(' ')) FM_TYPES[ext] = badge;
+}
 
 function fmExt(name) {
   const i = String(name || '').lastIndexOf('.');
-  return i > 0 ? String(name).slice(i + 1).toLowerCase() : '';
+  return i > 0 ? name.slice(i + 1).toLowerCase() : '';
 }
 
 function fmBadge(name) {
-  const hit = FM_BADGES[fmExt(name)];
-  if (hit) return { text: hit[0], cls: hit[1] };
   const ext = fmExt(name);
-  return { text: ext ? ext.slice(0, 2).toUpperCase() : '·', cls: 'bg-gray-500/15 text-gray-500 dark:text-gray-400' };
-}
-
-function fmLang(name) {
-  return FM_LANGS[fmExt(name)] || '';
+  return FM_TYPES[ext] || { text: ext.slice(0, 2).toUpperCase() || '·', cls: FM_COLORS.gray };
 }
 
 const FM_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico']);
@@ -124,130 +83,96 @@ const FileTreePanel = {
   data() {
     return {
       nodes: Object.create(null),
-      rootLoaded: false,
-      rootLoading: false,
-      rootError: '',
       search: '',
       activePath: '',
     };
   },
   computed: {
-    visibleRows() {
-      const rows = [];
+    workspaceKey() { return this.sessionId + '\0' + this.rootPath; },
+    root() { return this.nodes[this.rootPath]; },
+    listing() {
+      let truncated = !!this.root?.truncated;
+      const rows = [], seen = new Set([this.rootPath]);
       const walk = (path, depth) => {
         const node = this.nodes[path];
         if (!node || !node.children) return;
         for (const childPath of node.children) {
           const child = this.nodes[childPath];
-          if (!child) continue;
-          rows.push({ path: childPath, name: child.name, type: child.type, size: child.size, depth, expanded: !!child.expanded, loading: !!child.loading, error: child.error || '' });
+          // Junctions and symbolic links can resolve back to an ancestor.
+          if (!child || seen.has(childPath)) continue;
+          seen.add(childPath);
+          const { name, type, size, expanded, loading } = child;
+          rows.push({ path: childPath, name, type, size, depth, expanded, loading, matchName: name.toLowerCase() });
           if (child.type === 'dir') {
-            if (child.expanded && !child.loaded && !child.loading) {
-              rows.push({ path: childPath + '\u0000err', name: child.error || 'error', type: 'error', dirPath: childPath, depth: depth + 1 });
+            if (child.expanded && child.error) {
+              rows.push({ path: childPath + '\u0000err', name: child.error, type: 'error', dirPath: childPath, depth: depth + 1 });
             } else if (child.expanded) {
+              truncated ||= !!child.truncated;
               walk(childPath, depth + 1);
             }
           }
         }
       };
       if (this.rootPath) walk(this.rootPath, 0);
+      return { rows, truncated };
+    },
+    visibleRows() {
+      const { rows } = this.listing;
       const q = this.search.trim().toLowerCase();
       if (!q) return rows;
-      return rows.filter((r) => r.type !== 'error' && String(r.name).toLowerCase().includes(q));
+      return rows.filter((r) => r.matchName?.includes(q));
     },
   },
   watch: {
-    rootPath() { this.resetAndLoad(); },
-    sessionId() { this.resetAndLoad(); },
+    workspaceKey: { immediate: true, handler: 'resetAndLoad' },
   },
-  created() { this.resetAndLoad(); },
+  beforeUnmount() { clearTimeout(this._fmRefreshTimer); },
   methods: {
     badge: fmBadge,
     fmtSize: fmFormatBytes,
     resetAndLoad() {
+      clearTimeout(this._fmRefreshTimer);
       this.nodes = Object.create(null);
-      this.rootLoaded = false;
-      this.rootError = '';
-      this.activePath = '';
-      if (this.sessionId && this.rootPath) this.loadRoot();
+      this.activePath = this.search = '';
+      if (this.sessionId && this.rootPath) return this.refresh();
     },
-    ensureNode(path, base) {
-      // A browsed directory passes {name: path} as fallback — never let the
-      // full path become the display name (rows must show the basename).
-      const realName = base.name && base.name !== path
-        ? base.name
-        : String(path).split(/[\\/]/).filter(Boolean).pop() || path;
-      let node = this.nodes[path];
-      if (!node) {
-        node = { name: realName, type: base.type, size: base.size ?? null, children: null, loaded: false, loading: false, expanded: false, error: '' };
-        this.nodes[path] = node;
-      } else {
-        node.name = realName;
-        node.type = base.type;
-        if (base.size != null) node.size = base.size;
-      }
-      return node;
-    },
-    applyDir(path, data) {
-      const node = this.ensureNode(path, { name: path, type: 'dir' });
-      const entries = (data && data.entries) || [];
-      node.children = entries.map((e) => e.path);
-      node.loaded = true;
-      node.error = '';
-      for (const e of entries) this.ensureNode(e.path, e);
-    },
-    async loadRoot() {
-      this.rootLoading = true;
-      this.rootError = '';
-      try {
-        const data = await window.BoarAiStore.api.fsBrowse(this.rootPath, false);
-        this.applyDir(this.rootPath, data);
-        this.rootLoaded = true;
-      } catch (e) {
-        this.rootError = String((e && e.message) || e);
-      } finally {
-        this.rootLoading = false;
-      }
-    },
-    async toggleDir(path) {
-      const node = this.nodes[path];
-      if (!node) return;
-      if (node.loaded) { node.expanded = !node.expanded; return; }
+    async browse(path) {
+      const nodes = this.nodes;
+      const node = nodes[path];
+      if (!node || node.loading) return;
       node.loading = true;
       node.error = '';
       try {
         const data = await window.BoarAiStore.api.fsBrowse(path, false);
-        this.applyDir(path, data);
-        node.expanded = true;
-      } catch (e) {
-        node.error = String((e && e.message) || e);
-        node.expanded = true;
+        // An older response must never populate the next workspace.
+        if (nodes !== this.nodes || nodes[path] !== node) return;
+        node.children = data.entries.map(entry => {
+          if (entry.path !== this.rootPath) {
+            const child = nodes[entry.path];
+            if (child?.type === entry.type) Object.assign(child, entry);
+            else nodes[entry.path] = { ...entry, expanded: false };
+          }
+          return entry.path;
+        });
+        node.truncated = !!data.truncated;
+      } catch (error) {
+        node.error = String(error.message || error);
       } finally {
         node.loading = false;
       }
     },
+    toggleDir(path) {
+      const node = this.nodes[path];
+      if (!node || node.loading) return;
+      node.expanded = !!node.error || !node.expanded;
+      if (node.expanded && (!node.children || node.error)) return this.browse(path);
+    },
     async refresh() {
-      if (!this.rootPath) return;
-      const dirs = [this.rootPath];
-      for (const path of Object.keys(this.nodes)) {
-        const n = this.nodes[path];
-        if (n.type === 'dir' && n.loaded && n.expanded && path !== this.rootPath) dirs.push(path);
-      }
-      this.rootLoading = true;
-      try {
-        await Promise.all(dirs.map(async (p) => {
-          try {
-            const data = await window.BoarAiStore.api.fsBrowse(p, false);
-            this.applyDir(p, data);
-          } catch (e) {
-            if (p === this.rootPath) this.rootError = String((e && e.message) || e);
-            else if (this.nodes[p]) this.nodes[p].error = String((e && e.message) || e);
-          }
-        }));
-        this.rootLoaded = true;
-      } finally {
-        this.rootLoading = false;
-      }
+      if (!this.sessionId || !this.rootPath) return;
+      const nodes = this.nodes;
+      nodes[this.rootPath] ||= { type: 'dir', expanded: true };
+      const dirs = Object.keys(nodes).filter(p => nodes[p].type === 'dir' && nodes[p].expanded);
+      await Promise.all(dirs.map(p => this.browse(p)));
     },
     clickRow(row) {
       if (row.type === 'dir') { this.toggleDir(row.path); return; }
@@ -270,16 +195,16 @@ const FileTreePanel = {
     <div class="fm-tree flex flex-col min-h-0 bg-white dark:bg-gray-800">
       <div class="flex items-center gap-1 px-2 h-8 flex-shrink-0">
         <button type="button" class="fm-icon-btn" @click="$emit('collapse')"
-                :title="t('files.collapse') || 'Collapse'">
+                :title="t('files.collapse')">
           <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
         </button>
         <i data-lucide="folder-tree" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
         <span class="text-xs font-medium text-gray-600 dark:text-gray-300 truncate flex-1" :title="rootPath">
-          {{ t('files.title') || 'Files' }}
+          {{ t('files.title') }}
         </span>
         <button type="button" class="fm-icon-btn" @click="refresh"
-                :title="t('files.refresh') || 'Refresh'">
-          <i data-lucide="refresh-cw" class="w-3 h-3 text-gray-400 dark:text-gray-400" :class="{ 'animate-spin': rootLoading }"></i>
+                :title="t('files.refresh')">
+          <i data-lucide="refresh-cw" class="w-3 h-3 text-gray-400 dark:text-gray-400" :class="{ 'animate-spin': root?.loading }"></i>
         </button>
       </div>
       <div class="px-2 pb-1.5 flex-shrink-0">
@@ -287,26 +212,27 @@ const FileTreePanel = {
           <i data-lucide="search" class="w-3 h-3 text-gray-400 dark:text-gray-400 shrink-0"></i>
           <input v-model="search" type="text"
                  class="flex-1 min-w-0 bg-transparent text-xs outline-none text-gray-700 dark:text-gray-200 placeholder-gray-400 dark:placeholder-gray-500"
-                 :placeholder="t('files.searchPlaceholder') || 'Search files'">
+                 :placeholder="t('files.searchPlaceholder')">
         </div>
       </div>
       <div class="fm-tree-body scroll-thin flex-1 min-h-0 overflow-y-auto px-1 pb-2">
         <div v-if="!sessionId || !rootPath" class="p-4 text-center text-xs text-gray-400 dark:text-gray-400">
-          {{ t('files.noSession') || 'No session workspace' }}
+          {{ t('files.noSession') }}
         </div>
-        <div v-else-if="rootLoading && !rootLoaded" class="p-4 text-center">
+        <div v-else-if="root?.loading && !root.children" class="p-4 text-center">
           <i data-lucide="loader-circle" class="w-4 h-4 animate-spin mx-auto text-gray-300 dark:text-gray-600"></i>
         </div>
-        <div v-else-if="rootError && !rootLoaded" class="p-3 text-center">
-          <p class="text-xs text-red-500 dark:text-red-400 mb-1 break-words">{{ rootError }}</p>
-          <button type="button" class="text-xs text-primary hover:underline" @click="loadRoot">
-            {{ t('files.retry') || 'Retry' }}
+        <div v-else-if="root?.error" class="p-3 text-center">
+          <p class="text-xs text-red-500 dark:text-red-400 mb-1 break-words">{{ root.error }}</p>
+          <button type="button" class="text-xs text-primary hover:underline" @click="refresh">
+            {{ t('files.retry') }}
           </button>
         </div>
-        <div v-else-if="!visibleRows.length" class="p-4 text-center text-xs text-gray-400 dark:text-gray-400">
-          {{ search ? (t('files.searchNoResult') || 'No matches') : (t('files.empty') || 'Empty directory') }}
-        </div>
         <div v-else>
+          <p v-if="listing.truncated" class="px-2 py-1 text-xs text-sun-700 dark:text-sun-300">{{ t('files.partialDirectory') }}</p>
+          <div v-if="!visibleRows.length" class="p-4 text-center text-xs text-gray-400 dark:text-gray-400">
+            {{ search ? t('files.searchNoResult') : t('files.empty') }}
+          </div>
           <button v-for="row in visibleRows" :key="row.path" type="button"
                   class="fm-row w-full flex items-center gap-1.5 h-6 rounded text-left pr-1"
                   :class="activePath === row.path
@@ -345,7 +271,7 @@ const FileViewerPane = {
   props: {
     sessionId: { type: String, default: '' },
   },
-  emits: ['close'],
+  emits: ['close', 'has-edits'],
   data() {
     return {
       tabs: [],
@@ -355,6 +281,7 @@ const FileViewerPane = {
     };
   },
   computed: {
+    editedTab() { return this.tabs.find(tab => tab.dirty || tab.saving); },
     activeTab() {
       return this.tabs.find((x) => x.path === this.activePath) || null;
     },
@@ -383,8 +310,21 @@ const FileViewerPane = {
   },
   watch: {
     sessionId() { this.clearTabs(); },
+    editedTab(tab) {
+      this.$emit('has-edits', !!tab);
+      if (tab) window.addEventListener('beforeunload', this.preventUnload);
+      else window.removeEventListener('beforeunload', this.preventUnload);
+    },
+  },
+  beforeUnmount() {
+    window.removeEventListener('beforeunload', this.preventUnload);
+    this.clearTabs();
   },
   methods: {
+    preventUnload(event) {
+      event.preventDefault();
+      event.returnValue = true;
+    },
     badge: fmBadge,
     fmtSize: fmFormatBytes,
     clearTabs() {
@@ -414,7 +354,7 @@ const FileViewerPane = {
       const tab = {
         path: file.path,
         name,
-        lang: fmLang(name),
+        lang: fmBadge(name).lang || '',
         attachment: !!file.attachment,
         content: null,
         draft: '',
@@ -437,7 +377,7 @@ const FileViewerPane = {
       this.load(live);
     },
     async load(tab) {
-      if (!tab) return;
+      if (!tab || tab.loading || tab.saving) return;
       tab.loading = true;
       tab.error = '';
       if (tab.attachment) {
@@ -462,6 +402,7 @@ const FileViewerPane = {
             throw new Error(body?.error?.message || `Read failed (HTTP ${resp.status})`);
           }
           const blob = await resp.blob();
+          if (!this.tabs.includes(tab)) return;
           this.revokeUrl(tab);
           tab.objectUrl = URL.createObjectURL(blob);
           tab.size = blob.size;
@@ -479,7 +420,8 @@ const FileViewerPane = {
           tab.binary = true;
           tab.content = null;
         } else {
-          tab.content = (data && data.content) || '';
+          tab.binary = false;
+          tab.content = data?.content || '';
           tab.draft = tab.content;
           tab.truncated = !!(data && data.truncated);
           if (data && data.size != null) tab.size = data.size;
@@ -536,27 +478,31 @@ const FileViewerPane = {
     },
     onDraftInput() {
       const tab = this.activeTab;
-      if (tab) tab.dirty = true;
+      if (tab) tab.dirty = tab.draft !== tab.content;
     },
     async saveTab(tab) {
-      if (!tab || !tab.dirty) return;
+      if (!tab?.dirty || tab.saving || !this.canEdit(tab)) return;
       // Client-side pre-check mirrors the server cap (768 KiB) so oversized
       // drafts fail fast with a friendly toast instead of an HTTP 400.
       const bytes = new TextEncoder().encode(tab.draft).length;
       if (bytes > 768 * 1024) {
-        window.BoarAiStore.actions.error(this.t('files.tooLargeToSave') || 'File too large to save');
+        window.BoarAiStore.actions.error(this.t('files.tooLargeToSave'));
         return;
       }
+      const sent = tab.draft;
+      tab.saving = true;
       try {
-        const data = await window.BoarAiStore.api.fsWrite(
-          tab.path, tab.draft, this.sessionId, tab.mtime);
-        tab.content = tab.draft;
-        tab.dirty = false;
+        const data = await window.BoarAiStore.api.fsWrite(tab.path, sent, this.sessionId, tab.mtime);
+        if (!this.tabs.includes(tab)) return;
+        tab.content = sent;
+        tab.dirty = tab.draft !== sent;
         tab.stale = false;
         if (data && data.size != null) tab.size = data.size;
         if (data && data.mtime != null) tab.mtime = data.mtime;
-        window.BoarAiStore.actions.success(this.t('files.saved') || 'Saved');
-        if (this.pendingClose === tab.path) this.closeTab(tab);
+        if (!tab.dirty) {
+          window.BoarAiStore.actions.success(this.t('files.saved'));
+          if (this.pendingClose === tab.path) this.closeTab(tab);
+        }
       } catch (e) {
         if (e && e.status === 409) {
           // Optimistic lock tripped: the file moved on disk since load.
@@ -564,7 +510,9 @@ const FileViewerPane = {
           return;
         }
         window.BoarAiStore.actions.error(
-          (this.t('files.saveFailed') || 'Save failed') + ': ' + String((e && e.message) || e));
+          this.t('files.saveFailed') + ' · ' + String(e.message || e));
+      } finally {
+        tab.saving = false;
       }
     },
     // fs.changed from any client: flag the tab stale when the mtime moved.
@@ -576,10 +524,14 @@ const FileViewerPane = {
         tab.stale = true;
       }
     },
-    reloadTab(tab) {
-      if (!tab) return;
-      tab.stale = false;
-      this.load(tab);
+    async reloadTab(tab) {
+      if (!tab || tab.saving) return;
+      if (tab.dirty && !await window.BoarAiStore.actions.confirm({
+        title: this.t('files.unsaved'), message: this.t('files.reloadDiscard'),
+        confirmText: this.t('files.reload'), cancelText: this.t('files.keepOpen'), type: 'danger',
+      })) return;
+      if (!this.tabs.includes(tab) || tab.saving) return;
+      return this.load(tab);
     },
     keepMine(tab) {
       if (!tab) return;
@@ -588,14 +540,14 @@ const FileViewerPane = {
       tab.stale = false;
     },
     discard(tab) {
-      if (!tab) return;
+      if (!tab || tab.saving) return;
       tab.draft = tab.content ?? '';
       tab.dirty = false;
       tab.editing = false;
     },
     requestClose(tab) {
       if (!tab) return;
-      if (tab.dirty) {
+      if (tab.dirty || tab.saving) {
         this.activePath = tab.path;
         this.pendingClose = tab.path;
         return;
@@ -616,6 +568,7 @@ const FileViewerPane = {
     discardAndClose(path) {
       const tab = this.tabs.find((x) => x.path === path);
       if (!tab) { this.pendingClose = null; return; }
+      if (tab.saving) return;
       this.discard(tab);
       this.closeTab(tab);
     },
@@ -624,7 +577,7 @@ const FileViewerPane = {
       if (!tab || tab.content == null) return;
       try {
         await navigator.clipboard.writeText(tab.editing ? tab.draft : tab.content);
-        window.BoarAiStore.actions.success(this.t('common.copied') || 'Copied');
+        window.BoarAiStore.actions.success(this.t('common.copied'));
       } catch (e) {
         window.BoarAiStore.actions.error(String((e && e.message) || e));
       }
@@ -652,15 +605,15 @@ const FileViewerPane = {
             <span v-if="tab.dirty" class="w-1.5 h-1.5 rounded-full bg-sun-500 shrink-0"></span>
             <i v-if="tab.stale" data-lucide="alert-triangle"
                class="w-3 h-3 text-sun-500 shrink-0"
-               :title="t('files.diskChanged') || 'File changed on disk'"></i>
+               :title="t('files.diskChanged')"></i>
             <button type="button" class="fm-tab-close shrink-0"
-                    :title="t('files.closeTab') || 'Close tab'"
+                    :title="t('files.closeTab')"
                     @click.stop="requestClose(tab)">
               <i data-lucide="x" class="w-3 h-3"></i>
             </button>
           </div>
           <div v-if="!tabs.length" class="px-3 flex items-center text-xs text-gray-400 dark:text-gray-400">
-            {{ t('files.viewerEmpty') || 'No file open' }}
+            {{ t('files.viewerEmpty') }}
           </div>
         </div>
         <div class="flex items-center gap-0.5 px-1.5 flex-shrink-0 border-l border-gray-200 dark:border-gray-700">
@@ -669,29 +622,29 @@ const FileViewerPane = {
             <i data-lucide="download" class="w-3.5 h-3.5"></i>
           </a>
           <button v-if="activeTab && activeTab.content != null && !activeTab.binary" type="button"
-                  class="fm-icon-btn" :title="t('files.wrap') || 'Wrap'"
+                  class="fm-icon-btn" :title="t('files.wrap')"
                   :class="{ 'text-primary': wrap }" @click="wrap = !wrap">
             <i data-lucide="wrap-text" class="w-3.5 h-3.5" :class="wrap ? 'text-primary' : 'text-gray-400 dark:text-gray-400'"></i>
           </button>
           <button v-if="activeTab && activeTab.content != null && !activeTab.binary" type="button"
-                  class="fm-icon-btn" :title="t('files.copy') || 'Copy'" @click="copyActive">
+                  class="fm-icon-btn" :title="t('files.copy')" @click="copyActive">
             <i data-lucide="copy" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
           </button>
           <button v-if="canEdit(activeTab)" type="button" class="fm-icon-btn"
-                  :title="activeTab.editing ? (t('files.viewMode') || 'View') : (t('files.edit') || 'Edit')"
+                  :title="activeTab.editing ? t('files.viewMode') : t('files.edit')"
                   @click="toggleEdit">
             <i :data-lucide="activeTab.editing ? 'eye' : 'pencil'" class="w-3.5 h-3.5"
                :class="activeTab.editing ? 'text-primary' : 'text-gray-400 dark:text-gray-400'"></i>
           </button>
-          <button v-if="activeTab && activeTab.editing && activeTab.dirty" type="button"
-                  class="fm-icon-btn" :title="(t('files.save') || 'Save') + ' (Ctrl+S)'" @click="saveTab(activeTab)">
+          <button v-if="activeTab && activeTab.editing && activeTab.dirty" :disabled="activeTab.saving" type="button"
+                  class="fm-icon-btn" :title="t('files.save') + ' (Ctrl+S)'" @click="saveTab(activeTab)">
             <i data-lucide="save" class="w-3.5 h-3.5 text-primary"></i>
           </button>
-          <button v-if="activeTab && activeTab.editing && activeTab.dirty" type="button"
-                  class="fm-icon-btn" :title="t('files.discard') || 'Discard'" @click="discard(activeTab)">
+          <button v-if="activeTab && activeTab.editing && activeTab.dirty" :disabled="activeTab.saving" type="button"
+                  class="fm-icon-btn" :title="t('files.discard')" @click="discard(activeTab)">
             <i data-lucide="undo-2" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
           </button>
-          <button type="button" class="fm-icon-btn" :title="t('files.closePane') || 'Collapse panel'" @click="$emit('close')">
+          <button type="button" class="fm-icon-btn" :title="t('files.closePane')" @click="$emit('close')">
             <i data-lucide="panel-left-close" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
           </button>
         </div>
@@ -701,18 +654,18 @@ const FileViewerPane = {
       <div v-if="pendingClose"
            class="flex items-center gap-2 px-3 py-1.5 text-xs bg-sun-50 dark:bg-sun-900/30 text-sun-700 dark:text-sun-300 border-b border-sun-200 dark:border-sun-800 flex-shrink-0">
         <i data-lucide="alert-triangle" class="w-3.5 h-3.5 shrink-0"></i>
-        <span class="flex-1 truncate">{{ t('files.unsaved') || 'Unsaved changes' }}</span>
+        <span class="flex-1 truncate">{{ t('files.unsaved') }}</span>
         <button type="button" class="px-2 py-0.5 rounded bg-primary text-white hover:bg-primary-dark transition-colors"
-                @click="saveTab(tabs.find(x => x.path === pendingClose))">
-          {{ t('files.save') || 'Save' }}
+                :disabled="activeTab?.saving" @click="saveTab(tabs.find(x => x.path === pendingClose))">
+          {{ t('files.save') }}
         </button>
         <button type="button" class="px-2 py-0.5 rounded bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors"
-                @click="discardAndClose(pendingClose)">
-          {{ t('files.discard') || 'Discard' }}
+                :disabled="activeTab?.saving" @click="discardAndClose(pendingClose)">
+          {{ t('files.discard') }}
         </button>
         <button type="button" class="px-2 py-0.5 rounded hover:bg-sun-100 dark:hover:bg-sun-900/50 transition-colors"
                 @click="pendingClose = null">
-          {{ t('files.keepOpen') || 'Keep open' }}
+          {{ t('files.keepOpen') }}
         </button>
       </div>
 
@@ -720,21 +673,21 @@ const FileViewerPane = {
       <div v-if="activeTab && activeTab.stale"
            class="flex items-center gap-2 px-3 py-1.5 text-xs bg-sun-50 dark:bg-sun-900/30 text-sun-700 dark:text-sun-300 border-b border-sun-200 dark:border-sun-800 flex-shrink-0">
         <i data-lucide="alert-triangle" class="w-3.5 h-3.5 shrink-0"></i>
-        <span class="flex-1 truncate">{{ t('files.diskChanged') || 'File changed on disk' }}</span>
+        <span class="flex-1 truncate">{{ t('files.diskChanged') }}</span>
         <button type="button" class="px-2 py-0.5 rounded bg-primary text-white hover:bg-primary-dark transition-colors"
                 @click="reloadTab(activeTab)">
-          {{ t('files.reload') || 'Reload' }}
+          {{ t('files.reload') }}
         </button>
         <button type="button" class="px-2 py-0.5 rounded bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors"
                 @click="keepMine(activeTab)">
-          {{ t('files.keepMine') || 'Keep mine' }}
+          {{ t('files.keepMine') }}
         </button>
       </div>
 
       <!-- Body -->
       <div v-if="!activeTab" class="flex-1 min-h-0 flex flex-col items-center justify-center gap-2 text-gray-400 dark:text-gray-400">
         <i data-lucide="file-code-2" class="w-8 h-8 opacity-60"></i>
-        <p class="text-xs">{{ t('files.viewerEmptyHint') || 'Click a file in the tree to open it' }}</p>
+        <p class="text-xs">{{ t('files.viewerEmptyHint') }}</p>
       </div>
       <div v-else-if="activeTab.loading" class="flex-1 min-h-0 flex items-center justify-center">
         <i data-lucide="loader-circle" class="w-5 h-5 animate-spin text-gray-300 dark:text-gray-600"></i>
@@ -743,7 +696,7 @@ const FileViewerPane = {
         <i data-lucide="file-x-2" class="w-6 h-6 text-red-400"></i>
         <p class="text-xs text-red-500 dark:text-red-400 break-words">{{ activeTab.error }}</p>
         <button type="button" class="text-xs text-primary hover:underline" @click="load(activeTab)">
-          {{ t('files.retry') || 'Retry' }}
+          {{ t('files.retry') }}
         </button>
       </div>
       <!-- Inline image preview -->
@@ -754,13 +707,13 @@ const FileViewerPane = {
       </div>
       <div v-else-if="activeTab.binary" class="flex-1 min-h-0 flex flex-col items-center justify-center gap-2 text-gray-400 dark:text-gray-400">
         <i data-lucide="file-cog" class="w-8 h-8 opacity-60"></i>
-        <p class="text-xs">{{ t('files.binary') || 'Binary file' }}</p>
-        <p class="text-[11px] opacity-80">{{ t('files.binaryHint') || 'No text preview available' }}</p>
+        <p class="text-xs">{{ t('files.binary') }}</p>
+        <p class="text-[11px] opacity-80">{{ t('files.binaryHint') }}</p>
       </div>
       <template v-else>
         <div v-if="activeTab.truncated"
              class="px-3 py-1.5 text-xs bg-gray-100 dark:bg-gray-700/50 text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
-          {{ t('files.tooLarge') || 'File too large — showing the first part only (read-only)' }}
+          {{ t('files.tooLarge') }}
         </div>
         <!-- View mode: single scroll container, sticky gutter -->
         <div v-if="!activeTab.editing" class="flex-1 min-h-0 overflow-auto scroll-thin">
@@ -787,10 +740,10 @@ const FileViewerPane = {
 
       <!-- Status bar -->
       <div class="fm-status flex items-center gap-3 px-3 h-6 flex-shrink-0 border-t border-gray-200 dark:border-gray-700 text-[11px] text-gray-400 dark:text-gray-400">
-        <span v-if="activeTab && lineCount">{{ lineCount }} {{ t('files.lines') || 'lines' }}</span>
+        <span v-if="activeTab && lineCount">{{ lineCount }} {{ t('files.lines') }}</span>
         <span v-if="activeTab && activeTab.size != null">{{ fmtSize(activeTab.size) }}</span>
-        <span v-if="activeTab">{{ activeTab.image ? 'image' : (activeTab.lang || 'text') }}</span>
-        <span v-if="activeTab && activeTab.dirty" class="text-sun-500 dark:text-sun-400">{{ t('files.unsaved') || 'Unsaved changes' }}</span>
+        <span v-if="activeTab">{{ activeTab.image ? t('files.image') : (activeTab.lang || t('files.text')) }}</span>
+        <span v-if="activeTab && activeTab.dirty" class="text-sun-500 dark:text-sun-400">{{ t('files.unsaved') }}</span>
         <span class="flex-1"></span>
         <span v-if="activeTab" class="truncate max-w-[45%]" :title="activeTab.path">{{ activeTab.path }}</span>
       </div>

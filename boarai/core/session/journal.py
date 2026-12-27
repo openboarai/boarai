@@ -320,16 +320,24 @@ class SessionJournal:
         self._leaf_id = entry_id
 
     async def read_entries(self) -> List[Dict[str, Any]]:
-        """Read every entry in order, skipping corrupt lines."""
+        """Stream one journal in one worker job, not a thread hop per line."""
+        return await asyncio.to_thread(self._read_entries)
+
+    def _read_entries(self) -> List[Dict[str, Any]]:
         if not self._path.is_file():
             return []
-        import aiofiles
-
         entries: List[Dict[str, Any]] = []
         skipped = 0
         try:
-            async with aiofiles.open(self._path, "r", encoding="utf-8") as f:
-                async for line in f:
+            with self._path.open("rb") as f:
+                for raw in f:
+                    # Decode per record so one broken UTF-8 line cannot hide
+                    # the other sessions on the dashboard.
+                    try:
+                        line = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        skipped += 1
+                        continue
                     if not line.strip():
                         continue
                     parsed = decode_entry(line)

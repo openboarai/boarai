@@ -115,6 +115,7 @@ const BoarAiStore = {
   _ws: null,
   _wsConnected: false,
   _wsReconnectTimer: null,
+  _wsRetryDelay: 0,
   _msgIdCounter: 0,
   _pendingRequests: {},
   _onTaskEvent: null,   // (eventType, payload) => void — registered by tasks page
@@ -150,9 +151,17 @@ const BoarAiStore = {
     }
   },
 
-  async _resubscribeSessionsAfterReconnect() {
+  _scheduleReconnect() {
+    clearTimeout(this._wsReconnectTimer);
+    this._wsRetryDelay = Math.min(15000, this._wsRetryDelay * 2 || 3000);
+    this._wsReconnectTimer = setTimeout(() => this._connectWebSocket(), this._wsRetryDelay);
+  },
+
+  async _resubscribeSessionsAfterReconnect(reconnecting) {
+    const ws = this._ws;
     const ids = [...this._subscribedSessionIds];
     for (const sessionId of ids) {
+      if (ws !== this._ws) return;
       try {
         // session.get re-adds this socket to handler._ws_clients[session_id]
         await this._sendWsMessage('session.get', {
@@ -164,8 +173,8 @@ const BoarAiStore = {
       }
     }
     try {
-      if (typeof this.onWsReconnected === 'function') {
-        this.onWsReconnected({ sessionIds: ids });
+      if (ws === this._ws && typeof this.onWsReconnected === 'function') {
+        await this.onWsReconnected({ sessionIds: ids, reconnecting });
       }
     } catch (e) {
       console.warn('onWsReconnected handler error:', e);
@@ -175,6 +184,7 @@ const BoarAiStore = {
   async _connectWebSocket() {
     if (this._ws && (this._ws.readyState === WebSocket.OPEN || this._ws.readyState === WebSocket.CONNECTING)) return;
     if (this._wsAuthPending) return;
+    clearTimeout(this._wsReconnectTimer);
     this._wsAuthPending = true;
     this._setConnectionStatus('connecting');
     // A browser cannot set headers on a WebSocket upgrade, and putting the
@@ -184,30 +194,38 @@ const BoarAiStore = {
     try {
       ticket = await window.BoarAiAuth.getTicket();
     } catch (error) {
-      this._wsAuthPending = false;
       this._setConnectionStatus('disconnected');
-      // `auth_required` already emitted `boarai-auth-required` in auth.js.
-      console.warn('WebSocket ticket unavailable:', error && error.message);
+      // Server startup can outlast the first retry. Auth failures are handled
+      // by the unlock/setup flow and must never start a retry loop.
+      const status = error?.status;
+      if (!['auth_required', 'auth_setup_required'].includes(error?.code)
+          && (!status || status >= 500 || status === 408 || status === 429)) this._scheduleReconnect();
       return;
+    } finally {
+      this._wsAuthPending = false;
     }
-    this._wsAuthPending = false;
     if (this._ws && (this._ws.readyState === WebSocket.OPEN || this._ws.readyState === WebSocket.CONNECTING)) return;
 
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProtocol}//${window.location.host}/ws`;
     this._ws = new WebSocket(wsUrl, ['boarai.v1', `boarai-ticket.${ticket}`]);
     const ws = this._ws;
+    let revoked = false;
     
     ws.onopen = () => {
+      if (this._ws !== ws) return;
+      const reconnecting = this._wsRetryDelay > 0;
+      this._wsRetryDelay = 0;
       this._wsConnected = true;
       this._setConnectionStatus('connected');
       console.log('WebSocket connected:', wsUrl);
       this.actions.success(window.i18n.t('statusbar.wsConnected'), 2000);
       // Long tools: idle proxies may drop WS; re-join session fan-out after reconnect
-      this._resubscribeSessionsAfterReconnect();
+      this._resubscribeSessionsAfterReconnect(reconnecting);
     };
 
     ws.onmessage = (event) => {
+      if (this._ws !== ws) return;
       try {
         const msg = JSON.parse(event.data);
         
@@ -292,7 +310,9 @@ const BoarAiStore = {
             );
             // Global notice so approval is surfaced on ANY page (not just the
             // session view). Toast auto-dismisses; the navbar badge persists.
-            const toolNames = tools.map(t => t.name || t.id || 'tool').join(', ');
+            const names = window.i18n.getMessages().toolCard?.names || {};
+            const toolNames = tools.map(({name, id}) => Object.hasOwn(names, name)
+              ? names[name] : name || id || window.i18n.t('toolCard.tool')).join(' · ');
             this.actions.warning(
               window.i18n.t('notifications.toolApprovalRequired', { tools: toolNames }),
               8000
@@ -364,6 +384,7 @@ const BoarAiStore = {
           // cookie is already dead server-side; drop the socket and let the
           // router show /unlock rather than trickling 401s page by page.
           if (msg.type === 'auth.revoked') {
+            revoked = true;
             const reason = (msg.payload?.data || msg.payload || {}).reason || 'revoked';
             try {
               if (this._ws) this._ws.close();
@@ -498,14 +519,10 @@ const BoarAiStore = {
       if (wasConnected) {
         this.actions.warning(window.i18n.t('statusbar.wsDisconnected'), 3000);
       }
-      // Auto-reconnect after 3s
-      this._wsReconnectTimer = setTimeout(() => this._connectWebSocket(), 3000);
+      if (!revoked) this._scheduleReconnect();
     };
     
-    ws.onerror = () => {
-      this._setConnectionStatus('disconnected');
-      ws.close();
-    };
+    ws.onerror = () => ws.close();
   },
   
   _setConnectionStatus(status) {
@@ -596,37 +613,42 @@ const BoarAiStore = {
   // API Methods (WS-first, HTTP fallback)
   api: {
     // ==================== Sessions API (via WebSocket) ====================
-    async getSessions(params = {}) {
-      const mapSession = (session) => {
-        const id = session.session_id || session.id;
-        if (!id) return null;
-        return {
-          id,
-          title: session.title || 'Untitled',
-          agent_name: session.agent_name || 'default',
-          time: this._formatTime(session.updated_at || session.created_at),
-          isPinned: !!session.pinned,
-          isArchived: !!session.archived,
-          messageCount: session.message_count || 0,
-          preview: session.preview,
-          source: session.source,
-          status: session.status || 'active',
-          hasError: session.status === 'error',
-          model: session.model || null,
-          thinking_mode: session.thinking_mode || 'none',
-          workspace_path: session.workspace_path || '',
-          // Sidebar popover sources: compression counter + summary preview
-          // (list payload carries a 200-char preview only). Session row
-          // timestamps feed the info panel.
-          compressed_summary: session.compressed_summary_preview
-            || session.compressed_summary || null,
-          compression_count: session.compression_count || 0,
-          compact_boundary_seq: session.compact_boundary_seq || 0,
-          created_at: session.created_at || '',
-          updated_at: session.updated_at || '',
-        };
+    /** Normalize session.create / session.list / WS payload into list row shape */
+    mapSession(data, agent = 'default') {
+      if (!data) return null;
+      const id = data.session_id || data.id;
+      if (!id) return null;
+      return {
+        id,
+        title: data.title || 'New Session',
+        agent_name: data.agent_name || agent || 'default',
+        time: this._formatTime(data.updated_at || data.created_at),
+        isPinned: !!(data.pinned ?? data.isPinned),
+        isArchived: !!(data.archived ?? data.isArchived),
+        messageCount: data.message_count ?? data.messageCount ?? 0,
+        preview: data.preview ?? null,
+        source: data.source || 'webui',
+        status: data.status || 'active',
+        hasError: data.status === 'error' || !!data.hasError,
+        model: data.model || '',
+        thinking_mode: data.thinking_mode || 'none',
+        workspace_path: data.workspace_path || '',
+        security_overrides: data.security_overrides || {},
+        // Sidebar popover sources (compressed-summary view + layer breakdown).
+        compressed_summary: data.compressed_summary_preview
+          || data.compressed_summary || null,
+        compression_count: data.compression_count || 0,
+        compact_boundary_seq: data.compact_boundary_seq || 0,
+        created_at: data.created_at || '',
+        updated_at: data.updated_at || '',
       };
+    },
 
+    async getSessions(params = {}) {
+      return (await this.getSessionPage(params)).sessions;
+    },
+
+    async getSessionPage(params = {}) {
       const payload = {
         limit: params.limit || 50,
         offset: params.offset || 0,
@@ -658,7 +680,10 @@ const BoarAiStore = {
       if (data?.sources && typeof data.sources === 'object') {
         BoarAiStore.state.sourceNames = data.sources;
       }
-      return (data?.sessions || []).map(mapSession).filter(Boolean);
+      const rows = data?.sessions || [];
+      const next = payload.offset + rows.length;
+      return { sessions: rows.map(row => this.mapSession(row)).filter(Boolean),
+        total: data?.total ?? next, next, hasMore: rows.length > 0 && !!data?.has_more };
     },
 
     async createSession(title = 'New Session', metadata = {}, agentName = 'default') {
@@ -678,17 +703,7 @@ const BoarAiStore = {
         if (!result.success) throw new Error(result.error?.message || 'Failed to create session');
         data = result.data;
       }
-      return {
-        id: data.session_id,
-        title: data.title,
-        agent_name: data.agent_name || agentName,
-        time: this._formatTime(data.updated_at || data.created_at),
-        isPinned: data.pinned,
-        isArchived: false,
-        messageCount: data.message_count,
-        preview: null,
-        source: 'webui',
-      };
+      return this.mapSession(data, agentName);
     },
 
     async getSession(sessionId, includeMessages = false) {
@@ -699,7 +714,7 @@ const BoarAiStore = {
         });
       } catch (error) {
         console.error('WS getSession failed, falling back to HTTP:', error);
-        const response = await fetch(`/api/sessions/${sessionId}?include_messages=${includeMessages}`);
+        const response = await fetch(`/api/sessions/${sessionId}?include_messages=${includeMessages}&message_limit=0`);
         const result = await response.json();
         if (!result.success) throw new Error(result.error?.message || 'Failed to get session');
         return result.data;
@@ -841,7 +856,11 @@ const BoarAiStore = {
       if (showHidden) q.set('show_hidden', '1');
       const response = await fetch(`/api/fs/browse?${q.toString()}`);
       const result = await response.json();
-      if (!result.success) throw new Error(result.error?.message || 'Failed to browse');
+      if (!result.success) {
+        const reason = result.error?.message || 'Browse failed';
+        const errors = window.i18n.getMessages().files?.browseErrors || {};
+        throw new Error(Object.hasOwn(errors, reason) ? errors[reason] : reason);
+      }
       return result.data || result;
     },
 

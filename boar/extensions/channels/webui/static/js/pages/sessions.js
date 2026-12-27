@@ -787,198 +787,381 @@ function planRoundSegments(messages, startIdx, endIdx, helpers) {
 // that merely mentions errors stays a success.
 const TOOL_ERROR_LINE = /^[ \t]*(?:\[Error\]|Tool error:|Error:|\[Tool execution)/m;
 
-function toolResultLooksFailed(text) {
-  return TOOL_ERROR_LINE.test(String(text ?? ''));
+// A render can revisit every tool in the conversation on each stream frame.
+// Cache only the inference for the same message body. Live flags take priority.
+const toolStatusCache = new WeakMap();
+function inferToolStatus(content) {
+  if (typeof content === 'string' && !/^\s*\{/.test(content)) {
+    if (/^(?:\[Error\]\s*)?(?:Tool (?:execution )?)?rejected by user/i.test(content.trimStart())) return 'rejected';
+    return TOOL_ERROR_LINE.test(content) ? 'error' : 'success';
+  }
+  if (typeof content === 'string' && !/"(?:(?:ok|success)"\s*:\s*false|exit_code"\s*:\s*-?[1-9]|errors?"\s*:)/.test(content)) return 'success';
+  const data = parseToolData(content);
+  const failed = data?.ok === false || data?.success === false || data?.error
+    || data?.errors?.length || Number(data?.exit_code);
+  return failed ? 'error' : 'success';
 }
 
-/**
- * ToolCallCard Component
- * Collapsible card for tool execution display with status-based styling.
- */
+// Tool protocol names are stable across locales. Resolve actions once, then
+// translate at render time through the same reactive t() as the navigation.
+const TOOL_ALIASES = {
+  shell: 'shell_execute', shell_exec: 'shell_execute', run_command: 'shell_execute',
+  read_file: 'file_read', write_file: 'file_write', edit_file: 'file_edit',
+  search_files: 'file_search', memory_search: 'memory_recall', memory_save: 'memory_remember',
+  create_task: 'task_create', get_task: 'task_get',
+};
+const TOOL_ACTIONS = {
+  task_manager: ['create', 'get', 'update', 'list', 'execute', 'cancel', 'create_sub', 'delete', 'complete_step'],
+  trash_manager: ['list', 'restore'], skill_manage: ['create', 'update', 'delete'],
+};
+const TOOL_ICONS = {
+  shell: 'terminal', file: 'file-text', memory: 'brain', skill: 'sparkles',
+  task: 'list-checks', script: 'list-checks', browser: 'globe', web: 'globe',
+  subagent: 'bot', get_subagent_result: 'bot', trash: 'trash-2', video: 'video',
+};
+const TOOL_FIELDS = {
+  cmd: 'toolCard.fields.command', cwd: 'toolCard.fields.workdir', filepath: 'toolCard.fields.path',
+  name: 'agents.name', title: 'tasks.taskTitle', description: 'tasks.description', prompt: 'tasks.prompt',
+  task_id: 'tasks.taskId', session_id: 'tasks.sessionId', status: 'tasks.status', progress: 'tasks.progress',
+  timeout: 'tasks.timeoutSeconds', timeout_seconds: 'tasks.timeoutSeconds', max_retries: 'tasks.maxRetries',
+  script_path: 'tasks.scriptPath', script_args: 'tasks.scriptArgs', steps: 'tasks.steps', schedule: 'tasks.schedule',
+  type: 'tasks.taskType', item_type: 'tasks.taskType', kind: 'tasks.kind', exit_code: 'scripts.exitCode',
+  from: 'toolCard.fields.fromPath', content: 'memory.content', topic: 'memory.topic', tags: 'memory.tags', importance: 'memory.importance',
+  entry_type: 'memory.entryType', pod: 'memory.scope', sort_by: 'memory.sort', total: 'common.total',
+};
+const TOOL_SECRET_KEY = /(?:token|secret|password|passwd|api[_-]?key|authorization|cookie|credential)/i;
+
+function parseToolData(value) {
+  if (typeof value !== 'string' || !/^\s*[\[{]/.test(value)) return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+function canonicalToolName(name, args) {
+  const raw = String(name || '').trim().toLowerCase().replace(/^(?:tool|function)[_.:-]+/, '');
+  const key = Object.hasOwn(TOOL_ALIASES, raw) ? TOOL_ALIASES[raw] : raw;
+  if (Object.hasOwn(TOOL_ACTIONS, key)) {
+    const action = parseToolData(args)?.action;
+    if (TOOL_ACTIONS[key].includes(action)) return key.split('_')[0] + '_' + action;
+  }
+  return key === 'browser_tabs' && parseToolData(args)?.index != null ? 'browser_switch' : key;
+}
+
+function toolLabel(t, path, fallback) {
+  const value = t(path);
+  return value === path ? fallback : value;
+}
+
+function toolDisplayName(key, t) {
+  if (!key || key === '?' || key === 'unknown') return t('sessions.toolResult');
+  const label = toolLabel(t, 'toolCard.names.' + key);
+  if (label) return label;
+  const text = key.replace(/[_.-]+/g, ' ').trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : t('toolCard.tool');
+}
+
+function toolValue(data, ...keys) {
+  for (const key of keys) {
+    const value = data?.[key];
+    if (value != null && typeof value !== 'object' && String(value).trim()) return String(value);
+  }
+  return '';
+}
+
+function toolLineRange(args, data, t) {
+  const count = Number(data?.lines_read);
+  if (count === 0) return t('toolCard.noLines');
+  // file_read offsets are zero-based. A final partial page can be shorter
+  // than the requested limit. Standalone results may only have numbered text.
+  const first = args?.offset != null ? Number(args.offset) + 1 : Number(/^\s*(\d+)\|/.exec(data?.content || '')?.[1] || 1);
+  const start = Number(args?.start_line ?? args?.line_start ?? args?.from_line ?? first);
+  const end = count > 0 ? start + count - 1 : Number(args?.end_line ?? args?.line_end ?? args?.to_line);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return '';
+  return t(start === end ? 'toolCard.line' : 'toolCard.lines', { start, end });
+}
+
+function toolSummary(key, args, data, t) {
+  const pick = (...keys) => toolValue(args, ...keys);
+  const path = pick('path', 'filepath', 'file') || toolValue(data, 'path');
+  switch (key) {
+    case 'shell_execute': return pick('command', 'cmd', 'script') || toolValue(data, 'command')
+      || (typeof args === 'string' && !/^\s*\{/.test(args) ? args : '');
+    case 'file_copy': case 'file_move':
+      return [pick('source', 'from', 'path'), pick('destination', 'target', 'to')].filter(Boolean).join(' → ');
+    case 'file_glob': case 'file_grep': case 'file_search': return pick('pattern', 'query', 'glob') || path;
+    case 'memory_remember': return pick('topic', 'content', 'text') || toolValue(data, 'content');
+    case 'memory_list': return formatToolValue('pod', pick('pod'), t);
+    case 'memory_forget': return pick('topic', 'entry_id', 'id');
+    case 'skill_read_resource': return [pick('name'), pick('resource', 'path')].filter(Boolean).join(' / ');
+    case 'trash_restore': return toolValue(data, 'original_path') || pick('path', 'trash_id');
+    case 'browser_switch': return t('toolCard.tab', { number: Number(args.index) + 1 });
+    case 'browser_wait': return pick('text');
+    case 'browser_scroll': return pick('delta') && pick('delta') + ' px';
+    case 'subagent': return [formatToolValue('preset', pick('preset'), t), pick('instruction', 'task')].filter(Boolean).join(' · ');
+    case 'get_subagent_result': return pick('delegation_id', 'task_id');
+  }
+  if (key.startsWith('task_') || key === 'script_task_create') {
+    return pick('title') || toolValue(data?.task || data, 'title') || pick('description', 'filename', 'task_id', 'parent_task_id');
+  }
+  return pick('query', 'name', 'url', 'ref', 'key', 'selector', 'skill') || path;
+}
+
+function formatToolValue(field, value, t) {
+  if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
+  if (field === 'progress' && typeof value === 'number') return Math.round(value <= 1 ? value * 100 : value) + '%';
+  if (typeof value === 'string') {
+    if (field === 'status') return toolLabel(t, 'tasks.' + value) || toolLabel(t, 'toolCard.values.' + value, value);
+    if (field === 'preset') return value.startsWith('role:') ? value.slice(5) : toolLabel(t, 'toolCard.values.' + value, value);
+    if (field === 'kind' && ['ai', 'script'].includes(value)) return t('tasks.' + value + 'Task');
+    if (field === 'pod') {
+      const scope = /^(?:pod:)?pod:\/\/(?:shared\/learn-)?(user|project|agent|global|session)(?:[-/]|$)/.exec(value)?.[1] || value;
+      if (scope === 'auto') return t('sessions.autoModel');
+      if (['user', 'global', 'project'].includes(scope)) return t('memory.' + scope);
+      return toolLabel(t, 'toolCard.values.' + scope, value);
+    }
+    if (['type', 'item_type', 'entry_type', 'sort_by'].includes(field)) return toolLabel(t, 'toolCard.values.' + value, value);
+  }
+  return String(value ?? '');
+}
+
+// Keep protocol/debug data behind explicit disclosure. Never rewrite command
+// output, user text or paths, and mask secret fields even inside arrays.
+function redactToolField(key, value) {
+  return TOOL_SECRET_KEY.test(key) ? '••••••' : value;
+}
+
+function formatToolFields(data, key, t, depth = 0) {
+  if (!data || typeof data !== 'object') return data == null ? '' : String(data);
+  const rows = [];
+  for (const [field, value] of Object.entries(data)) {
+    if (value == null || value === '') continue;
+    if (field === 'action' && /^(task|skill|trash)_/.test(key) && key.endsWith('_' + value)) continue;
+    let labelKey = Object.hasOwn(TOOL_FIELDS, field) ? TOOL_FIELDS[field] : 'toolCard.fields.' + field;
+    let safe = redactToolField(field, value);
+    if (key === 'file_read' && field === 'offset' && Number.isInteger(value)) {
+      labelKey = 'toolCard.fields.startLine';
+      safe = value + 1;
+    }
+    if (key === 'file_read' && field === 'limit') labelKey = 'toolCard.fields.lineLimit';
+    if (key === 'browser_switch' && field === 'index' && Number.isInteger(value)) safe = value + 1;
+    if ((key === 'web_fetch' || key.startsWith('skill_')) && field === 'offset') labelKey = 'toolCard.fields.charOffset';
+    if (key === 'script_task_create' && field === 'source') labelKey = 'scripts.source';
+    if (key === 'memory_remember' && field === 'status' && value === 'pending') safe = t('toolCard.pendingReview');
+    const label = toolLabel(t, labelKey, field.replace(/_/g, ' '));
+    const format = item => item && typeof item === 'object'
+      ? (depth < 3 ? formatToolFields(item, key, t, depth + 1) : '…')
+      : formatToolValue(field, item, t);
+    const text = Array.isArray(safe) ? safe.map(format).filter(Boolean).join(' · ') : format(safe);
+    if (text) rows.push(label + (text.includes('\n') ? '\n' : '  ') + text);
+  }
+  return rows.join('\n');
+}
+
+function toolFailureMessage(text, t) {
+  if (Array.isArray(text)) return text.map(e => toolFailureMessage(e, t)).filter(Boolean).join('\n');
+  const reason = (typeof text === 'string' ? text : toolValue(text, 'message', 'detail', 'reason', 'error')).trim();
+  if (reason && !reason.includes('.')) {
+    const label = toolLabel(t, 'toolCard.errors.' + reason);
+    if (label) return label;
+  }
+  if (reason === 'Session expired. Open a page first') return t('toolCard.browserExpired');
+  if (reason === 'Browser operation failed. Check network, permissions, sandbox and system dependencies.') return t('toolCard.browserFailed');
+  if (reason === 'Skill changes require an explicit user request') return t('toolCard.skillPermission');
+  if (reason === 'Session workspace not set') return t('toolCard.workspaceMissing');
+  const outside = /^Path '(.+)' is outside session workspace$/.exec(reason);
+  if (outside) return t('toolCard.outsideWorkspace', { name: outside[1] });
+  const split = reason.indexOf(': ');
+  const prefix = split > 0 && reason.slice(0, split);
+  const known = {
+    'Skill not found': 'skillMissing', 'Host has no public address': 'hostMissing',
+    'File not found': 'fileMissing', 'Path not found': 'pathMissing', 'Not a file': 'notFile',
+    'Trash entry not found': 'trashMissing', 'Permission denied reading directory': 'directoryDenied',
+  };
+  if (prefix && Object.hasOwn(known, prefix)) return t('toolCard.' + known[prefix], { name: reason.slice(split + 2) });
+  if (/^Task \S+ is already \w+ \(a final state\)/.test(reason)) return t('toolCard.taskEnded');
+  return reason;
+}
+
+function formatToolResult(data, key, t, failed) {
+  if (data == null) return '';
+  if (typeof data !== 'object') return failed ? '' : String(data);
+  if (key === 'shell_execute') {
+    const output = [data.stdout, data.stderr].filter(Boolean).join('\n').trimEnd();
+    const code = data.exit_code == null ? '' : t('scripts.exitCode') + ' ' + data.exit_code;
+    return [output || (!failed && t('toolCard.commandOK')), code].filter(Boolean).join('\n');
+  }
+  if (failed && (data.error || data.errors)) return '';
+  if (key === 'file_read') {
+    if (data.lines_read === 0 && data.total_lines != null) return t('toolCard.readPastEnd', { total: data.total_lines });
+    return data.lines_read === 0 ? t('toolCard.noLines') : data.content || data.description || data.note || '';
+  }
+  if (key === 'memory_forget' && data.status === 'forgotten') return t('toolCard.values.forgotten');
+  const list = (rows, render, empty) => rows.filter(row => row != null).map(row => '• ' + render(row)).join('\n') || t(empty);
+  if (key.startsWith('memory_') && Array.isArray(data.entries)) {
+    const rows = list(data.entries, e => [formatToolValue('pod', e.pod || e.pod_uri || data.pod, t),
+      e.content || e.topic || e.entry_id || (typeof e === 'string' ? e : '')]
+      .filter(Boolean).join(' · '), key === 'memory_recall' ? 'toolCard.noMemory' : 'memory.noEntries');
+    return data.has_more ? rows + '\n' + t('toolCard.truncated') : rows;
+  }
+  if (key === 'skill_list' && Array.isArray(data.skills)) return list(data.skills, s => s.name || s, 'toolCard.noSkills');
+  if (key === 'skill_view' && data.skill?.body) return data.skill.body;
+  if (key === 'trash_list' && Array.isArray(data.entries)) {
+    return list(data.entries, e => e.type === 'memory' && e.original_path
+      ? t('toolCard.values.memory') + ' · ' + formatToolValue('pod', e.original_path, t)
+      : e.original_path || e.name || e.trash_id, 'recycleBin.empty');
+  }
+  if (key === 'task_list' && Array.isArray(data.tasks)) {
+    return list(data.tasks, item => [item.title || item.task_id, formatToolValue('status', item.status, t)].filter(Boolean).join(' · '), 'tasks.noTasks');
+  }
+  if (key.startsWith('task_') || key === 'script_task_create') {
+    const { title, status, progress, result, error, submitted, cancelled, deleted, task_id, sub_task_id, script_path, last_run } = data.task || data;
+    return formatToolFields({ title, status, progress, result: result || last_run?.output_preview, error: error || last_run?.error,
+      exit_code: last_run?.exit_code, submitted, cancelled, deleted, task_id, sub_task_id, script_path }, key, t);
+  }
+  if (Array.isArray(data.results) && (key.startsWith('file_') || key === 'web_search')) {
+    const rows = list(data.results, item => item.path || (item.file
+      ? item.file + ':' + item.line + '  ' + item.content
+      : [item.title, item.url, item.snippet].filter(Boolean).join('\n')), 'toolCard.noMatches');
+    return data.truncated ? rows + '\n' + t('toolCard.truncated') : rows;
+  }
+  if (key === 'subagent' || key === 'get_subagent_result') {
+    const inner = parseToolData(data.content) || data;
+    if (typeof inner === 'string') return inner;
+    if (Array.isArray(inner.delegations)) return list(inner.delegations, item => item.instruction || item.delegation_id, 'toolCard.noDelegations');
+    const { preset, status, result, delegation_id } = inner;
+    const details = result && typeof result === 'object' && 'result' in result
+      ? { result: result.result, key_files: result.key_files, issues: result.issues } : { result };
+    return formatToolFields({ preset, status, ...details, delegation_id }, key, t);
+  }
+  if (key === 'video_login_status' && data.platforms) {
+    return Object.entries(data.platforms).map(([site, info]) => toolLabel(t, 'toolCard.values.' + site, site) + ' · ' + t(info.logged_in ? 'toolCard.values.loggedIn' : 'toolCard.values.loggedOut')).join('\n');
+  }
+  if (key.startsWith('browser_') || key === 'web_fetch') {
+    if (Array.isArray(data.tabs)) {
+      return data.tabs.map((title, i) => (i === data.active ? '● ' : '○ ') + (title || t('toolCard.tab', { number: i + 1 }))).join('\n') || t('toolCard.emptyTabs');
+    }
+    const text = data.text || data.content || data.path || data.title || data.url || (data.ok ? t('sessions.toolDone') : '');
+    return data.truncated ? text + '\n' + t('toolCard.truncated') : text;
+  }
+  return formatToolFields(data, key, t);
+}
+
 const ToolCallCard = {
   name: 'ToolCallCard',
   props: {
     toolName: { type: String, default: '' },
-    toolArgs: { type: [String, Object], default: '' },
-    result: { type: String, default: '' },
-    status: { type: String, default: 'success' }, // 'running', 'success', 'error', 'rejected', 'permission', 'policy', 'timeout', 'execution'
+    taskTitle: { type: String, default: '' },
+    toolArgs: { type: [String, Object, Array], default: '' },
+    result: { type: [String, Object, Array], default: '' },
+    status: { type: String, default: 'success' },
     errorReason: { type: String, default: '' },
-    // Live stdout/stderr tail while the tool is running (streamed via
-    // tool.output WS frames); replaced by the final result on finish.
     liveOutput: { type: String, default: '' },
   },
-  data() {
-    // _userCollapsed lets auto-expanded failure/rejected/running cards be
-    // collapsed by the user (first click) without fighting the auto-expand rule.
-    // Failure reasons live in the expanded body only, so a collapsed error card
-    // is exactly one header row tall — same as a successful one.
-    return { isOpen: false, _userCollapsed: false };
-  },
+  data() { return { isOpen: false, showRaw: false }; },
   updated() {
-    // Pin the live-output view to the tail while the tool runs.
     const pre = this.$refs.liveOut;
-    if (pre && this.resolvedStatus === 'running') pre.scrollTop = pre.scrollHeight;
+    if (pre && this.status === 'running') pre.scrollTop = pre.scrollHeight;
   },
   computed: {
+    args() { return parseToolData(this.toolArgs); },
+    payload() { return parseToolData(this.result); },
+    toolKey() { return canonicalToolName(this.toolName, this.args); },
+    terminal() { return this.toolKey === 'shell_execute'; },
+    icon() {
+      const group = this.toolKey === 'get_subagent_result' ? this.toolKey : this.toolKey.split('_')[0];
+      return Object.hasOwn(TOOL_ICONS, group) ? TOOL_ICONS[group] : 'wrench';
+    },
+    displayName() { return toolDisplayName(this.toolKey, this.t); },
     resolvedStatus() {
-      if (this.status === 'running') return 'running';
-      if (this.status === 'rejected') return 'rejected';
-      if (this.status === 'permission' || this.status === 'policy'
-          || this.status === 'timeout' || this.status === 'execution') return 'error';
-      if (this.status === 'error') return 'error';
-      if (this.result && typeof this.result === 'string') {
-        if (this.result.includes('rejected by user')) return 'rejected';
-        if (toolResultLooksFailed(this.result)) return 'error';
-      }
-      return 'success';
+      return ['running', 'success', 'rejected'].includes(this.status) ? this.status : 'error';
     },
-    // Running cards stay COLLAPSED: the header already shows a one-line
-    // args/live preview, and auto-expanding the full params block made the
-    // message list height jump on every tool batch arrival/completion
-    // (recorded as full-viewport reflow flashes). Users click to expand.
-    autoExpanded() {
-      return false;
+    failed() { return this.resolvedStatus === 'error' || this.resolvedStatus === 'rejected'; },
+    pendingReview() {
+      return this.status === 'success' && this.toolKey === 'memory_remember' && this.payload?.status === 'pending';
     },
-    bodyVisible() {
-      if (this.isOpen) return true;
-      return this.autoExpanded && !this._userCollapsed;
+    statusLabel() {
+      if (this.pendingReview) return this.t('toolCard.pendingReview');
+      return this.t('sessions.' + ({ running: 'toolRunning', success: 'toolDone', rejected: 'toolRejected', error: 'toolFailed' })[this.resolvedStatus]);
     },
-    // Granular failure kind so the UI can explain WHY the tool failed.
-    errorKind() {
-      const s = this.status;
-      if (['permission', 'policy', 'timeout', 'execution', 'rejected'].includes(s)) return s;
-      if (this.resolvedStatus === 'rejected') return 'rejected';
-      if (this.result && typeof this.result === 'string' && this.result.includes('rejected by user')) return 'rejected';
-      return 'error';
+    summary() {
+      // Most collapsed rows need only arguments. Large shell outputs, web
+      // responses and memory results stay unparsed until their first expansion.
+      if (this.taskTitle) return this.taskTitle;
+      const withResult = ['file_read', 'task_get', 'trash_restore', 'memory_remember'].includes(this.toolKey) || (this.terminal && !this.args);
+      return toolSummary(this.toolKey, this.args, withResult ? this.payload : null, this.t);
     },
+    fileRange() {
+      return this.toolKey === 'file_read' && !this.failed ? toolLineRange(this.args, this.payload, this.t) : '';
+    },
+    shortSummary() {
+      return this.toolKey === 'file_read' ? this.summary.split(/[\\/]/).pop() : this.summary;
+    },
+    displayArgs() {
+      if (this.terminal || this.args === 'null') return '';
+      if (typeof this.args === 'string' && /^\s*[\[{]/.test(this.args)) return this.t('toolCard.incomplete');
+      return formatToolFields(this.args, this.toolKey, this.t);
+    },
+    displayResult() { return formatToolResult(this.payload, this.toolKey, this.t, this.failed); },
     reasonText() {
-      if (this.errorReason && String(this.errorReason).trim()) return String(this.errorReason).trim();
-      const fallback = {
-        permission: this.t('sessions.toolPermissionDenied') || 'Permission denied',
-        policy: this.t('sessions.toolBlockedByPolicy') || 'Blocked by security policy',
-        timeout: this.t('sessions.toolTimedOut') || 'Approval timed out',
-        rejected: this.t('sessions.toolRejectedByUser') || 'Rejected by user',
-        execution: this.t('sessions.toolExecutionFailed') || 'Tool execution failed',
-        error: this.t('sessions.toolExecutionFailed') || 'Tool execution failed',
-      }[this.errorKind] || this.t('sessions.toolExecutionFailed') || 'Tool execution failed';
-      if (this.errorKind === 'error' && this.result) {
-        let r = String(this.result).trim();
-        r = r.replace(/^\[Error\]\s*/i, '')
-          .replace(/^Tool error:\s*/i, '')
-          .replace(/^Error:\s*/i, '')
-          .replace(/^\[Tool execution\s*/i, '')
-          .replace(/\]\s*$/i, '')
-          .trim();
-        if (r) return r;
-      }
-      return fallback;
+      const fixed = { permission: 'toolPermissionDenied', policy: 'toolBlockedByPolicy', timeout: 'toolTimedOut', rejected: 'toolRejectedByUser' };
+      if (Object.hasOwn(fixed, this.status)) return this.t('sessions.' + fixed[this.status]);
+      const data = this.payload;
+      const message = data?.error || (data?.errors?.length && data.errors) || this.errorReason;
+      const fallback = typeof data === 'string' ? data.replace(/^(?:\[Error\]|Tool error:|Error:|\[Tool execution)\s*/i, '') : '';
+      return toolFailureMessage(message || fallback, this.t) || this.t(this.terminal ? 'toolCard.commandFailed' : 'sessions.toolExecutionFailed');
     },
-    shortArgs() {
-      if (!this.toolArgs) return '';
-      let str = typeof this.toolArgs === 'string' ? this.toolArgs : JSON.stringify(this.toolArgs);
-      try {
-        const parsed = JSON.parse(str);
-        if (this.toolName === 'subagent' && parsed?.preset) {
-          return [parsed.preset.replace(/^role:/, ''), parsed.instruction].join(' · ');
-        }
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const preferred = ['command', 'cmd', 'path', 'query', 'pattern', 'file', 'filepath', 'glob'];
-          for (const k of preferred) {
-            if (parsed[k] != null && String(parsed[k]).trim()) {
-              str = String(parsed[k]);
-              break;
-            }
-          }
-          if (str === (typeof this.toolArgs === 'string' ? this.toolArgs : JSON.stringify(this.toolArgs))) {
-            const vals = Object.values(parsed);
-            if (vals.length === 1) str = String(vals[0]);
-          }
-        }
-      } catch (e) { /* use raw string */ }
-      // Running: show more of the command; done: keep compact
-      const maxLen = this.resolvedStatus === 'running' ? 120 : 50;
-      return str.length > maxLen ? str.substring(0, maxLen) + '...' : str;
-    },
-  },
-  methods: {
-    toggleOpen() {
-      // Auto-expanded (failure/rejected/running) cards: first click collapses.
-      if (!this.isOpen && this.autoExpanded && !this._userCollapsed) {
-        this._userCollapsed = true;
-        return;
-      }
-      this.isOpen = !this.isOpen;
-    },
-    formatArgs() {
-      if (!this.toolArgs) return '';
-      let str = typeof this.toolArgs === 'string' ? this.toolArgs : JSON.stringify(this.toolArgs, null, 2);
-      try { return JSON.stringify(JSON.parse(str), null, 2); } catch (e) { return str; }
-    },
-    // Empty payloads ({}, [], null) must not render a full-width dark slab.
-    isEmptyArgs() {
-      let s = '';
-      try { s = typeof this.toolArgs === 'string' ? this.toolArgs : JSON.stringify(this.toolArgs); } catch (e) { s = ''; }
-      s = String(s || '').trim();
-      return !s || s === '{}' || s === 'null' || s === '[]';
-    },
+    rawDetails() { return JSON.stringify(this.payload, redactToolField, 2); },
   },
   template: `
-    <div class="my-0.5 rounded-r-md border-l-2 text-xs font-mono transition-all"
+    <div class="my-0.5 rounded-r-md border-l-2 text-xs transition-all"
          :class="{
            'border-neutral-400 bg-neutral-50/60 dark:bg-neutral-800/40': resolvedStatus === 'rejected',
            'border-sun-500 bg-sun-50/50 dark:bg-sun-950/20': resolvedStatus === 'error',
-           'border-primary-500 bg-primary-50/30 dark:bg-primary-950/20': resolvedStatus === 'running',
-           'border-mint-500 bg-gray-50 dark:bg-gray-900/60': resolvedStatus === 'success',
+           'border-primary-500 bg-primary-50/30 dark:bg-primary-950/20': pendingReview || resolvedStatus === 'running',
+           'border-mint-500 bg-gray-50 dark:bg-gray-900/60': !pendingReview && resolvedStatus === 'success',
          }">
-      <!-- Header -->
-      <div @click="toggleOpen"
-           class="flex items-center justify-between px-3 py-1.5 cursor-pointer select-none rounded-r-md hover:bg-black/[0.03] dark:hover:bg-white/[0.03]">
-        <div class="flex items-center gap-2 min-w-0 flex-1">
-          <i v-if="resolvedStatus === 'rejected'" data-lucide="ban" class="w-3.5 h-3.5 text-neutral-500 shrink-0"></i>
-          <i v-else-if="resolvedStatus === 'error'" data-lucide="alert-triangle" class="w-3.5 h-3.5 text-sun-500 shrink-0"></i>
-          <i v-else-if="resolvedStatus === 'running'" data-lucide="loader" class="w-3.5 h-3.5 text-primary-500 animate-spin shrink-0"></i>
-          <i v-else data-lucide="check-circle" class="w-3.5 h-3.5 text-mint-500 shrink-0"></i>
-          <span class="font-semibold text-gray-700 dark:text-gray-300 shrink-0">{{ toolName }}</span>
-          <!-- Show command/args while running so user sees what is executing -->
-          <span v-if="toolArgs"
-                class="text-gray-500 dark:text-gray-400 truncate min-w-0"
-                :class="resolvedStatus === 'running' ? 'max-w-[min(420px,55vw)]' : 'max-w-[200px]'"
-                :title="shortArgs">{{ shortArgs }}</span>
+      <button type="button" @click="isOpen = !isOpen" :aria-expanded="isOpen"
+              class="w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer select-none rounded-r-md hover:bg-black/[0.03] dark:hover:bg-white/[0.03]">
+        <i v-if="resolvedStatus === 'rejected'" data-lucide="ban" class="w-3.5 h-3.5 text-neutral-500 shrink-0"></i>
+        <i v-else-if="failed" data-lucide="alert-triangle" class="w-3.5 h-3.5 text-sun-500 shrink-0"></i>
+        <i v-else-if="resolvedStatus === 'running'" data-lucide="loader" class="w-3.5 h-3.5 text-primary-500 animate-spin shrink-0"></i>
+        <i v-else-if="pendingReview" data-lucide="clock" class="w-3.5 h-3.5 text-primary-500 shrink-0"></i>
+        <i v-else data-lucide="check-circle" class="w-3.5 h-3.5 text-mint-500 shrink-0"></i>
+        <i :data-lucide="icon" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-500 shrink-0"></i>
+        <span class="font-semibold text-gray-700 dark:text-gray-300 shrink-0">{{ displayName }}</span>
+        <span v-if="shortSummary" class="text-gray-500 dark:text-gray-400 font-mono truncate min-w-0"
+              :title="summary">{{ shortSummary }}</span>
+        <span v-if="fileRange" class="shrink-0 text-gray-500 dark:text-gray-400">{{ fileRange }}</span>
+        <span v-if="!shortSummary || failed || pendingReview || status === 'running'" class="shrink-0"
+              :class="failed ? 'text-sun-600 dark:text-sun-400' : 'text-gray-500 dark:text-gray-400'">{{ statusLabel }}</span>
+        <i :data-lucide="isOpen ? 'chevron-down' : 'chevron-right'" class="w-3 h-3 text-gray-500 shrink-0 ml-auto"></i>
+      </button>
+      <div v-if="isOpen" class="border-t border-gray-200/50 dark:border-gray-700/50 text-gray-600 dark:text-gray-400 px-3 py-2 space-y-2">
+        <div v-if="failed && !(terminal && String(payload?.stderr || '').trim() === reasonText)"
+             class="text-sun-700 dark:text-sun-400 break-words">
+          <span class="font-semibold">{{ t('sessions.toolReason') }}</span> · {{ reasonText }}
         </div>
-        <div class="flex items-center gap-2 shrink-0 ml-2">
-          <i :data-lucide="bodyVisible ? 'chevron-down' : 'chevron-right'" class="w-3 h-3 text-gray-500"></i>
+        <div v-if="terminal">
+          <div class="text-gray-500 mb-1">{{ t('toolCard.terminal') }}</div>
+          <pre ref="liveOut" class="fm-terminal p-2 max-h-60 overflow-auto whitespace-pre-wrap break-words"><span v-if="summary" class="font-semibold">$ {{ summary }}{{ '\\n' }}</span>{{ status === 'running' ? liveOutput : displayResult }}</pre>
         </div>
-      </div>
-      <!-- Body: collapsed by default (running included); click header to expand
-           params / reason / live output / result. The header icon alone carries
-           the failure status while collapsed, keeping every card one row tall. -->
-      <div v-if="bodyVisible"
-           class="border-t border-gray-200/50 dark:border-gray-700/50 text-gray-600 dark:text-gray-400">
-        <!-- Failure reason (permission denied / policy / timeout / execution) -->
-        <div v-if="resolvedStatus === 'error' || resolvedStatus === 'rejected'"
-             class="px-3 pt-2">
-          <div class="text-xs font-sans mb-0.5"
-               :class="resolvedStatus === 'rejected'
-                 ? 'text-neutral-500 dark:text-neutral-400'
-                 : 'text-sun-600 dark:text-sun-400'">
-            <i :data-lucide="resolvedStatus === 'rejected' ? 'ban' : 'shield-alert'"
-               class="w-3 h-3 inline mr-1"></i>
-            {{ t('sessions.toolReason') || 'Reason' }}:
-            <span class="font-semibold">{{ reasonText }}</span>
+        <template v-else>
+          <div v-if="displayArgs">
+            <div class="text-gray-500 mb-1">{{ t('sessions.parameters') }}</div>
+            <pre class="p-1.5 rounded bg-black/5 dark:bg-black/30 whitespace-pre-wrap break-words max-h-28 overflow-auto">{{ displayArgs }}</pre>
           </div>
-        </div>
-        <div v-if="toolArgs && !isEmptyArgs" class="px-3 pt-2 pb-1.5">
-          <div class="text-xs text-gray-500 mb-0.5 font-sans">{{ t('sessions.parameters') }}</div>
-          <pre class="inline-block align-top max-w-full p-1.5 rounded bg-black/5 dark:bg-black/30 overflow-x-auto whitespace-pre-wrap max-h-28 overflow-y-auto">{{ formatArgs() }}</pre>
-        </div>
-        <div v-if="liveOutput && resolvedStatus === 'running'" class="px-3 pt-1.5 pb-2">
-          <div class="text-xs text-gray-500 mb-0.5 font-sans">{{ t('sessions.toolLiveOutput') || 'Live output' }}</div>
-          <pre ref="liveOut" class="p-1.5 rounded bg-black/5 dark:bg-black/30 max-h-40 overflow-y-auto whitespace-pre-wrap">{{ liveOutput }}</pre>
-        </div>
-        <div v-if="result" class="px-3 pt-1.5 pb-2">
-          <div class="text-xs text-gray-500 mb-0.5 font-sans">{{ t('sessions.toolOutput') }}</div>
-          <pre class="p-1.5 rounded bg-black/5 dark:bg-black/30 max-h-40 overflow-y-auto whitespace-pre-wrap">{{ result }}</pre>
-        </div>
+          <div v-if="liveOutput && status === 'running'">
+            <div class="text-gray-500 mb-1">{{ t('sessions.toolLiveOutput') }}</div>
+            <pre ref="liveOut" class="p-1.5 rounded bg-black/5 dark:bg-black/30 max-h-40 overflow-auto whitespace-pre-wrap">{{ liveOutput }}</pre>
+          </div>
+          <div v-if="result && displayResult">
+            <div class="text-gray-500 mb-1">{{ t('sessions.toolOutput') }}</div>
+            <pre class="p-1.5 rounded bg-black/5 dark:bg-black/30 max-h-60 overflow-auto whitespace-pre-wrap break-words">{{ displayResult }}</pre>
+          </div>
+        </template>
+        <details v-if="result && payload && typeof payload === 'object'" @toggle="showRaw = $event.target.open">
+          <summary class="cursor-pointer text-gray-500">{{ t('toolCard.raw') }}</summary>
+          <pre v-if="showRaw" class="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words">{{ rawDetails }}</pre>
+        </details>
       </div>
     </div>
   `,
@@ -1024,9 +1207,9 @@ const FileChangeCard = {
     },
     typeLabel() {
       return {
-        added: this.t('sessions.changeAdded') || 'Added',
-        deleted: this.t('sessions.changeDeleted') || 'Deleted',
-        modified: this.t('sessions.changeModified') || 'Modified',
+        added: this.t('sessions.changeAdded'),
+        deleted: this.t('sessions.changeDeleted'),
+        modified: this.t('sessions.changeModified'),
       }[this.ctype] || this.ctype;
     },
     // Parse the unified diff into rows carrying REAL old/new file line numbers
@@ -1104,7 +1287,7 @@ const FileChangeCard = {
         <span class="shrink-0 text-red-600 dark:text-red-400">-{{ deletions }}</span>
         <button v-if="hasDiff" type="button" @click="open = !open"
                 class="ml-auto shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded text-primary hover:bg-primary/10 transition-colors">
-          <span class="font-sans">{{ t('sessions.viewChanges') || 'View changes' }}</span>
+          <span class="font-sans">{{ t('sessions.viewChanges') }}</span>
           <i :data-lucide="open ? 'chevron-up' : 'chevron-down'" class="w-3 h-3"></i>
         </button>
       </div>
@@ -1180,7 +1363,7 @@ const SESSION_TOOLBAR_SNIPPET = `
          <!-- 2. Thinking Mode (click-to-expand popover; compact trigger) -->
          <toolbar-popover :open="showThinkingPopover" icon="brain" :label="thinkingModeLabel"
                           :title="thinkingModeLabel"
-                          :aria-label="(t('sessions.thinkingMode') || 'Thinking mode') + ': ' + thinkingModeLabel"
+                          :aria-label="t('sessions.thinkingMode') + ': ' + thinkingModeLabel"
                           panel-class="session-popover-thinking min-w-[150px]"
                           @toggle="closeOtherToolbarPopovers('thinking'); showThinkingPopover = !showThinkingPopover">
            <button v-for="opt in thinkingModeOptions" :key="opt.v"
@@ -1199,8 +1382,8 @@ const SESSION_TOOLBAR_SNIPPET = `
               pattern as the thinking-mode selector, icon-only on phones via
               .session-toolbar-label. -->
               <toolbar-popover :open="showDisplayPopover" icon="layers" :label="displayModeLabel"
-                  :title="(t('sessions.displayMode') || 'Display mode') + ': ' + displayModeLabel"
-                  :aria-label="(t('sessions.displayMode') || 'Display mode') + ': ' + displayModeLabel"
+                  :title="t('sessions.displayMode') + ': ' + displayModeLabel"
+                  :aria-label="t('sessions.displayMode') + ': ' + displayModeLabel"
                   panel-class="session-popover-display min-w-[210px] max-w-[min(320px,85vw)]"
                   @toggle="closeOtherToolbarPopovers('display'); showDisplayPopover = !showDisplayPopover">
               <button v-for="opt in displayModeOptions" :key="opt.v"
@@ -1219,8 +1402,8 @@ const SESSION_TOOLBAR_SNIPPET = `
          <toolbar-popover :open="showApprovalPopover" icon="shield"
                           :icon-class="approvalMode === 'deny' ? 'text-red-500' : approvalMode === 'allow' ? 'text-mint-500' : 'text-sun-500'"
                           :label="approvalModeLabel" :label-class="approvalModeColor"
-                          :title="(t('sessions.approvalModeTip') || 'Tool approval mode for this session') + ': ' + approvalModeLabel"
-                          :aria-label="(t('sessions.approvalModeTip') || 'Tool approval mode') + ': ' + approvalModeLabel"
+                          :title="t('sessions.approvalModeTip') + ': ' + approvalModeLabel"
+                          :aria-label="t('sessions.approvalModeTip') + ': ' + approvalModeLabel"
                           panel-class="session-popover-approval min-w-[96px]"
                           @toggle="closeOtherToolbarPopovers('approval'); showApprovalPopover = !showApprovalPopover">
              <button v-for="opt in approvalModeOptions" :key="opt.v"
@@ -1235,7 +1418,7 @@ const SESSION_TOOLBAR_SNIPPET = `
          <!-- 3a. Agent Selector (pill + popover) -->
          <toolbar-popover v-if="agentOptions.length > 0" :open="showAgentPopover" icon="bot"
                           :label="currentAgentName" label-class="truncate max-w-[120px]"
-                          :title="currentAgentName" :aria-label="'Agent: ' + currentAgentName"
+                          :title="currentAgentName" :aria-label="t('memory.role') + ' · ' + currentAgentName"
                           :caret="false" panel-class="session-popover-agent min-w-[120px] max-h-[200px] overflow-y-auto"
                           @toggle="closeOtherToolbarPopovers('agent'); showAgentPopover = !showAgentPopover">
               <button v-for="a in agentOptions" :key="a.name" :title="a.description" :disabled="switchingRole"
@@ -1253,7 +1436,7 @@ const SESSION_TOOLBAR_SNIPPET = `
            <button @click.stop="toggleModelPopover"
                              class="${UiClasses.toolbarPill}"
                              :title="displayModelName"
-                             :aria-label="(t('sessions.model') || 'Model') + ': ' + displayModelName"
+                             :aria-label="t('sessions.model') + ': ' + displayModelName"
                              :aria-expanded="showModelPopover ? 'true' : 'false'">
                        <i data-lucide="cpu" class="w-3 h-3 shrink-0"></i>
                        <span class="truncate max-w-[140px] session-toolbar-model-label">{{ displayModelName }}</span>
@@ -1347,7 +1530,7 @@ const SESSION_TOOLBAR_SNIPPET = `
             </div>
           </div>
           <!-- 6. Workspace (icon only on phones; the path stays in the title) -->
-          <button v-if="activeSession" @click.stop="openDirPicker"
+          <button v-if="activeSession" @click.stop="showDirPicker = true"
                   class="${UiClasses.toolbarPill} max-w-[160px] shrink-0"
                   :title="workspaceDisplayPath"
                   :aria-label="workspaceDisplayPath">
@@ -1374,23 +1557,27 @@ const SessionsPage = {
         
         <!-- Sidebar Header -->
         <div class="flex items-center justify-between px-3 h-12 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 flex-shrink-0">
-          <button @click="toggleSidebar" 
+          <button @click="toggleSidebar" :aria-expanded="sidebarExpanded" :title="t('sessions.sessionList')"
                   class="flex items-center justify-center w-6 h-6 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
             <i :data-lucide="sidebarExpanded ? 'panel-left-close' : 'panel-left-open'" class="w-3.5 h-3.5 text-gray-500 dark:text-gray-400"></i>
           </button>
+          <span v-if="sidebarExpanded && !selectMode && (sessionListReady || sessions.length)"
+                class="text-xs tabular-nums text-gray-500 dark:text-gray-400" :title="t('dashboard.totalSessions')">
+            {{ t('sessions.listCount', { n: sessions.length + sessionRemainder }) }}
+          </span>
           <template v-if="sidebarExpanded">
             <!-- Select mode bar -->
             <div v-if="selectMode" class="flex items-center gap-2">
               <span class="text-xs text-gray-500 dark:text-gray-400">
-                {{ selectedCount > 0 ? selectedCount + ' ' + (t('common.selected') || 'selected') : (t('common.selectSessions') || 'Select sessions') }}
+                {{ selectedCount > 0 ? selectedCount + ' ' + t('common.selected') : t('common.selectSessions') }}
               </span>
               <button @click="exitSelectMode"
                       class="px-2 py-1 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors">
-                {{ t('common.cancel') || 'Cancel' }}
+                {{ t('common.cancel') }}
               </button>
             </div>
             <div v-else class="flex items-center gap-2">
-              <button @click="toggleSelectMode"
+              <button @click="toggleSelectMode" :title="t('common.selectSessions')"
                       class="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors">
                 <i data-lucide="check-square" class="w-3.5 h-3.5"></i>
               </button>
@@ -1411,11 +1598,11 @@ const SessionsPage = {
         <div v-if="sidebarExpanded" class="session-list-scroll overflow-y-auto flex-1 min-h-0">
           <div v-if="isLoadingSessions && sessions.length === 0" class="p-4 text-center">
             <i data-lucide="loader" class="w-6 h-6 text-gray-300 dark:text-gray-600 mx-auto mb-2 animate-spin"></i>
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.loading') || 'Loading...' }}</p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
           </div>
           <div v-else-if="sessions.length === 0" class="p-4 text-center">
             <i data-lucide="message-square" class="w-8 h-8 text-gray-300 dark:text-gray-600 mx-auto mb-2"></i>
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('sessions.noSessions') }}</p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(sessionListReady ? 'sessions.noSessions' : 'notifications.loadSessionsFailed') }}</p>
           </div>
           
           <div v-else class="py-2">
@@ -1426,23 +1613,24 @@ const SessionsPage = {
                 <div class="flex items-center gap-1">
                   <button @click="toggleSelectAll"
                           class="px-2 py-1.5 text-xs rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors">
-                    {{ allSessionsSelected ? (t('common.deselectAll') || 'Deselect all') : (t('common.selectAll') || 'Select all') }}
+                    {{ t(allSessionsSelected ? 'common.deselectAll' : sessionRemainder ? 'sessions.selectLoaded' : 'common.selectAll') }}
                   </button>
                   <button @click="invertSelection"
                           class="px-2 py-1.5 text-xs rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors">
-                    {{ t('common.invertSelection') || 'Invert' }}
+                    {{ t('common.invertSelection') }}
                   </button>
                 </div>
                 <div class="flex-shrink-0" :class="{ 'invisible': selectedCount === 0 }">
                   <button @click="batchDelete"
                           class="px-3 py-1.5 text-xs font-medium bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors">
                     <i data-lucide="trash-2" class="w-3 h-3 inline mr-1"></i>
-                    {{ t('delete.deleteSelected') || 'Delete' }}
+                    {{ t('delete.deleteSelected') }}
                   </button>
                 </div>
               </div>
             </div>
-            <p class="p-4 text-sm" v-if="!groupedSessions.length">{{ t('dashboard.noMatch') }}</p>
+            <p v-if="searchBusy && !searchPage" class="p-4 text-xs text-gray-500">{{ t('common.loading') }}</p>
+            <p v-else-if="!groupedSessions.length" class="p-4 text-sm">{{ t('dashboard.noMatch') }}</p>
             <template v-for="group in groupedSessions" :key="group.id">
               <!-- Group Header -->
               <div class="px-3 py-1.5 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
@@ -1506,10 +1694,10 @@ const SessionsPage = {
                   <div class="flex items-center justify-between mt-0.5">
                     <span class="text-xs text-gray-500 dark:text-gray-400">{{ session.time }}</span>
                     <div class="flex items-center gap-1.5 shrink-0">
-                      <span v-if="session.isPinned" class="text-xs text-primary/60">{{ t('sessions.pinned') || 'Pinned' }}</span>
+                      <span v-if="session.isPinned" class="text-xs text-primary/60">{{ t('sessions.pinned') }}</span>
                       <span v-if="badge"
                             class="px-1.5 py-px text-[10px] leading-none rounded-full border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400"
-                            :title="t('sessions.sourceLabel') + ': ' + session.source">
+                            :title="t('sessions.sourceLabel') + ' · ' + badge">
                         {{ badge }}
                       </span>
                     </div>
@@ -1544,27 +1732,32 @@ const SessionsPage = {
                      @click.stop 
                      class="absolute inset-0 w-full h-full flex flex-col justify-center px-3 bg-inherit">
                   <div class="flex items-center gap-1 w-full overflow-x-auto whitespace-nowrap">
-                    <span class="sr-only">{{ t('delete.deleteTitle') || 'Delete session?' }}</span>
+                    <span class="sr-only">{{ t('delete.deleteTitle') }}</span>
                     <button @click.stop="confirmDelete(session, false)"
                             class="px-2.5 py-1.5 text-xs font-medium bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300 rounded hover:bg-gray-300 dark:hover:bg-gray-500"
                             :title="t('delete.normalDesc')">
-                      {{ t('delete.normalOption') || 'Delete' }}
+                      {{ t('delete.normalOption') }}
                     </button>
                     <button @click.stop="confirmDelete(session, true)"
                             class="px-2.5 py-1.5 text-xs font-medium bg-primary text-white rounded hover:bg-primary-dark"
                             :title="t('delete.distillDesc')">
-                      {{ t('delete.distillOption') || 'Distill' }}
+                      {{ t('delete.distillOption') }}
                     </button>
                     <button @click.stop="confirmDelete(session, false, true)" :title="t('learn.forgetDesc')"
                             class="px-2 py-1.5 text-xs text-red-600 hover:underline">{{ t('learn.forget') }}</button>
                     <button @click.stop="cancelDelete"
                             class="px-2.5 py-1.5 text-xs font-medium bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300 rounded hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors">
-                      {{ t('common.cancel') || 'Cancel' }}
+                      {{ t('common.cancel') }}
                     </button>
                   </div>
                 </div>
               </div>
             </template>
+            <button v-if="moreSessions" type="button" :disabled="isLoadingSessions || searchBusy"
+                    class="w-full py-2 text-xs text-primary hover:underline"
+                    @click="remoteQuery ? searchSessions(true) : loadSessions(true)">
+              {{ t(isLoadingSessions || searchBusy ? 'common.loading' : 'sessions.loadMore') }}
+            </button>
           </div>
         </div>
         
@@ -1575,7 +1768,7 @@ const SessionsPage = {
              class="fm-tree-section flex-col flex-shrink-0 border-t border-gray-200 dark:border-gray-700 hidden lg:flex">
           <div v-if="fmTreeOpen" class="fm-split fm-split-v"
                @pointerdown="fmStartDragV"
-               :title="t('files.dragV') || 'Drag to resize'"></div>
+               :title="t('files.dragV')"></div>
           <keep-alive>
             <file-tree-panel v-if="fmTreeOpen"
                              ref="fileTree"
@@ -1587,10 +1780,10 @@ const SessionsPage = {
           </keep-alive>
           <button v-if="!fmTreeOpen" type="button" class="fm-collapsed-bar"
                   @click="fmTreeOpen = true; fmPersist()"
-                  :title="t('files.expand') || 'Expand file tree'">
+                  :title="t('files.expand')">
             <i data-lucide="chevron-up" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
             <i data-lucide="folder-tree" class="w-3.5 h-3.5 text-gray-400 dark:text-gray-400"></i>
-            <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('files.title') || 'Files' }}</span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('files.title') }}</span>
           </button>
         </div>
       </div>
@@ -1600,7 +1793,7 @@ const SessionsPage = {
         <!-- Chat Header -->
         <div class="session-chat-header flex items-center justify-between gap-3 px-4 h-12 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
           <div class="flex items-center gap-2.5 min-w-0">
-            <button v-if="isMobile" @click="toggleSidebar" 
+            <button v-if="isMobile" @click="toggleSidebar" :aria-expanded="sidebarExpanded" :title="t('sessions.sessionList')"
                     class="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors mr-1 shrink-0">
               <i data-lucide="menu" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
             </button>
@@ -1617,11 +1810,11 @@ const SessionsPage = {
             <button v-if="!isMobile || fmViewerOpen" @click="fmToggleViewer"
                     class="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     :class="{ 'bg-primary/10': fmViewerOpen }"
-                    :title="t('files.viewerToggle') || 'Toggle file viewer'">
+                    :title="t('files.viewerToggle')">
               <i data-lucide="folder-open" class="w-4 h-4"
                  :class="fmViewerOpen ? 'text-primary' : 'text-gray-500 dark:text-gray-400'"></i>
             </button>
-            <button @click="toggleRightSidebar" 
+            <button @click="toggleRightSidebar" :aria-expanded="rightSidebarExpanded" :title="t('sessions.sessionInfo')"
                     class="${UiClasses.iconBtn}"
                     :class="{ 'bg-primary/10 text-primary': rightSidebarExpanded }">
               <i data-lucide="panel-right" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
@@ -1634,7 +1827,7 @@ const SessionsPage = {
         <div class="flex-1 flex min-h-0">
           <keep-alive>
             <file-viewer-pane v-if="fmViewerOpen"
-                              ref="fileViewer"
+                              ref="fileViewer" @has-edits="fmHasEdits = $event"
                               :session-id="activeSession ? activeSession.id : ''"
                               :style="isMobile ? null : { width: fmViewerW + 'px' }"
                               :class="{ 'fm-viewer-mobile': isMobile }"
@@ -1643,7 +1836,7 @@ const SessionsPage = {
           </keep-alive>
           <div v-if="fmViewerOpen && !isMobile" class="fm-split fm-split-h"
                @pointerdown="fmStartDragH"
-               :title="t('files.dragH') || 'Drag to resize'"></div>
+               :title="t('files.dragH')"></div>
           <div class="flex-1 flex flex-col min-w-0">
         <!-- Messages Area -->
         <div class="relative flex-1 min-h-0 flex flex-col">
@@ -1690,7 +1883,7 @@ const SessionsPage = {
                  class="glass-overlay session-round-picker absolute right-7 top-1/2 w-[268px] overflow-hidden"
                  :style="wheelPickerStyle()">
               <div class="session-round-picker-head">
-                <span>{{ t('sessions.roundsLabel') || 'Rounds' }}</span>
+                <span>{{ t('sessions.roundsLabel') }}</span>
                 <span class="tabular-nums">{{ (wheelHoverIndex != null ? wheelHoverIndex : currentRoundIndex) + 1 }} / {{ userMessages.length }}</span>
               </div>
               <div class="session-round-picker-list" v-if="hoveredRoundEntry">
@@ -1782,7 +1975,7 @@ const SessionsPage = {
                         :class="message._metaOpen ? 'rotate-90' : ''">
                     <i data-lucide="chevron-right" class="w-3 h-3"></i>
                   </span>
-                  {{ t('sessions.systemContext') || 'System context' }}
+                  {{ t('sessions.systemContext') }}
                 </button>
               </div>
               <div v-if="message._metaOpen && showUserMetaLine(message)" class="w-full flex justify-center">
@@ -1803,8 +1996,8 @@ const SessionsPage = {
                 <span v-if="message.chat_command"
                       class="ml-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-mono shrink-0"
                       :title="message.chat_command.kind === 'prompt'
-                        ? (t('sessions.promptCommandTip') || 'Prompt command — expanded and sent to the model')
-                        : (t('sessions.chatCommandTip') || 'Chat command — answered locally, no LLM run')">
+                        ? t('sessions.promptCommandTip')
+                        : t('sessions.chatCommandTip')">
                   <i :data-lucide="message.chat_command.kind === 'prompt' ? 'sparkles' : 'terminal-square'" class="w-3 h-3"></i>/{{ message.chat_command.name }}
                 </span>
                 <!-- Per-round display override: force this round flat (all
@@ -1813,7 +2006,7 @@ const SessionsPage = {
                 <button v-if="planAt(index).round && planAt(index).round.hasFold"
                         @click="toggleRoundFlat(index)"
                         class="ml-0.5 inline-flex items-center rounded p-0.5 text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
-                        :title="planAt(index).round.override ? (t('sessions.roundFollowGlobal') || 'Follow global display mode') : (t('sessions.roundShowProcess') || 'Show this round’s process')"
+                        :title="planAt(index).round.override ? t('sessions.roundFollowGlobal') : t('sessions.roundShowProcess')"
                         :aria-pressed="planAt(index).round.override ? 'true' : 'false'">
                   <i :data-lucide="planAt(index).round.override ? 'eye-off' : 'eye'" class="w-3.5 h-3.5"></i>
                 </button>
@@ -1825,7 +2018,7 @@ const SessionsPage = {
               <div v-if="planAt(index).foldRow" :class="msgWidthClass(message)">
                 <button @click="toggleFoldSeg(index)"
                         class="-ml-1 inline-flex items-center gap-1 px-1 py-0.5 rounded cursor-pointer select-none text-[11px] text-gray-400 dark:text-gray-400 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors max-w-full"
-                        :title="planAt(index).segOpen ? (t('sessions.collapseProcess') || 'Collapse process') : (t('sessions.expandProcess') || 'Expand process')"
+                        :title="planAt(index).segOpen ? t('sessions.collapseProcess') : t('sessions.expandProcess')"
                         :aria-expanded="planAt(index).segOpen ? 'true' : 'false'">
                   <!-- Rotate a WRAPPER, not the <i> (lucide swaps it for an svg). -->
                   <span class="inline-flex items-center transition-transform duration-150 shrink-0"
@@ -1861,7 +2054,7 @@ const SessionsPage = {
                     <button @click="message._metaOpen = !message._metaOpen"
                             class="inline-flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors">
                       <i data-lucide="sparkles" class="w-3 h-3"></i>
-                      {{ t('sessions.skillAuthoring') || '技能提炼任务' }}
+                      {{ t('sessions.skillAuthoring') }}
                       <span class="inline-flex items-center transition-transform duration-150"
                             :class="message._metaOpen ? 'rotate-180' : ''">
                         <i data-lucide="chevron-down" class="w-3 h-3"></i>
@@ -1878,11 +2071,11 @@ const SessionsPage = {
                       <div class="flex items-center justify-between px-3 py-1.5 bg-primary/5 dark:bg-primary/10 border-b border-primary/20">
                         <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-primary">
                           <i data-lucide="pencil-line" class="w-3 h-3"></i>
-                          {{ t('sessions.editingLabel') || 'Editing message' }}
+                          {{ t('sessions.editingLabel') }}
                         </span>
                         <button @click="cancelEditMessage"
                                 class="${UiClasses.copyBtn}"
-                                :title="t('sessions.cancelEdit') || 'Cancel'">
+                                :title="t('sessions.cancelEdit')">
                           <i data-lucide="x" class="w-3.5 h-3.5"></i>
                         </button>
                       </div>
@@ -1890,7 +2083,7 @@ const SessionsPage = {
                       <textarea
                         v-model="editingContent"
                         ref="editInput"
-                        :placeholder="t('sessions.editPlaceholder') || 'Edit your message...'"
+                        :placeholder="t('sessions.editPlaceholder')"
                         class="w-full px-3 py-2.5 text-sm bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none resize-none leading-relaxed"
                         style="min-height: 4rem"
                         rows="3"
@@ -1900,17 +2093,17 @@ const SessionsPage = {
                       <!-- Editor footer -->
                       <div class="flex items-center justify-between px-3 py-2 border-t border-gray-200/70 dark:border-gray-700/60 bg-white/60 dark:bg-gray-900/40">
                         <span class="text-[11px] text-gray-400 dark:text-gray-400 hidden sm:inline whitespace-nowrap">
-                          {{ t('sessions.editShortcutHint') || 'Enter to send · Esc to cancel' }}
+                          {{ t('sessions.editShortcutHint') }}
                         </span>
                         <div class="flex items-center gap-2 ml-auto shrink-0">
                           <button @click="cancelEditMessage"
                                   class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors">
-                            {{ t('sessions.cancelEdit') || 'Cancel' }}
+                            {{ t('sessions.cancelEdit') }}
                           </button>
                           <button @click="submitEditMessage"
                                   class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 bg-primary text-white rounded-lg hover:bg-primary-dark shadow-sm transition-colors">
                             <i data-lucide="send" class="w-3.5 h-3.5"></i>
-                            {{ t('sessions.saveMessage') || 'Save' }}
+                            {{ t('sessions.saveMessage') }}
                           </button>
                         </div>
                       </div>
@@ -1951,12 +2144,12 @@ const SessionsPage = {
                       <span v-if="timeLabel"
                             class="px-1 text-[11px] tabular-nums text-gray-400/90 dark:text-gray-400 select-none"
                             :title="timeTitle">{{ timeLabel }}</span>
-                      <button @click="copyMessage(message)" class="${UiClasses.copyBtn}" :title="t('common.copy') || 'Copy'">
+                      <button @click="copyMessage(message)" class="${UiClasses.copyBtn}" :title="t('common.copy')">
                         <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                       </button>
                       <button v-if="isLatestUserMessage(message)" @click="startEditMessage(message)"
                               class="${UiClasses.copyBtn}"
-                              :title="t('sessions.editMessage') || 'Edit'">
+                              :title="t('sessions.editMessage')">
                         <i data-lucide="pencil" class="w-3 h-3"></i>
                       </button>
                     </div>
@@ -1979,7 +2172,7 @@ const SessionsPage = {
                     :tool-args="getToolArgsForToolMsg(message)"
                     :result="message.content || ''"
                     :status="getToolResultStatus(message)"
-                    :error-reason="getToolErrorReason(message)">
+                    :error-reason="message.error_reason || ''">
                   </tool-call-card>
                 </div>
                 <div v-else-if="message.role === 'tool'" class="hidden"></div>
@@ -2041,9 +2234,10 @@ const SessionsPage = {
                         v-else
                         :tool-name="getToolName(tc)"
                         :tool-args="getToolArgs(tc)"
-                        :result="getAttachedToolResult(tc)"
+                        :task-title="taskTitles.get(tc.id)"
+                        :result="findToolResultFor(tc)?.content || ''"
                         :status="getAttachedToolStatus(tc)"
-                        :error-reason="getAttachedToolErrorReason(tc)"
+                        :error-reason="findToolResultFor(tc)?.error_reason || ''"
                         :live-output="tc?._liveOutput || ''">
                       </tool-call-card>
                     </div>
@@ -2077,7 +2271,7 @@ const SessionsPage = {
                       <i data-lucide="alert-circle" class="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5"></i>
                       <div class="min-w-0 flex-1">
                         <div class="text-xs font-medium text-red-600 dark:text-red-400 mb-1">
-                          {{ t('sessions.statusError') || 'Error' }}
+                          {{ t('sessions.statusError') }}
                         </div>
                         <div class="text-sm text-red-700 dark:text-red-300 whitespace-pre-wrap break-words">
                           {{ displayErrorText(message) }}
@@ -2089,9 +2283,9 @@ const SessionsPage = {
                                        bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300
                                        hover:bg-red-200 dark:hover:bg-red-900/60
                                        disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                                :title="canRetryError(message) ? (t('common.retry') || 'Retry') : (t('sessions.retryUnavailable') || 'Retry only available for the latest live failure')">
+                                :title="canRetryError(message) ? t('common.retry') : t('sessions.retryUnavailable')">
                           <i data-lucide="refresh-cw" class="w-3 h-3"></i>
-                          {{ t('common.retry') || 'Retry' }}
+                          {{ t('common.retry') }}
                         </button>
                       </div>
                     </div>
@@ -2143,7 +2337,7 @@ const SessionsPage = {
                   <span v-if="timeLabel"
                         class="px-1 text-[11px] tabular-nums text-gray-400 dark:text-gray-400 select-none"
                         :title="timeTitle">{{ timeLabel }}</span>
-                  <button @click="copyRound(index)" class="${UiClasses.copyBtn}" :title="t('sessions.copyRound') || 'Copy round'">
+                  <button @click="copyRound(index)" class="${UiClasses.copyBtn}" :title="t('sessions.copyRound')">
                     <i :data-lucide="message._copied ? 'check' : 'copy'" class="w-3 h-3"></i>
                   </button>
                   <!-- Per-round consumption pills (tokens + wall-clock),
@@ -2156,8 +2350,8 @@ const SessionsPage = {
                                text-[11px] text-gray-400 dark:text-gray-400
                                select-none cursor-default"
                         :title="stats.estimated
-                                  ? (t('sessions.roundStatsEstimated') || 'Relay reported no usage; context estimate')
-                                  : (t('sessions.roundStatsTitle') || 'Tokens and wall-clock time for this round')">
+                                  ? t('sessions.roundStatsEstimated')
+                                  : t('sessions.roundStatsTitle')">
                     <i data-lucide="database" class="w-3 h-3 opacity-70"></i>
                     <span>Tokens:</span>
                     <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ stats.estimated ? '≈' : '' }}{{ (stats.input + stats.output).toLocaleString() }}</span>
@@ -2168,8 +2362,8 @@ const SessionsPage = {
                                 text-gray-800 dark:text-gray-100 text-xs p-3 opacity-0 group-hover:opacity-100
                                 transition-opacity pointer-events-none z-50 shadow-xl">
                       <div class="flex items-center justify-between mb-2">
-                        <span class="font-semibold">{{ t('sessions.tokenBreakdown') || 'Token breakdown' }}</span>
-                        <span class="opacity-70">{{ t('sessions.totalLabel') || 'Total' }}
+                        <span class="font-semibold">{{ t('sessions.tokenBreakdown') }}</span>
+                        <span class="opacity-70">{{ t('sessions.totalLabel') }}
                           <span class="font-semibold text-gray-900 dark:text-white tabular-nums ml-1">{{ stats.estimated ? '≈' : '' }}{{ (stats.input + stats.output).toLocaleString() }}</span>
                         </span>
                       </div>
@@ -2178,15 +2372,15 @@ const SessionsPage = {
                         <span class="font-semibold tabular-nums">{{ stats.input.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
-                        <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-mint-500"></span>{{ t('sessions.cacheHit') || 'Cache hit' }}</span>
+                        <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-mint-500"></span>{{ t('sessions.cacheHit') }}</span>
                         <span class="tabular-nums">{{ stats.cacheRead.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
-                        <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-red-400"></span>{{ t('sessions.cacheMiss') || 'Cache miss' }}</span>
+                        <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-red-400"></span>{{ t('sessions.cacheMiss') }}</span>
                         <span class="tabular-nums">{{ stats.cacheMiss.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
-                        <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-sun-400"></span>{{ t('sessions.cacheWrite') || 'Cache write' }}</span>
+                        <span class="flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-[2px] bg-sun-400"></span>{{ t('sessions.cacheWrite') }}</span>
                         <span class="tabular-nums">{{ stats.cacheCreation.toLocaleString() }}</span>
                       </div>
                       <div class="border-t border-gray-200 dark:border-gray-700/60 my-1.5"></div>
@@ -2195,11 +2389,11 @@ const SessionsPage = {
                         <span class="font-semibold tabular-nums">{{ stats.output.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
-                        <span>{{ t('sessions.thinkingPart') || 'Thinking' }}</span>
+                        <span>{{ t('sessions.thinkingPart') }}</span>
                         <span class="tabular-nums">{{ stats.reasoning.toLocaleString() }}</span>
                       </div>
                       <div class="flex items-center justify-between py-0.5 pl-4 opacity-90">
-                        <span>{{ t('sessions.replyPart') || 'Reply' }}</span>
+                        <span>{{ t('sessions.replyPart') }}</span>
                         <span class="tabular-nums">{{ Math.max(0, stats.output - stats.reasoning).toLocaleString() }}</span>
                       </div>
                       <div class="border-t border-gray-200 dark:border-gray-700/60 my-1.5"></div>
@@ -2213,9 +2407,9 @@ const SessionsPage = {
                         <div class="h-full bg-red-400 flex-1"></div>
                       </div>
                       <div class="flex items-center gap-3 mt-1.5 opacity-80">
-                        <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[2px] bg-mint-500"></span>{{ t('sessions.legendHit') || 'Hit' }}</span>
-                        <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[2px] bg-sun-400"></span>{{ t('sessions.legendWrite') || 'Write' }}</span>
-                        <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[2px] bg-red-400"></span>{{ t('sessions.legendMiss') || 'Miss' }}</span>
+                        <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[2px] bg-mint-500"></span>{{ t('sessions.legendHit') }}</span>
+                        <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[2px] bg-sun-400"></span>{{ t('sessions.legendWrite') }}</span>
+                        <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[2px] bg-red-400"></span>{{ t('sessions.legendMiss') }}</span>
                       </div>
                     </div>
                   </span>
@@ -2223,9 +2417,9 @@ const SessionsPage = {
                         class="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full
                                text-[11px] text-gray-400 dark:text-gray-400
                                select-none cursor-default"
-                        :title="t('sessions.roundStatsTitle') || 'Tokens and wall-clock time for this round'">
+                        :title="t('sessions.roundStatsTitle')">
                     <i data-lucide="clock" class="w-3 h-3 opacity-70"></i>
-                    <span>{{ t('sessions.durationLabel') || 'Duration:' }}</span>
+                    <span>{{ t('sessions.durationLabel') }}</span>
                     <span class="font-medium tabular-nums text-gray-500 dark:text-gray-400">{{ formatDuration(stats.seconds) }}</span>
                   </span>
                 
@@ -2295,22 +2489,22 @@ const SessionsPage = {
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2 text-sm">
               <i data-lucide="shield-alert" class="w-4 h-4 text-sun-600 dark:text-sun-400"></i>
-              <span class="text-sun-800 dark:text-sun-200 font-medium">{{ t('common.toolConfirm') || 'Tool Execution Required' }}</span>
+              <span class="text-sun-800 dark:text-sun-200 font-medium">{{ t('common.toolConfirm') }}</span>
             </div>
             <div class="flex items-center gap-2">
               <button @click="rejectTools"
                       class="px-3 py-1.5 text-xs font-medium bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors">
-                {{ t('common.reject') || 'Reject' }}
+                {{ t('common.reject') }}
               </button>
               <button @click="approveTools"
                       class="px-3 py-1.5 text-xs font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors">
-                {{ t('common.approve') || 'Allow Once' }}
+                {{ t('common.approve') }}
               </button>
               <button v-if="pendingGrantable"
                       @click="approveToolsAlways"
                       class="px-3 py-1.5 text-xs font-medium bg-sun-100 text-sun-900 rounded-lg hover:bg-sun-200 transition-colors"
-                      :title="t('common.approveAlwaysTip') || 'Allow for this session'">
-                {{ t('common.approveAlways') || 'Allow for Session' }}
+                      :title="t('common.approveAlwaysTip')">
+                {{ t('common.approveAlways') }}
               </button>
               <!-- Folder grant (v1.16): file-op approvals are non-grantable by
                    tool name, so this is the only "always allow" that can
@@ -2318,14 +2512,14 @@ const SessionsPage = {
               <button v-if="pendingFolderGrant"
                       @click="approveToolsFolder"
                       class="px-3 py-1.5 text-xs font-medium bg-sun-700 text-white rounded-lg hover:bg-sun-800 transition-colors"
-                      :title="(t('common.approveFolderTip') || 'Allow every operation under this folder for the session') + ': ' + pendingFolderGrant">
-                {{ t('common.approveFolder') || 'Allow Folder' }}
+                      :title="t('common.approveFolderTip') + ': ' + pendingFolderGrant">
+                {{ t('common.approveFolder') }}
               </button>
             </div>
           </div>
           <div class="mt-1.5 text-xs text-sun-700 dark:text-sun-300">
-            <span v-for="(t, i) in pendingTools" :key="t.id">
-              {{ i > 0 ? ', ' : '' }}{{ t.name || t.id }}
+            <span v-for="(tool, i) in pendingTools" :key="tool.id" :title="tool.name">
+              {{ i > 0 ? ' · ' : '' }}{{ pendingToolLabel(tool) }}
             </span>
           </div>
         </div>
@@ -2340,11 +2534,11 @@ const SessionsPage = {
           <div class="flex items-center gap-2 pl-4 pr-3 py-1.5">
             <button type="button" :aria-expanded="changesPanelOpen" @click="changesPanelOpen = !changesPanelOpen"
                     class="flex-1 min-w-0 flex items-center gap-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors select-none"
-                    :title="changesPanelOpen ? (t('sessions.collapseChanges') || 'Collapse file changes') : (t('sessions.expandChanges') || 'Expand file changes')">
+                    :title="changesPanelOpen ? t('sessions.collapseChanges') : t('sessions.expandChanges')">
               <i :data-lucide="changesPanelOpen ? 'chevron-down' : 'chevron-right'" class="w-3.5 h-3.5 shrink-0"></i>
               <i data-lucide="git-compare-arrows" class="w-3.5 h-3.5 shrink-0 text-gray-400 dark:text-gray-400"></i>
               <span class="tabular-nums">{{ flatChangedFiles.length }}</span>
-              <span>{{ t('sessions.filesChanged') || 'files' }}</span>
+              <span>{{ t('sessions.filesChanged') }}</span>
             </button>
             <!-- Batch actions: Keep (accept, drop log + snapshots) / Undo
                  (revert everything to before the conversation). Both allowed
@@ -2354,14 +2548,14 @@ const SessionsPage = {
               <button type="button" @click="acceptChanges"
                       :disabled="changesBusy"
                       class="px-2.5 py-1 rounded-md text-xs font-medium bg-primary text-white hover:bg-primary-dark disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                      :title="t('sessions.keepChangesTip') || 'Keep the changes (no longer revertible)'">
-                {{ t('sessions.keepChanges') || 'Keep' }}
+                      :title="t('sessions.keepChangesTip')">
+                {{ t('sessions.keepChanges') }}
               </button>
               <button type="button" @click="revertAllChanges"
                       :disabled="changesBusy || !hasRevertibleChanges"
                       class="px-2.5 py-1 rounded-md text-xs font-medium border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                      :title="t('sessions.undoChangesTip') || 'Revert everything to before the conversation'">
-                {{ t('sessions.undoChanges') || 'Undo' }}
+                      :title="t('sessions.undoChangesTip')">
+                {{ t('sessions.undoChanges') }}
               </button>
             </div>
           </div>
@@ -2389,15 +2583,15 @@ const SessionsPage = {
                      available; Undo needs a revert source. -->
                 <button type="button" @click="keepOne(f.path)" :disabled="changesBusy"
                         class="p-0.5 rounded text-gray-400 hover:text-mint-600 hover:bg-mint-50 dark:hover:bg-mint-900/20 transition-colors flex-shrink-0"
-                        :title="t('sessions.keepFileBtn') || 'Keep this file'">
+                        :title="t('sessions.keepFileBtn')">
                   <i data-lucide="check" class="w-3 h-3"></i>
                 </button>
                 <button v-if="f.revertible" type="button" @click="undoOne(f.path)" :disabled="changesBusy"
                         class="p-0.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors flex-shrink-0"
-                        :title="t('sessions.revertFileBtn') || 'Revert this file'">
+                        :title="t('sessions.revertFileBtn')">
                   <i data-lucide="rotate-ccw" class="w-3 h-3"></i>
                 </button>
-                <span v-else class="w-4 flex-shrink-0" :title="t('sessions.revertUnavailable') || 'Not revertible (snapshot expired)'"></span>
+                <span v-else class="w-4 flex-shrink-0" :title="t('sessions.revertUnavailable')"></span>
               </div>
             </div>
           </div>
@@ -2426,12 +2620,12 @@ ${SESSION_TOOLBAR_SNIPPET}
                    :class="ci === slashSelectedIndex ? 'bg-primary/10' : 'hover:bg-gray-100 dark:hover:bg-gray-700/60'">
                 <span class="font-mono text-primary shrink-0">/{{ cmd.name }}</span>
                 <span v-if="cmd.kind === 'prompt'"
-                      class="shrink-0 px-1 rounded bg-sun-100 dark:bg-sun-900/40 text-sun-600 dark:text-sun-400 text-[10px]">{{ t('sessions.promptCommandBadge') || 'prompt' }}</span>
+                      class="shrink-0 px-1 rounded bg-sun-100 dark:bg-sun-900/40 text-sun-600 dark:text-sun-400 text-[10px]">{{ t('sessions.promptCommandBadge') }}</span>
                 <span class="truncate text-gray-500 dark:text-gray-400 min-w-0">{{ cmd.description }}</span>
               </div>
             </div>
             <div class="px-3 py-1 border-t border-gray-100 dark:border-gray-700 text-[10px] text-gray-400 dark:text-gray-400">
-              {{ t('sessions.slashPopupHint') || 'Enter/Tab to complete · Esc to dismiss' }}
+              {{ t('sessions.slashPopupHint') }}
             </div>
           </div>
           <!-- Image routing badge (three-state capability routing) -->
@@ -2452,7 +2646,7 @@ ${SESSION_TOOLBAR_SNIPPET}
             <i data-lucide="eye" class="w-3.5 h-3.5 mt-0.5 shrink-0"></i>
             <span class="flex-1">{{ visionNotice.message }}</span>
             <button @click="visionNotice = null" class="shrink-0 text-primary-400 hover:text-primary-600 dark:hover:text-primary-200"
-                    :title="t('common.close') || 'Close'">
+                    :title="t('common.close')">
               <i data-lucide="x" class="w-3.5 h-3.5"></i>
             </button>
           </div>
@@ -2464,31 +2658,31 @@ ${SESSION_TOOLBAR_SNIPPET}
                    :src="att._previewUrl"
                    @click.stop="openImagePreview(att)"
                    class="w-8 h-8 rounded object-cover cursor-zoom-in hover:opacity-80 transition-opacity"
-                   :title="t('sessions.previewImage') || 'Preview image'">
+                   :title="t('sessions.previewImage')">
               <i v-else data-lucide="file-text" class="w-4 h-4 text-primary shrink-0"></i>
               <span class="max-w-[130px] truncate">{{ att.name }}</span>
               <span class="text-gray-400 dark:text-gray-400 shrink-0">{{ formatBytes(att.size) }}</span>
               <button @click="removePendingAttachment(i)"
                       class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 shrink-0"
-                      :title="t('common.remove') || 'Remove'">
+                      :title="t('common.remove')">
                 <i data-lucide="x" class="w-3.5 h-3.5"></i>
               </button>
             </div>
             <div v-if="isUploadingAttachment" class="inline-flex items-center gap-2 px-2 py-1 rounded-lg bg-gray-100 dark:bg-gray-700 text-xs text-gray-500">
               <span class="inline-block w-3.5 h-3.5 border-2 border-primary border-t-transparent rounded-full animate-spin"></span>
-              {{ t('sessions.uploading') || 'Uploading...' }}
+              {{ t('sessions.uploading') }}
             </div>
           </div>
           <div class="flex gap-2 items-end">
             <button @click="toggleSlashPopup"
                     class="flex items-center justify-center w-8 h-8 mb-1 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors flex-shrink-0"
                     :class="{ 'bg-primary/10 text-primary dark:text-primary': slashPopupVisible }"
-                    :title="t('sessions.insertCommand') || 'Insert command'">
+                    :title="t('sessions.insertCommand')">
               <i data-lucide="slash" class="w-4 h-4"></i>
             </button>
             <button @click="$refs.attachInput.click()"
                     class="flex items-center justify-center w-8 h-8 mb-1 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors flex-shrink-0"
-                    :title="t('sessions.attachFiles') || 'Attach files'">
+                    :title="t('sessions.attachFiles')">
               <i data-lucide="paperclip" class="w-4 h-4"></i>
             </button>
             <input ref="attachInput" type="file" multiple class="hidden" @change="handleFileSelect">
@@ -2503,7 +2697,7 @@ ${SESSION_TOOLBAR_SNIPPET}
                    @input="onComposerInput"
                    @paste="handlePaste"
                    @keydown="onComposerKeydown"></textarea>
-            <button @click="sendMessage"
+            <button @click="sendMessage" :title="t('sessions.sendMessage')"
                     class="flex items-center justify-center w-10 h-10 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors flex-shrink-0">
               <i data-lucide="send" class="w-4 h-4"></i>
             </button>
@@ -2529,7 +2723,7 @@ ${SESSION_TOOLBAR_SNIPPET}
            class="session-info-panel flex-shrink-0 w-72 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 transition-all duration-300 z-50">
         <div class="session-info-panel-header flex items-center justify-between px-4 h-12 border-b border-gray-200 dark:border-gray-700">
           <h3 class="font-medium text-gray-900 dark:text-white text-sm">{{ t('sessions.sessionInfo') }}</h3>
-          <button @click="toggleRightSidebar"
+          <button @click="toggleRightSidebar" :title="t('common.close')"
                   class="flex items-center justify-center w-6 h-6 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
             <i data-lucide="x" class="w-4 h-4 text-gray-500 dark:text-gray-400"></i>
           </button>
@@ -2544,20 +2738,20 @@ ${SESSION_TOOLBAR_SNIPPET}
             </div>
             <div class="${UiClasses.panelBody}">
               <div class="${UiClasses.statRow}">
-                <span class="${UiClasses.statLabel}">{{ t('sessions.rounds') || 'Rounds' }}</span>
+                <span class="${UiClasses.statLabel}">{{ t('sessions.rounds') }}</span>
                 <span class="${UiClasses.statValue}">{{ userMessages.length }}</span>
               </div>
               <div class="${UiClasses.statRow}">
-                <span class="${UiClasses.statLabel}">{{ t('sessions.apiCalls') || 'API Calls' }}</span>
+                <span class="${UiClasses.statLabel}">{{ t('sessions.apiCalls') }}</span>
                 <span class="${UiClasses.statValue}">{{ sessionStats.apiCalls || 0 }}</span>
               </div>
               <div class="${UiClasses.statRow}">
-                <span class="${UiClasses.statLabel}">{{ t('sessions.toolCalls') || 'Tool Calls' }}</span>
+                <span class="${UiClasses.statLabel}">{{ t('sessions.toolCalls') }}</span>
                 <span class="${UiClasses.statValue}">
                   {{ sessionStats.toolCallsCount || 0 }}
                   <span v-if="sessionStats.toolErrorsCount > 0"
                         class="ml-1 text-xs px-1 py-0.5 rounded bg-sun-100 dark:bg-sun-900/50 text-sun-700 dark:text-sun-300">
-                    {{ sessionStats.toolErrorsCount }} {{ t('sessions.errors') || 'errors' }}
+                    {{ sessionStats.toolErrorsCount }} {{ t('sessions.errors') }}
                   </span>
                 </span>
               </div>
@@ -2660,30 +2854,14 @@ ${SESSION_TOOLBAR_SNIPPET}
       </div>
 
       <!-- Directory picker modal -->
-      <directory-picker-modal :model-value="showDirPicker"
-                              :title="t('sessions.selectWorkspace') || 'Select working directory'"
-                              :roots="dirPicker.roots.filter(x => x.label)"
-                              :path="dirPicker.path"
-                              :path-input="dirPicker.pathInput"
-                              :parent-path="dirPicker.parent"
-                              :entries="dirPickerEntries"
-                              :loading="dirPicker.loading"
-                              :error="dirPicker.error"
-                              :selected="dirPicker.selected"
-                              :show-files="false"
-                              :empty-text="t('sessions.noSubdirs') || 'No subdirectories'"
-                              :confirm-label="t('sessions.useThisDir') || 'Use this folder'"
-                              double-click-browse
-                              @update:model-value="closeDirPicker"
-                              @update:path-input="dirPicker.pathInput = $event"
-                              @browse="browseDir($event)"
-                              @go-up="goDirUp"
-                              @select="dirPicker.selected = $event"
-                              @confirm="confirmDirPicker">
+      <directory-picker-modal v-if="showDirPicker && activeSession" :title="t('sessions.selectWorkspace')"
+                              :start-path="workspaceDisplayPath" :session-id="activeSession.id" double-click-browse
+                              :confirm-label="t('sessions.useThisDir')" :busy="workspaceSaving"
+                              @close="showDirPicker = false" @confirm="confirmDirPicker">
         <template #footer-left>
-          <button @click="clearWorkspace"
+          <button @click="confirmDirPicker(null)" :disabled="workspaceSaving"
                   class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">
-            {{ t('sessions.resetWorkspace') || 'Reset to default' }}
+            {{ t('sessions.resetWorkspace') }}
           </button>
         </template>
       </directory-picker-modal>
@@ -2709,12 +2887,12 @@ ${SESSION_TOOLBAR_SNIPPET}
                  target="_blank"
                  rel="noopener"
                  class="p-1.5 rounded hover:bg-white/15 text-gray-300 hover:text-white transition-colors"
-                 :title="t('common.openInNewTab') || 'Open in new tab'">
+                 :title="t('common.openInNewTab')">
                 <i data-lucide="external-link" class="w-4 h-4"></i>
               </a>
               <button @click="closeImagePreview"
                       class="p-1.5 rounded hover:bg-white/15 text-gray-300 hover:text-white transition-colors"
-                      :title="t('common.close') || 'Close'">
+                      :title="t('common.close')">
                 <i data-lucide="x" class="w-5 h-5"></i>
               </button>
             </div>
@@ -2737,7 +2915,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // click to reopen). Only the drag-resized sizes are kept.
       fmTreeOpen: false,
       fmTreeH: Math.max(120, Number(localStorage.getItem('boarui.fm.treeH')) || 260),
-      fmViewerOpen: false,
+      fmViewerOpen: false, fmHasEdits: false,
       fmViewerW: Math.max(320, Number(localStorage.getItem('boarui.fm.viewerW')) || 560),
       toolbarCompact: false,
       isMobile: window.innerWidth < 1024,
@@ -2753,6 +2931,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       selectMode: false, chatQuery: '',
       selectedSessionIds: {},
       sessions: [],
+      sessionRemainder: 0, sessionListVersion: 0, sessionListReady: false,
+      searchPage: null, searchVersion: 0, searchBusy: false,
       messages: [],
       // IDs currently being deleted locally — skip reload/auto-select races
       _pendingDeleteIds: null,
@@ -2820,16 +3000,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         createdAt: '', updatedAt: '', sessionId: '' },
 
       showDirPicker: false,
-      dirPicker: {
-        roots: [],
-        path: '',
-        pathInput: '',
-        parent: null,
-        entries: [],
-        selected: '',
-        loading: false,
-        error: '',
-      },
+      workspaceSaving: false,
       // Thinking system (server authoritative, loaded from session on open)
       thinkingMode: 'none',
       // Effective thinking mapping for the selected model (provider wire shape,
@@ -2972,9 +3143,9 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Label for the three-state image-routing badge (P5 observability).
     visionRouteLabel() {
       const map = {
-        native: this.t('sessions.visionRouteNative') || 'Images: native vision',
-        vision_sidecar: this.t('sessions.visionRouteSidecar') || 'Images: vision sidecar',
-        text_only: this.t('sessions.visionRouteTextOnly') || 'Images: omitted (text-only model)',
+        native: this.t('sessions.visionRouteNative'),
+        vision_sidecar: this.t('sessions.visionRouteSidecar'),
+        text_only: this.t('sessions.visionRouteTextOnly'),
       };
       return map[this.visionRoute] || '';
     },
@@ -3038,14 +3209,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       return '';
     },
 
-    dirPickerEntries() {
-      return (this.dirPicker.entries || []).map((e) => ({
-        path: e.path,
-        name: e.name,
-        is_dir: e.type === 'dir',
-      }));
-    },
-
     sidebarClasses() {
       if (this.isMobile) {
         return [
@@ -3073,12 +3236,18 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     // Keep date parsing and row labels out of the search and streaming paths.
+    remoteQuery() {
+      return this.sessionRemainder && !this.selectMode ? this.chatQuery.trim() : '';
+    },
+    moreSessions() {
+      return this.remoteQuery ? this.searchPage?.hasMore : this.sessionRemainder > 0;
+    },
     sessionRows() {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       const yesterday = new Date(today);
       yesterday.setDate(today.getDate() - 1);
-      return this.sessions.map(session => {
+      return (this.searchPage?.sessions || this.sessions).map(session => {
         const date = Date.parse(session.updated_at || session.created_at);
         const group = session.isPinned ? 'pinned' : date >= today ? 'today' : date >= yesterday ? 'yesterday' : 'earlier';
         return { session, group, title: this.sessionTitleDisplay(session), badge: this.sourceBadge(session) };
@@ -3139,8 +3308,8 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     displayModeOptions() {
       return [
-        { v: 'detailed', l: this.t('sessions.displayDetailed') || 'Detailed', tip: this.t('sessions.displayDetailedTip') || '' },
-        { v: 'concise', l: this.t('sessions.displayConcise') || 'Concise', tip: this.t('sessions.displayConciseTip') || '' },
+        { v: 'detailed', l: this.t('sessions.displayDetailed'), tip: this.t('sessions.displayDetailedTip') },
+        { v: 'concise', l: this.t('sessions.displayConcise'), tip: this.t('sessions.displayConciseTip') },
       ];
     },
 
@@ -3196,6 +3365,24 @@ ${SESSION_TOOLBAR_SNIPPET}
         }
       }
       return { calls, results, latestResults, paired };
+    },
+
+    // Link later task updates to their title in this conversation. No task API
+    // calls, and no parsing of unrelated (potentially very large) tool results.
+    taskTitles() {
+      const titles = new Map(), byCall = new Map();
+      const { calls, results } = this.toolIndex;
+      for (const [id, call] of calls) {
+        if (!/^(task_|script_task_create)/.test(this.getToolName(call))) continue;
+        const args = parseToolData(this.getToolArgs(call));
+        const result = parseToolData(results.get(id)?.content);
+        const task = result?.task || result;
+        const taskId = task?.task_id || task?.sub_task_id || args?.task_id;
+        const title = task?.title || args?.title;
+        if (taskId && title) titles.set(taskId, title);
+        if (taskId && titles.has(taskId)) byCall.set(id, titles.get(taskId));
+      }
+      return byCall;
     },
 
     /**
@@ -3278,12 +3465,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       const { calls, latestResults } = this.toolIndex;
       const helpers = {
         isPairedTool: (m) => calls.has(m.tool_call_id),
-        toolName: (m) => m.tool_name || '',
+        toolName: (m) => canonicalToolName(m.tool_name, m.arguments),
         // Reuse the card's name resolver; normalize its '?'/'unknown' to ''
         // so a missing name never leaks into the fold-row label.
         attachedName: (tc) => {
           const name = this.getToolName(tc);
-          return name === '?' || name === 'unknown' ? '' : name;
+          return name === '?' || name === 'unknown' ? '' : canonicalToolName(name, this.getToolArgs(tc));
         },
         toolFailed: (m) => this.getToolResultStatus(m) !== 'success',
         attachedFailed: (tc) => {
@@ -3468,9 +3655,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (pct >= 40) return 'bg-primary-500';
       return 'bg-mint-500';
     },
-    contextDetail() {
-      return `${this.formatTokens(this.sessionStats.contextUsage || 0)} / ${this.contextLimitFormatted} (${this.contextPercent}%)`;
-    },
     totalEstimatedTokens() {
       const te = this.sessionStats.tokenEstimates;
       return te && te.total ? te.total : 0;
@@ -3485,7 +3669,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     layerBreakdown() {
       const te = this.sessionStats.tokenEstimates;
       if (!te || !te.total) return [];
-      const i18n = window.i18n ? window.i18n.t.bind(window.i18n) : (k) => k;
+      const i18n = this.t;
       const fmt = (n) => this.formatTokensSmall(n || 0);
       const layers = [
         { key: 'system',   label: i18n('sessions.contextSystem'),   tokens: te.system || 0,     color: '#a78bfa' }, // purple
@@ -3503,7 +3687,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       const total = this.contextTotalTokens || 0;
       const residual = Math.max(0, total - sum);
       if (residual > 0) {
-        layers.push({ key: 'other', label: i18n('sessions.contextOther') || 'Other', tokens: residual, color: '#9ca3af' });
+        layers.push({ key: 'other', label: i18n('sessions.contextOther'), tokens: residual, color: '#9ca3af' });
       }
       const denom = total || 1;
       const pct = (n) => Math.round((n || 0) / denom * 100);
@@ -3784,7 +3968,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     this._onStreamError = (sessionId, error, runId) => {
       this._flushMessageMutationsNow();
       this._clearRunTimeout();
-      const errText = error || this.t('sessions.llmError') || 'Run encountered an error';
+      const errText = error || this.t('sessions.llmError');
       const stamp = () => {
         // Terminal failure always ends local running — even if this session is not focused.
         this._forceSessionIdle(sessionId, runId, { error: true });
@@ -3851,13 +4035,11 @@ ${SESSION_TOOLBAR_SNIPPET}
           ? source : null;
       if (source === 'vision_sidecar') {
         this.visionNotice = {
-          message: this.t('sessions.visionSidecar') ||
-            'Image analyzed by the vision model; text is handled by the current model.',
+          message: this.t('sessions.visionSidecar'),
         };
       } else if (source === 'text_only') {
         this.visionNotice = {
-          message: this.t('sessions.visionTextOnly') ||
-            'Current model is text-only and no vision model is configured; images were replaced by readable-path notes.',
+          message: this.t('sessions.visionTextOnly'),
         };
       }
     };
@@ -3866,8 +4048,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     this._onVisionDowngrade = (sessionId, info) => {
       if (!sessionId || sessionId !== this.activeSession?.id) return;
       this.visionNotice = {
-        message: this.t('sessions.visionDowngrade') ||
-          'Current model does not support images; image blocks were omitted for this request.',
+        message: this.t('sessions.visionDowngrade'),
       };
     };
 
@@ -4076,19 +4257,17 @@ ${SESSION_TOOLBAR_SNIPPET}
             const existing = tcId && this.messages.find(m => m.role === 'tool' && m.tool_call_id === tcId);
             if (existing) {
               if (tr.file_change) existing.file_change = tr.file_change;
-              if (tr.content && (!existing.content || existing.content.length < tr.content.length)) {
-                existing.content = tr.content;
-                existing.is_error = !!tr.is_error;
-                if (tr.error_kind) existing.error_kind = tr.error_kind;
-                if (tr.error_reason) existing.error_reason = tr.error_reason;
-              }
+              if (tr.content && (!existing.content || existing.content.length < tr.content.length)) existing.content = tr.content;
+              if (tr.is_error) existing.is_error = true;
+              if (tr.error_kind) existing.error_kind = tr.error_kind;
+              if (tr.error_reason || tr.error) existing.error_reason = tr.error_reason || tr.error;
               continue;
             }
             const args = tr.arguments || (tr.command ? { command: tr.command } : null);
             this.messages.push({
               id: tcId || `tool_result_${this._activeRunId || 'unknown'}_${resultIndex}`,
               role: 'tool',
-              content: tr.content || (tr.is_error ? (tr.error || 'Tool error') : ''),
+              content: tr.content || (tr.is_error && tr.error) || '',
               timestamp: new Date().toISOString(),
               tool_call_id: tcId,
               tool_name: tr.name || '',
@@ -4170,7 +4349,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         return;
       }
       this.sessions = this.sessions.filter(s => s.id !== sessionId);
-      if (this.activeSession?.id === sessionId) {
+      if (this.activeSession?.id === sessionId && this.canLeaveFiles()) {
         this.activeSession = null;
         this.messages = [];
         this._suppressAutoSelect = true;
@@ -4182,7 +4361,8 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Creation broadcasts update the list without taking focus from a draft.
     this._onSessionCreated = (payload) => {
       const raw = payload?.data || payload || {};
-      const session = this._mapServerSession(raw);
+      const session = window.BoarAiStore.api.mapSession(raw, this.currentAgentName);
+      if (session?.source === 'skill_authoring') return;
       if (!session?.id) {
         this.loadSessions();
         return;
@@ -4363,9 +4543,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       window.BoarAiStore._onSessionUpdated = this._onSessionUpdated;
       window.BoarAiStore._onSessionRunStatus = this._onSessionRunStatus;
       // After WS drop/reconnect: re-bind stream + pull messages so tool cards leave "running"
-      this._onWsReconnectedStore = () => {
-        this._onWsReconnected();
-      };
+      this._onWsReconnectedStore = this._onWsReconnected;
       window.BoarAiStore.onWsReconnected = this._onWsReconnectedStore;
     }
     
@@ -4393,8 +4571,9 @@ ${SESSION_TOOLBAR_SNIPPET}
   },
   
   watch: {
+    remoteQuery: 'queueSessionSearch',
     currentLanguage() {
-      for (const row of this.sessions) {
+      for (const row of this.sessions.concat(this.searchPage?.sessions || [])) {
         row.time = window.BoarAiStore.api._formatTime(row.updated_at || row.created_at);
       }
     },
@@ -4430,17 +4609,13 @@ ${SESSION_TOOLBAR_SNIPPET}
         }
         if (this._pendingDeleteIds && this._pendingDeleteIds.has(newId)) return;
         if (this.activeSession?.id === newId) return;
-        if (this.sessions.length > 0) {
-          const session = this.sessions.find(s => s.id === newId);
-          if (session) {
-            this.selectSession(session, false);
-          }
-        }
+        if (this.sessions.length) this.focusSessionById(newId);
       },
       immediate: false
     },
     activeSession(session, previous) {
       if (session?.id !== previous?.id) {
+        this.showDirPicker = false;
         this.slashPopupVisible = false;
         this.hoverImage = null;
         this.closeImagePreview();
@@ -4455,8 +4630,12 @@ ${SESSION_TOOLBAR_SNIPPET}
     }
   },
   
+  beforeRouteLeave() { return this.canLeaveFiles(); },
+  beforeRouteUpdate(to) { return to.params.id === this.activeSession?.id || this.canLeaveFiles(); },
+
   beforeUnmount() {
     this._leftSessions = true;
+    clearTimeout(this._sessionSearchTimer);
     if (this._toolbarRO) this._toolbarRO.disconnect();
     window.removeEventListener('resize', this.checkMobile);
     document.removeEventListener('keydown', this._closePopoversOnEsc);
@@ -5280,7 +5459,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     messageDisplayName(message) {
       if (message?.agent_name) return message.agent_name;
       if (this.activeSession?.agent_name) return this.activeSession.agent_name;
-      return this.t('sessions.assistantName') || 'Assistant';
+      return this.t('sessions.assistantName');
     },
 
     // Only the latest user message can be edited (backend enforces the same rule).
@@ -5363,7 +5542,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         await this._sendMessageToAPI(input, content, { skipUserBubble: true, reuseLastUser: true });
       } catch (error) {
         console.error('Failed to edit message:', error);
-        window.BoarAiStore.actions.error(this.t('notifications.sendMessageFailed') || 'Failed to edit message');
+        window.BoarAiStore.actions.error(this.t('notifications.sendMessageFailed'));
       } finally {
         this.sendGuard = false;
       }
@@ -5477,14 +5656,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       return title;
     },
 
-    // Which channel/adapter created this session. `webui` sessions get no
-    // badge (the common case); every other source shows the display name the
-    // adapter registered in the backend SourceRegistry (stashed into
-    // BoarAiStore.state.sourceNames by store.getSessions). Unknown/uninstalled
-    // sources fall back to the raw id — the WebUI hardcodes no channel names.
+    // Localize the built-in system source. `webui` sessions get no
+    // badge. External channels keep their registered display names.
     sourceBadge(session) {
       const source = String((session && session.source) || '').trim();
       if (!source || source === 'webui') return null;
+      if (source === 'system') return this.t('extensions.sourceSystem');
       const names = window.BoarAiStore?.state?.sourceNames || {};
       return names[source] || source;
     },
@@ -5519,6 +5696,18 @@ ${SESSION_TOOLBAR_SNIPPET}
     fmPersist() {
       localStorage.setItem('boarui.fm.treeH', String(this.fmTreeH));
       localStorage.setItem('boarui.fm.viewerW', String(this.fmViewerW));
+    },
+    // A collapsed keep-alive viewer still owns its unsaved drafts.
+    canLeaveFiles() {
+      if (!this.fmHasEdits) return true;
+      this.fmViewerOpen = true;
+      this.showDirPicker = false;
+      if (this.isMobile) this.sidebarExpanded = this.rightSidebarExpanded = false;
+      this.$nextTick(() => {
+        const viewer = this.$refs.fileViewer;
+        if (viewer) viewer.requestClose(viewer.editedTab);
+      });
+      return false;
     },
     fmToggleViewer() {
       this.fmViewerOpen = !this.fmViewerOpen;
@@ -5788,6 +5977,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     
     async confirmDelete(session, distill = false, forget = false) {
+      if (this.activeSession?.id === session.id && !this.canLeaveFiles()) return;
       if (forget && !window.confirm(this.t('learn.forgetDesc'))) return;
       const pending = this._pendingDeleteIds || new Set();
       pending.add(session.id);
@@ -5879,6 +6069,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (ids.length === 0) return;
 
       const idSet = new Set(ids);
+      if (idSet.has(this.activeSession?.id) && !this.canLeaveFiles()) return;
       // Mark all targets pending so session.deleted echoes don't thrash loadSessions
       this._pendingDeleteIds = new Set([...(this._pendingDeleteIds || []), ...ids]);
       
@@ -5918,6 +6109,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     
     selectSession(session, navigate = true) {
+      if (session.id !== this.activeSession?.id && !this.canLeaveFiles()) return;
       this._flushMessageMutationsNow();
       const prevId = this.activeSession?.id;
       lastComposerId = session.id;
@@ -6011,46 +6203,84 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (changed) this._sessionVersion++;
     },
     
-    async loadSessions() {
+    async fetchSessionPage(search, previous, offset) {
+      const limit = search || offset ? 50 : Math.max(50, Math.min(100, this.sessions.length));
+      const page = await window.BoarAiStore.api.getSessionPage({ search, offset, limit });
+      const rows = new Map(previous.map(row => [row.id, row]));
+      for (const row of page.sessions) {
+        if (this._pendingDeleteIds?.has(row.id)) continue;
+        if (row.hasError) this.sessionErrorIds[row.id] = true;
+        row.isRunning = !!this.runningSessionIds[row.id];
+        row.hasError = !!this.sessionErrorIds[row.id];
+        rows.set(row.id, row);
+      }
+      return { ...page, sessions: [...rows.values()] };
+    },
+
+    // Small lists filter locally. Larger lists search the entire inventory and
+    // keep their own cursor so clearing a query restores the browsed pages.
+    queueSessionSearch() {
+      clearTimeout(this._sessionSearchTimer);
+      this.searchVersion++;
+      this.searchPage = null;
+      this.searchBusy = !!this.remoteQuery;
+      if (this.searchBusy) this._sessionSearchTimer = setTimeout(() => this.searchSessions(), 200);
+    },
+    async searchSessions(append = false) {
+      const query = this.remoteQuery;
+      if (!query) return;
+      const version = ++this.searchVersion;
+      this.searchBusy = true;
+      try {
+        const prev = append && this.searchPage;
+        const page = await this.fetchSessionPage(query, prev?.sessions || [], prev?.next || 0);
+        if (version === this.searchVersion && query === this.remoteQuery && !this._leftSessions) this.searchPage = page;
+      } catch {
+        if (version === this.searchVersion && !this._leftSessions) window.BoarAiStore.actions.error(this.t('notifications.loadSessionsFailed'));
+      } finally {
+        if (version === this.searchVersion) this.searchBusy = false;
+      }
+    },
+
+    async focusSessionById(id) {
+      let row = this.sessions.find(s => s.id === id) || this.searchPage?.sessions.find(s => s.id === id);
+      if (!row && this.sessionRemainder) {
+        if (this.activeSession?.id === id) return;
+        const api = window.BoarAiStore.api;
+        try {
+          row = api.mapSession(await api.getSession(id, false));
+        } catch {
+          if (!this._leftSessions && this.$route.params.id === id) window.BoarAiStore.actions.error(this.t('notifications.loadSessionsFailed'));
+          return;
+        }
+      }
+      if (this._leftSessions || this.$route.params.id !== id || this._pendingDeleteIds?.has(id)) return;
+      if (row && this.activeSession?.id === id) Object.assign(this.activeSession, row);
+      else if (row) this.selectSession(row, false);
+      else if (this.activeSession?.id === id && this.canLeaveFiles()) {
+        this.activeSession = null;
+        this.messages = [];
+      }
+    },
+
+    async loadSessions(append = false) {
+      if (append && this.isLoadingSessions) return;
+      const version = ++this.sessionListVersion;
       this.isLoadingSessions = true;
       try {
-        const sessions = await window.BoarAiStore.api.getSessions();
-        let list = Array.isArray(sessions) ? sessions : [];
-        // Hide sessions still being deleted so we never auto-open a dying id
-        if (this._pendingDeleteIds && this._pendingDeleteIds.size > 0) {
-          list = list.filter(s => !this._pendingDeleteIds.has(s.id));
-        }
-        // Merge live UI flags: list replace must not wipe running / sticky error.
-        this.sessions = list.map((s) => {
-          const id = s.id;
-          const serverError = s.status === 'error' || !!s.hasError;
-          if (serverError) this.sessionErrorIds[id] = true;
-          s.isRunning = !!this.runningSessionIds[id];
-          s.hasError = !!(serverError || this.sessionErrorIds[id]);
-          return s;
-        });
-        if (window.BoarAiStore?.state) {
-          window.BoarAiStore.state.sessions = this.sessions;
-        }
-        
-        // If there's a session ID in route params, auto-select it
+        const prev = append ? this.sessions : [];
+        const page = await this.fetchSessionPage('', prev, prev.length);
+        if (version !== this.sessionListVersion || this._leftSessions) return;
+        this.sessions = page.sessions;
+        this.sessionListReady = true;
+        this.sessionRemainder = page.hasMore ? Math.max(0, page.total - page.sessions.length) : 0;
+        window.BoarAiStore.state.sessions = this.sessions;
+        if (append) return;
+        if (this.remoteQuery) this.queueSessionSearch();
         const routeId = this.$route.params.id;
-        if (this._leftSessions || (this._suppressAutoSelect && !this.activeSession)) return;
-        if (routeId && !(this._pendingDeleteIds && this._pendingDeleteIds.has(routeId))) {
-          const session = this.sessions.find(s => s.id === routeId);
-          if (session) {
-            // Already focused: only refresh list fields — do NOT re-enter selectSession
-            // (that re-runs resume/loadMessages and can paint empty assistant as error).
-            if (this.activeSession?.id === session.id) {
-              Object.assign(this.activeSession, session);
-            } else {
-              this.selectSession(session, false);
-            }
-          } else if (this.activeSession?.id === routeId) {
-            // Route still points at a session that no longer exists
-            this.activeSession = null;
-            this.messages = [];
-          }
+        if (this._suppressAutoSelect && !this.activeSession) return;
+        if (routeId && !this._pendingDeleteIds?.has(routeId)) {
+          await this.focusSessionById(routeId);
         } else if (!this.activeSession && this.sessions.length > 0 && !this._suppressAutoSelect) {
           // Prefer most recently updated session so empty-pane + API list don't fight.
           // Suppressed after intentional delete-clear so mid-batch reloads don't reopen sessions.
@@ -6061,12 +6291,11 @@ ${SESSION_TOOLBAR_SNIPPET}
           }
         }
       } catch (error) {
+        if (version !== this.sessionListVersion || this._leftSessions) return;
         console.error('Failed to load sessions:', error);
-        // Keep previous list if refresh fails; only show empty on first load
-        if (!Array.isArray(this.sessions)) this.sessions = [];
         window.BoarAiStore.actions.error(this.t('notifications.loadSessionsFailed'));
       } finally {
-        this.isLoadingSessions = false;
+        if (version === this.sessionListVersion) this.isLoadingSessions = false;
       }
     },
     
@@ -6312,7 +6541,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         const isGone = /not found/i.test(msg);
         if (isGone || (this._pendingDeleteIds && this._pendingDeleteIds.has(sessionId))
             || this.activeSession?.id !== sessionId || seq !== this._loadMessagesSeq) {
-          if (this.activeSession?.id === sessionId && isGone) {
+          if (this.activeSession?.id === sessionId && isGone && this.canLeaveFiles()) {
             this.activeSession = null;
             this.messages = [];
           }
@@ -6389,8 +6618,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         _errorText: showError
           ? (errText
             || (stamped ? String(content).replace(/^\[Error\]\s*/i, '') : '')
-            || this.t('sessions.llmError')
-            || 'Run encountered an error')
+            || this.t('sessions.llmError'))
           : undefined,
         // Live failures set true in _markAssistantError; reload always false
         _errorRetryable: false,
@@ -6525,12 +6753,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       return this.messages.some(m => String(m && m.id || '').includes('_temp'));
     },
     
-    getUrlSessionId() {
-      // Read session ID from route params
-      return this.$route.params.id || null;
-    },
-    
     startNewDraft(navigate = true) {
+      if (!this.canLeaveFiles()) return;
       lastComposerId = '';
       this._suppressAutoSelect = true;
       if (this.activeSession) {
@@ -6580,7 +6804,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         const json = await res.json();
         if (!json.success) throw new Error(json.error?.message || 'Failed');
         const data = json.data;
-        const newSession = this._mapServerSession(data);
+        const newSession = window.BoarAiStore.api.mapSession(data, this.currentAgentName);
         // Persist welcome-pane selections BEFORE opening the session, so the
         // loadMessages fetch inside selectSession already sees them (avoids a
         // GET/PUT race that would revert the UI back to server defaults).
@@ -6630,37 +6854,6 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
     },
 
-    /** Normalize session.create / session.list / WS payload into list row shape */
-    _mapServerSession(data) {
-      if (!data) return null;
-      const id = data.session_id || data.id;
-      if (!id) return null;
-      return {
-        id,
-        title: data.title || 'New Session',
-        agent_name: data.agent_name || this.currentAgentName || 'default',
-        time: window.BoarAiStore.api._formatTime(data.updated_at || data.created_at),
-        isPinned: !!(data.pinned ?? data.isPinned),
-        isArchived: !!(data.archived ?? data.isArchived),
-        messageCount: data.message_count ?? data.messageCount ?? 0,
-        preview: data.preview ?? null,
-        source: data.source || 'webui',
-        status: data.status || 'active',
-        hasError: data.status === 'error' || !!data.hasError,
-        model: data.model || '',
-        thinking_mode: data.thinking_mode || 'none',
-        workspace_path: data.workspace_path || '',
-        security_overrides: data.security_overrides || {},
-        // Sidebar popover sources (compressed-summary view + layer breakdown).
-        compressed_summary: data.compressed_summary_preview
-          || data.compressed_summary || null,
-        compression_count: data.compression_count || 0,
-        compact_boundary_seq: data.compact_boundary_seq || 0,
-        created_at: data.created_at || '',
-        updated_at: data.updated_at || '',
-      };
-    },
-    
     async sendMessage(event) {
       const input = this.$refs.messageInput;
       const originalDraft = this.composerDraft;
@@ -6980,7 +7173,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     _markAssistantError(runId, errorText) {
       const idx = this._findAssistantIndexForRun(runId, { emptyOnly: false });
-      const text = errorText || this.t('sessions.llmError') || 'Run encountered an error';
+      const text = errorText || this.t('sessions.llmError');
       this._scheduleMessageMutation(() => {
         if (idx === undefined) {
           this.messages.push({
@@ -7066,8 +7259,7 @@ ${SESSION_TOOLBAR_SNIPPET}
           m._errorText = raw.replace(/^\[Error\]\s*/i, '') || m._errorText;
         }
         m._errorText = m._errorText
-          || this.t('sessions.llmError')
-          || 'Run encountered an error';
+          || this.t('sessions.llmError');
         // Keep existing true; do not force-disable here (latest idle error
         // is re-enabled below / by canRetryError).
         if (m._errorRetryable !== true) m._errorRetryable = false;
@@ -7094,7 +7286,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (message?._errorText) return message._errorText;
       const raw = String(message?.content || '').trim();
       if (/^\[Error\]/i.test(raw)) return raw.replace(/^\[Error\]\s*/i, '');
-      return this.t('sessions.llmError') || 'Run encountered an error';
+      return this.t('sessions.llmError');
     },
 
     /**
@@ -7201,23 +7393,11 @@ ${SESSION_TOOLBAR_SNIPPET}
         console.error('retry send failed:', e);
         this._forceSessionIdle(sid, null, { error: true });
         assistantMsg._error = true;
-        assistantMsg._errorText = e?.message || this.t('sessions.llmError') || 'Retry failed';
+        assistantMsg._errorText = e?.message || this.t('sessions.llmError');
         assistantMsg._errorRetryable = true;
         assistantMsg._thinkingComplete = true;
         if (sid) this.sessionRetryableErrorIds[sid] = true;
         this.scrollToBottom(true);
-      } finally {
-        this.sendGuard = false;
-      }
-    },
-
-    async _resendAfterError(content) {
-      if (!this.activeSession) return;
-      if (this.sendGuard) return;
-      this.sendGuard = true;
-      try {
-        const input = this.$refs.messageInput || null;
-        await this._sendMessageToAPI(input, content, { skipUserBubble: true, reuseLastUser: true });
       } finally {
         this.sendGuard = false;
       }
@@ -7495,7 +7675,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // A refresh mid-run would fold already-ledgered turns into _statsBase
       // while the live run.usage frames keep stacking on top → double count.
       if (this._activeRunId) {
-        BoarAiStore.actions.info(window.i18n.t('sessions.compressing') || 'Run in progress');
+        BoarAiStore.actions.info(window.i18n.t('sessions.compressing'));
         return;
       }
       this.compressing = true;
@@ -7515,10 +7695,10 @@ ${SESSION_TOOLBAR_SNIPPET}
           BoarAiStore.actions.success(window.i18n.t('sessions.compressSuccess'));
           await this.loadSessionStats(this.activeSession.id);
         } else {
-          BoarAiStore.actions.error(data.error?.message || 'Compression failed');
+          BoarAiStore.actions.error(data.error?.message || this.t('sessions.compressFailed'));
         }
       } catch (e) {
-        BoarAiStore.actions.error('Compression request failed');
+        BoarAiStore.actions.error(this.t('sessions.compressFailed'));
       } finally {
         this.compressing = false;
       }
@@ -7637,9 +7817,9 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     changeTypeLabel(type) {
-      if (type === 'added') return this.t('sessions.changeAdded') || 'Added';
-      if (type === 'deleted') return this.t('sessions.changeDeleted') || 'Deleted';
-      return this.t('sessions.changeModified') || 'Modified';
+      if (type === 'added') return this.t('sessions.changeAdded');
+      if (type === 'deleted') return this.t('sessions.changeDeleted');
+      return this.t('sessions.changeModified');
     },
 
     // Per-file change record (path/type/±/diff) for a tool message, from live
@@ -7683,7 +7863,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       return (md && md.file_change) || null;
     },
     getAttachedFileChange(tc) {
-      return this.getFileChange(this._findToolResultFor(tc));
+      return this.getFileChange(this.findToolResultFor(tc));
     },
     // Stored change paths are workspace-RELATIVE; join with the session
     // workspace root for the hover tooltip. Paths already absolute (file
@@ -7732,12 +7912,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       try {
         await window.BoarAiStore.api.acceptChanges(sid);
         window.BoarAiStore.actions.success(
-          this.t('sessions.changesKept') || 'Changes kept'
+          this.t('sessions.changesKept')
         );
         await this.loadChanges(sid);
       } catch (e) {
         window.BoarAiStore.actions.error(
-          e.message || (this.t('sessions.keepFailed') || 'Failed to keep changes')
+          e.message || this.t('sessions.keepFailed')
         );
       } finally {
         this.changesBusy = false;
@@ -7751,11 +7931,9 @@ ${SESSION_TOOLBAR_SNIPPET}
       if (!this.activeSession || this.changesBusy) return;
       const count = this.flatChangedFiles.length;
       const ok = await window.BoarAiStore.actions.confirm({
-        title: this.t('sessions.revertAllTitle') || 'Revert all changes',
-        message: (this.t('sessions.revertAllMessage') ||
-          'Restore all {count} changed file(s) to their state before this conversation? Files created during it move to the Recycle Bin.')
-          .replace('{count}', count),
-        confirmText: this.t('sessions.revert') || 'Revert',
+        title: this.t('sessions.revertAllTitle'),
+        message: this.t('sessions.revertAllMessage', { count }),
+        confirmText: this.t('sessions.revert'),
         type: 'danger',
       });
       if (!ok) return;
@@ -7776,10 +7954,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       this.changesBusy = true;
       try {
         await window.BoarAiStore.api.acceptChanges(sid, path);
-        window.BoarAiStore.actions.success(this.t('sessions.changeKept') || 'File kept');
+        window.BoarAiStore.actions.success(this.t('sessions.changeKept'));
         await this.loadChanges(sid);
       } catch (e) {
-        window.BoarAiStore.actions.error(e.message || (this.t('sessions.keepFailed') || 'Failed to keep changes'));
+        window.BoarAiStore.actions.error(e.message || this.t('sessions.keepFailed'));
       } finally {
         this.changesBusy = false;
       }
@@ -7790,10 +7968,9 @@ ${SESSION_TOOLBAR_SNIPPET}
     async undoOne(path) {
       if (!this.activeSession || this.changesBusy) return;
       const ok = await window.BoarAiStore.actions.confirm({
-        title: this.t('sessions.revertFileTitle') || 'Revert file',
-        message: (this.t('sessions.revertFileMessage') ||
-          'Restore "{path}" to its state before this conversation?').replace('{path}', path),
-        confirmText: this.t('sessions.revert') || 'Revert',
+        title: this.t('sessions.revertFileTitle'),
+        message: this.t('sessions.revertFileMessage', { path }),
+        confirmText: this.t('sessions.revert'),
         type: 'danger',
       });
       if (!ok) return;
@@ -7814,19 +7991,19 @@ ${SESSION_TOOLBAR_SNIPPET}
         if (failed > 0) {
           const reason = (res.failed[0] && res.failed[0].reason) || '';
           window.BoarAiStore.actions.warning(
-            (this.t('sessions.revertPartial') || 'Reverted {ok}, {fail} failed')
+            this.t('sessions.revertPartial')
               .replace('{ok}', rev).replace('{fail}', failed)
             + (reason ? ` (${reason})` : '')
           );
         } else {
           window.BoarAiStore.actions.success(
-            (this.t('sessions.revertSuccess') || 'Reverted {ok} file(s)').replace('{ok}', rev)
+            this.t('sessions.revertSuccess').replace('{ok}', rev)
           );
         }
         // Refresh: revertible flags / file states may have changed on disk.
         await this.loadChanges(sid);
       } catch (e) {
-        window.BoarAiStore.actions.error(e.message || (this.t('sessions.revertFailed') || 'Revert failed'));
+        window.BoarAiStore.actions.error(e.message || this.t('sessions.revertFailed'));
       }
     },
 
@@ -8065,11 +8242,11 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Fold-row label: "过程 · 思考 · 3 次工具 · 12s" (interpunct-joined parts).
     processFoldLabel(seg) {
       if (!seg) return '';
-      const parts = [this.t('sessions.processFold') || 'Process'];
-      if (seg.thinkCount > 0) parts.push(this.t('sessions.processFoldThinking') || 'Thinking');
+      const parts = [this.t('sessions.processFold')];
+      if (seg.thinkCount > 0) parts.push(this.t('sessions.processFoldThinking'));
       // Single-tool runs name the tool (scent the folded card used to give);
       // multi-tool runs show the count.
-      if (seg.toolCount === 1 && seg.firstToolName) parts.push(seg.firstToolName);
+      if (seg.toolCount === 1 && seg.firstToolName) parts.push(toolDisplayName(seg.firstToolName, this.t));
       else if (seg.toolCount > 0) {
         parts.push(this.t('sessions.processFoldTools', { count: seg.toolCount }) || `${seg.toolCount} tools`);
       }
@@ -8257,7 +8434,7 @@ ${SESSION_TOOLBAR_SNIPPET}
           this._forceSessionIdle(sessionId, stuckRunId, { error: true });
           this._markAssistantError(
             stuckRunId,
-            this.t('sessions.llmTimeout') || 'LLM connection timed out — check provider settings and retry',
+            this.t('sessions.llmTimeout'),
           );
         };
         if (window.BoarAiStore?.api?.getRun) {
@@ -8336,7 +8513,10 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
     },
 
-    async _onWsReconnected() {
+    async _onWsReconnected({ reconnecting } = {}) {
+      // Session events can be missed while the server is offline.
+      if (reconnecting && !this.isLoadingSessions) await this.loadSessions();
+      if (this._leftSessions) return;
       const sid = this.activeSession?.id;
       if (!sid) return;
       try {
@@ -8427,7 +8607,7 @@ ${SESSION_TOOLBAR_SNIPPET}
           this._forceSessionIdle(sessionId, tracked, { error: true });
           this._markAssistantError(
             tracked,
-            terminalError || this.t('sessions.llmError') || 'Run failed',
+            terminalError || this.t('sessions.llmError'),
           );
         } else if (terminalStatus === 'cancelled') {
           this._forceSessionIdle(sessionId, tracked, { error: false });
@@ -8649,129 +8829,29 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
     },
 
-
-    async openDirPicker() {
-      if (!this.activeSession?.id) return;
-      this.showDirPicker = true;
-      this.dirPicker.error = '';
-      this.dirPicker.selected = this.workspaceDisplayPath || '';
+    async confirmDirPicker(path) {
+      const id = this.activeSession?.id;
+      if (!id || this.workspaceSaving || !this.canLeaveFiles()) return;
+      const reset = path == null;
+      this.workspaceSaving = true;
+      const api = window.BoarAiStore.api;
       try {
-        const rootsData = await window.BoarAiStore.api.fsRoots(this.activeSession.id);
-        this.dirPicker.roots = rootsData.roots || [];
-      } catch (e) {
-        this.dirPicker.roots = [];
-      }
-      // 起始路径：当前 workspace；若无效/不存在则回退到项目根（空 path）
-      const start = this.workspaceDisplayPath || '';
-      const ok = await this.browseDir(start || null, { fallbackToRoot: true });
-      if (!ok && start) {
-        // 保留用户原 workspace 显示在输入框，便于手动改
-        this.dirPicker.pathInput = start;
-        this.dirPicker.selected = start;
-      }
-    },
-
-    closeDirPicker() {
-      this.showDirPicker = false;
-    },
-
-    /**
-     * @param {string|null} path
-     * @param {{fallbackToRoot?: boolean}} opts  路径无效时是否自动回退到默认根目录
-     * @returns {Promise<boolean>} 是否浏览成功
-     */
-    async browseDir(path, opts = {}) {
-      const fallbackToRoot = !!opts.fallbackToRoot;
-      this.dirPicker.loading = true;
-      this.dirPicker.error = '';
-      try {
-        const data = await window.BoarAiStore.api.fsBrowse(path || '', false);
-        this.dirPicker.path = data.path || '';
-        this.dirPicker.pathInput = data.path || '';
-        this.dirPicker.parent = data.parent || null;
-        this.dirPicker.entries = data.entries || [];
-        this.dirPicker.selected = data.path || '';
-        return true;
-      } catch (e) {
-        const msg = String(e?.message || e || 'Browse failed');
-        // 打开选择器时：无效/不存在路径不阻断 UI，回退到项目根
-        if (fallbackToRoot && path) {
-          try {
-            const data = await window.BoarAiStore.api.fsBrowse('', false);
-            this.dirPicker.path = data.path || '';
-            this.dirPicker.pathInput = data.path || '';
-            this.dirPicker.parent = data.parent || null;
-            this.dirPicker.entries = data.entries || [];
-            this.dirPicker.selected = data.path || '';
-            this.dirPicker.error = '';
-            return true;
-          } catch (e2) {
-            this.dirPicker.error = String(e2?.message || e2 || msg);
-            this.dirPicker.entries = [];
-            return false;
-          }
-        }
-        this.dirPicker.error = msg;
-        this.dirPicker.entries = [];
-        return false;
+        if (reset) path = (await api.fsDefaultWorkspace(id))?.path || '';
+        if (this.activeSession?.id !== id || this._leftSessions) return;
+        const data = await api.updateSessionWorkspace(id, path);
+        const workspace = data.workspace_path ?? path;
+        const row = this.sessions.find(s => s.id === id);
+        if (row) row.workspace_path = workspace;
+        if (this.activeSession?.id !== id || this._leftSessions) return;
+        this.activeSession.workspace_path = workspace;
+        this.showDirPicker = false;
+        this._pendingWorkspaceChangeMessage = '[BoarAi_System] Workspace: ' + (workspace || '(default)');
+        window.BoarAiStore.actions.success(this.t(reset ? 'sessions.workspaceReset' : 'sessions.workspaceUpdated'));
+        await this.loadMessages(id);
+      } catch (error) {
+        window.BoarAiStore.actions.error(String(error.message || error));
       } finally {
-        this.dirPicker.loading = false;
-      }
-    },
-
-    goDirUp() {
-      if (this.dirPicker.parent) this.browseDir(this.dirPicker.parent);
-    },
-
-    async confirmDirPicker() {
-      if (!this.activeSession?.id) return;
-      const path = this.dirPicker.selected || this.dirPicker.path;
-      if (!path) {
-        window.BoarAiStore.actions.error(this.t('sessions.workspacePickRequired') || 'Select a folder');
-        return;
-      }
-      try {
-        const data = await window.BoarAiStore.api.updateSessionWorkspace(this.activeSession.id, path);
-        const wp = data.workspace_path || path;
-        this.activeSession.workspace_path = wp;
-        // keep list entry in sync
-        const s = this.sessions.find(x => x.id === this.activeSession.id || x.session_id === this.activeSession.id);
-        if (s) s.workspace_path = wp;
-        this.showDirPicker = false;
-        window.BoarAiStore.actions.success(this.t('sessions.workspaceUpdated') || 'Workspace updated');
-        
-        // Store for next user message (will be prepended to user content)
-        this._pendingWorkspaceChangeMessage = `[BoarAi_System] Workspace: ${wp}`;
-        
-        // Reload messages to show the system message saved by backend
-        await this.loadMessages(this.activeSession.id);
-      } catch (e) {
-        window.BoarAiStore.actions.error(String(e?.message || e));
-      }
-    },
-
-    async clearWorkspace() {
-      if (!this.activeSession?.id) return;
-      try {
-        // Get configured default workspace for this session
-        const defaultData = await window.BoarAiStore.api.fsDefaultWorkspace(this.activeSession.id);
-        const defaultPath = defaultData?.path || '';
-        
-        await window.BoarAiStore.api.updateSessionWorkspace(this.activeSession.id, defaultPath);
-        this.activeSession.workspace_path = defaultPath;
-        const s = this.sessions.find(x => x.id === this.activeSession.id || x.session_id === this.activeSession.id);
-        if (s) s.workspace_path = defaultPath;
-        this.showDirPicker = false;
-        
-        const msg = defaultPath 
-          ? `[BoarAi_System] Workspace: ${defaultPath}`
-          : '[BoarAi_System] Workspace: (default)';
-        this._pendingWorkspaceChangeMessage = msg;
-        
-        window.BoarAiStore.actions.success(this.t('sessions.workspaceReset') || 'Workspace reset to default');
-        await this.loadMessages(this.activeSession.id);
-      } catch (e) {
-        window.BoarAiStore.actions.error(String(e?.message || e));
+        this.workspaceSaving = false;
       }
     },
 
@@ -8785,15 +8865,11 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     getToolArgs(tc) {
-      if (!tc) return '';
-      if (typeof tc === 'string') return tc;
-      const func = tc.function || {};
-      let args = func.arguments || tc.arguments || '';
-      if (typeof args === 'object') {
-        try { args = JSON.stringify(args); } catch (e) { args = String(args); }
-      }
-      // Full args for ToolCallCard (it truncates for display); do not pre-cut here
-      return args || '';
+      return typeof tc === 'string' ? '' : tc?.function?.arguments ?? tc?.arguments ?? '';
+    },
+
+    pendingToolLabel(tool) {
+      return tool.name ? toolDisplayName(canonicalToolName(tool.name, tool.arguments), this.t) : tool.id;
     },
 
     // Resolve the assistant tool_call that produced a tool-role message
@@ -8813,7 +8889,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     // Resolve the tool-role result message for an assistant tool_call.
-    _findToolResultFor(tc) {
+    findToolResultFor(tc) {
       if (!tc || !tc.id) return null;
       return this.toolIndex.results.get(tc.id) || null;
     },
@@ -8821,30 +8897,13 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Find the tool name for a tool role message by matching tool_call_id
     // against the previous assistant message's tool_calls array.
     getToolNameForToolMsg(message) {
-      if (!message) return 'Tool';
-      if (message.tool_name) return message.tool_name;
-      if (!message.tool_call_id) return 'Tool';
-      const tc = this._findToolCallForMessage(message);
-      return tc ? this.getToolName(tc) : message.tool_call_id.substring(0, 12);
+      return message?.tool_name || this.getToolName(this._findToolCallForMessage(message));
     },
 
     getToolArgsForToolMsg(message) {
-      if (!message) return '';
-      if (message.command) {
-        return JSON.stringify({ command: message.command }, null, 2);
-      }
-      if (message.arguments) {
-        return typeof message.arguments === 'string'
-          ? message.arguments
-          : JSON.stringify(message.arguments, null, 2);
-      }
-      if (!message.tool_call_id) return '';
-      const tc = this._findToolCallForMessage(message);
-      return tc ? this.getToolArgs(tc) : '';
-    },
-
-    getAttachedToolResult(tc) {
-      return this._findToolResultFor(tc)?.content || '';
+      if (message?.arguments) return message.arguments;
+      if (message?.command) return { command: message.command };
+      return this.getToolArgs(this._findToolCallForMessage(message));
     },
 
     /**
@@ -8858,7 +8917,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Touch reactive version so Set-based running flags re-evaluate cards
       void this._sessionVersion;
       if (!tc || !tc.id) return 'success';
-      const match = this._findToolResultFor(tc);
+      const match = this.findToolResultFor(tc);
       // Result always wins — even if isSessionRunning (next LLM turn)
       if (match) return this.getToolResultStatus(match);
 
@@ -8877,59 +8936,18 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Determine tool card status from result content / flags.
     // Prefers the structured error_kind emitted by the backend so failed tools
     // render a precise reason (permission / policy / timeout / execution).
-    getToolResultStatus(messageOrContent) {
-      if (!messageOrContent) return 'success';
-      if (typeof messageOrContent === 'object') {
-        if (messageOrContent.error_kind) {
-          const k = messageOrContent.error_kind;
-          if (k === 'rejected') return 'rejected';
-          if (k === 'permission' || k === 'policy' || k === 'timeout' || k === 'execution') return k;
-        }
-        if (messageOrContent.is_error) return 'error';
-        const content = messageOrContent.content || '';
-        if (content.includes('rejected by user')) return 'rejected';
-        if (content.includes('Error:') || content.includes('Tool error:')) return 'error';
-        // shell structured payload may be stringified JSON
-        if (/"success"\s*:\s*false/.test(content) || /"exit_code"\s*:\s*(?!0\b)\d+/.test(content)) {
-          return 'error';
-        }
-        return 'success';
-      }
-      const content = String(messageOrContent);
-      if (content.includes('rejected by user')) return 'rejected';
-      if (toolResultLooksFailed(content)) return 'error';
-      if (/"success"\s*:\s*false/.test(content) || /"exit_code"\s*:\s*(?!0\b)\d+/.test(content)) {
-        return 'error';
-      }
-      return 'success';
-    },
-
-    // Human-readable failure reason for a tool message (structured field first,
-    // then falls back to stripping prefixes from the stored content).
-    // rejected/timeout render their i18n label instead of raw content.
-    getToolErrorReason(message) {
-      if (!message) return '';
-      if (message.error_reason && String(message.error_reason).trim()) {
-        return String(message.error_reason).trim();
-      }
+    getToolResultStatus(message) {
+      if (!message || typeof message === 'string') return inferToolStatus(message);
       const kind = message.error_kind;
-      if (kind === 'rejected' || kind === 'timeout') return '';
-      const content = String(message.content || '').trim();
-      if (!content) return '';
-      if (content.includes('rejected by user')) return '';
-      return content
-        .replace(/^\[Error\]\s*/i, '')
-        .replace(/^\[Tool execution\s*/i, '')
-        .replace(/^Tool error:\s*/i, '')
-        .replace(/^Error:\s*/i, '')
-        .replace(/\]\s*$/i, '')
-        .trim();
-    },
-
-    // Failure reason for a tool_call card attached to an assistant message.
-    getAttachedToolErrorReason(tc) {
-      const match = this._findToolResultFor(tc);
-      return match ? this.getToolErrorReason(match) : '';
+      if (['rejected', 'permission', 'policy', 'timeout', 'execution'].includes(kind)) return kind;
+      if (message.is_error || kind === 'tool') return 'error';
+      const content = message.content;
+      if (typeof content !== 'string') return inferToolStatus(content);
+      const cached = toolStatusCache.get(message);
+      if (cached && cached.content === content) return cached.status;
+      const status = inferToolStatus(content);
+      toolStatusCache.set(message, { content, status });
+      return status;
     },
   }
 };

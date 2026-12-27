@@ -453,14 +453,12 @@
 
   // ---------------------------------------------------------------------------
   // DirectoryPickerModal — shared by sessions.js + settings.js
-  // Emits: update:modelValue, browse(path), goUp, select(path), confirm
-  // Props mirror page dirPicker state: roots/path/entries/loading/error/selected
-  // ---------------------------------------------------------------------------
+  // Mount on demand. Each instance owns its directory requests and selection.
   const DirectoryPickerModal = {
     name: 'DirectoryPickerModal',
     template: `
       <teleport to="body">
-        <div v-if="modelValue" class="fixed inset-0 z-[1040] flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" :aria-label="title" class="fixed inset-0 z-[1040] flex items-center justify-center p-4">
           <div class="absolute inset-0 bg-black/40" @click="close"></div>
           <div class="relative w-full max-w-2xl h-[600px] flex flex-col rounded-xl shadow-2xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
             <!-- Header -->
@@ -469,48 +467,49 @@
                 <i data-lucide="folder-open" class="w-4 h-4 text-primary shrink-0"></i>
                 <span class="font-medium text-sm text-gray-900 dark:text-white truncate">{{ title }}</span>
               </div>
-              <icon-button icon="x" color="default" size="4" @click="close"></icon-button>
+              <icon-button icon="x" color="default" size="4" :title="t('common.close')" @click="close"></icon-button>
             </div>
             <!-- Roots -->
             <div class="px-3 pt-2 pb-1 flex flex-wrap gap-1 border-b border-gray-100 dark:border-gray-700/60">
               <button v-for="r in roots" :key="r.path + r.kind" type="button"
-                      @click="$emit('browse', r.path)"
+                      @click="browse(r.path)"
                       class="px-2 py-0.5 rounded text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-primary/10 hover:text-primary transition-colors">
-                {{ r.label }}
+                {{ rootLabel(r) }}
               </button>
             </div>
             <!-- Path bar -->
             <div class="px-3 py-2 flex items-center gap-2 border-b border-gray-100 dark:border-gray-700/60">
               <icon-button icon="arrow-up" color="default" size="3.5" :disabled="!parentPath"
-                           :title="t('common.parent') || 'Parent'"
-                           @click="$emit('goUp')"></icon-button>
-              <input :value="pathInput" @input="$emit('update:pathInput', $event.target.value)"
-                     @keydown.enter.prevent="$emit('browse', pathInput)"
+                           :title="t('common.parent')"
+                           @click="browse(parentPath)"></icon-button>
+              <input v-model="pathInput" :disabled="loading || busy" :aria-label="t('common.absolutePath')"
+                     @keydown.enter.prevent="browse(pathInput)"
                      class="flex-1 min-w-0 px-2 py-1 text-xs rounded border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-900 text-gray-800 dark:text-gray-200 font-mono"
-                     :placeholder="t('common.absolutePath') || 'Absolute path'" />
-              <base-button variant="secondary" size="xs" @click="$emit('browse', pathInput)">
-                {{ t('common.go') || 'Go' }}
+                     :placeholder="t('common.absolutePath')" />
+              <base-button variant="secondary" size="xs" @click="browse(pathInput)">
+                {{ t('common.go') }}
               </base-button>
             </div>
             <!-- Entries -->
             <div class="flex-1 overflow-y-auto px-1 py-1">
               <div v-if="loading" class="p-6 text-center text-xs text-gray-500">
-                {{ t('common.loading') || 'Loading...' }}
+                {{ t('common.loading') }}
               </div>
               <div v-else-if="error" class="p-6 text-center text-xs text-red-500">{{ error }}</div>
-              <div v-else-if="!filteredEntries.length" class="p-6 text-center text-xs text-gray-500">
-                {{ effectiveEmptyText }}
+              <div v-else-if="!entries.length" class="p-6 text-center text-xs text-gray-500">
+                {{ t('sessions.noSubdirs') }}
               </div>
               <div v-else class="space-y-0.5">
-                <button v-for="e in filteredEntries" :key="e.path" type="button"
-                        @click="handleEntryClick(e)" @dblclick="handleEntryDblClick(e)"
+                <p v-if="truncated" class="p-2 text-xs text-sun-700 dark:text-sun-300">{{ t('files.partialPicker') }}</p>
+                <button v-for="e in entries" :key="e.path" type="button"
+                        @click="pick(e.path)" :aria-pressed="doubleClickBrowse ? selected === e.path : undefined"
+                        @dblclick="doubleClickBrowse && browse(e.path)"
                         :class="[
                           'w-full px-2 py-1.5 rounded text-left text-xs flex items-center gap-2 transition-colors',
-                          e.is_dir ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer' : 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer',
+                          'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer',
                           selected === e.path ? 'bg-primary/10 text-primary' : 'text-gray-700 dark:text-gray-300'
                         ]">
-                  <i :data-lucide="e.is_dir ? 'folder' : 'file'"
-                     :class="['w-3.5 h-3.5 shrink-0', e.is_dir ? 'text-sun-600 dark:text-sun-300' : '']"></i>
+                  <i data-lucide="folder" class="w-3.5 h-3.5 shrink-0 text-sun-600 dark:text-sun-300"></i>
                   <span class="truncate flex-1">{{ e.name }}</span>
                 </button>
               </div>
@@ -524,10 +523,10 @@
               </slot>
               <div class="flex gap-2 shrink-0">
                 <base-button variant="secondary" size="sm" @click="close">
-                  {{ t('common.cancel') || 'Cancel' }}
+                  {{ t('common.cancel') }}
                 </base-button>
-                <base-button variant="primary" size="sm" @click="$emit('confirm')">
-                  {{ effectiveConfirmLabel }}
+                <base-button variant="primary" size="sm" :disabled="busy || loading || !pathInput" @click="confirm">
+                  {{ confirmLabel || t('common.confirm') }}
                 </base-button>
               </div>
             </div>
@@ -536,72 +535,76 @@
       </teleport>
     `,
     props: {
-      modelValue: { type: Boolean, default: false },
-      title: { type: String, default: '' },
-      roots: { type: Array, default: () => [] },
-      path: { type: String, default: '' },
-      pathInput: { type: String, default: '' },
-      parentPath: { type: String, default: '' },
-      entries: { type: Array, default: () => [] },
-      loading: { type: Boolean, default: false },
-      error: { type: String, default: '' },
-      selected: { type: String, default: '' },
-      showFiles: { type: Boolean, default: true },
-      emptyText: { type: String, default: '' },
-      confirmLabel: { type: String, default: '' },
-      // When true: single click selects, double click browses into dir
-      // (sessions.js workspace picker); when false: click browses into dir
-      // (settings.js workspace picker).
-      doubleClickBrowse: { type: Boolean, default: false },
+      title: String, startPath: String, sessionId: String, confirmLabel: String,
+      doubleClickBrowse: Boolean, busy: Boolean,
     },
-    computed: {
-      filteredEntries() {
-        if (this.showFiles) return this.entries;
-        return (this.entries || []).filter((e) => e.is_dir);
-      },
-      effectiveEmptyText() {
-        return this.emptyText || this.t('common.emptyDirectory') || 'Empty directory';
-      },
-      effectiveConfirmLabel() {
-        return this.confirmLabel || this.t('common.confirm') || 'Confirm';
-      },
+    emits: ['close', 'confirm'],
+    data() {
+      return { roots: [], path: '', pathInput: '', parentPath: '', selected: '', entries: [],
+        loading: false, error: '', truncated: false, requestId: 0 };
+    },
+    mounted() {
+      document.addEventListener('keydown', this.onEscape);
+      window.BoarAiStore.api.fsRoots(this.sessionId).then(data => {
+        this.roots = (data.roots || []).filter(r => r.label);
+      }).catch(() => {});
+      this.browse(this.startPath, !!this.sessionId);
+    },
+    beforeUnmount() {
+      this.requestId++;
+      document.removeEventListener('keydown', this.onEscape);
     },
     methods: {
       close() {
-        this.$emit('update:modelValue', false);
+        if (this.busy) return;
+        this.requestId++;
+        this.$emit('close');
       },
-      handleEntryClick(e) {
-        if (this.doubleClickBrowse) {
-          // select on single click; parent may pass dirs only
-          this.$emit('select', e.path);
-          return;
+      pick(path) {
+        if (!this.doubleClickBrowse) return this.browse(path);
+        this.pathInput = this.path;
+        this.selected = path;
+      },
+      onEscape(event) { if (event.key === 'Escape') this.close(); },
+      rootLabel(root) {
+        const tag = {
+          project: 'rootProjectRoot', session_workspace: 'rootSessionWorkspace',
+          shared_workspace: 'rootSharedWorkspace', sandbox: 'rootSandbox', home: 'rootHome', root: 'rootFilesystem',
+        }[root.kind];
+        return tag ? this.t('sessions.' + tag) : root.label;
+      },
+      async browse(path, fallback = false) {
+        if (this.busy) return false;
+        const id = ++this.requestId;
+        this.loading = true;
+        this.error = this.selected = '';
+        this.pathInput = path || '';
+        try {
+          const data = await window.BoarAiStore.api.fsBrowse(path || '');
+          if (id !== this.requestId) return false;
+          this.path = this.pathInput = this.selected = data.path;
+          this.entries = data.entries.filter(e => e.type ? e.type === 'dir' : e.is_dir === true);
+          this.parentPath = data.parent || '';
+          this.truncated = !!data.truncated;
+          return true;
+        } catch (e) {
+          if (id !== this.requestId) return false;
+          if (fallback && path) return this.browse('');
+          this.error = String(e.message || e);
+          this.path = '';
+          this.truncated = false;
+          this.entries = [];
+          return false;
+        } finally {
+          if (id === this.requestId) this.loading = false;
         }
-        this.$emit(e.is_dir ? 'browse' : 'select', e.path);
       },
-      handleEntryDblClick(e) {
-        if (this.doubleClickBrowse && e.is_dir) {
-          this.$emit('browse', e.path);
-        }
-      },
-    },
-    watch: {
-      modelValue: {
-        immediate: true,
-        handler(v) {
-          if (v) {
-            this.$_dirEscHandler = (e) => { if (e.key === 'Escape') this.close(); };
-            document.addEventListener('keydown', this.$_dirEscHandler);
-          } else if (this.$_dirEscHandler) {
-            document.removeEventListener('keydown', this.$_dirEscHandler);
-            this.$_dirEscHandler = null;
-          }
-        },
+      async confirm() {
+        if (this.busy || this.loading || !this.pathInput) return;
+        if ((this.pathInput !== this.path || this.error) && !await this.browse(this.pathInput)) return;
+        if (this.selected) this.$emit('confirm', this.selected);
       },
     },
-    beforeUnmount() {
-      if (this.$_dirEscHandler) document.removeEventListener('keydown', this.$_dirEscHandler);
-    },
-    emits: ['update:modelValue', 'browse', 'goUp', 'select', 'confirm', 'update:pathInput'],
     components: { IconButton, BaseButton },
   };
 
@@ -616,7 +619,7 @@
     name: 'LanguageSwitch',
     template: `
       <div class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700"
-           role="group" :aria-label="t('settings.language') || 'Language'">
+           role="group" :aria-label="t('settings.language')">
         <button v-for="lang in languages" :key="lang.code" type="button"
                 @click="choose(lang.code)"
                 :aria-pressed="currentLanguage === lang.code ? 'true' : 'false'"
@@ -634,8 +637,8 @@
       // currentLanguage via t(), so it re-renders on switch.
       languages() {
         return [
-          { code: 'en', label: this.t('common.english') || 'English' },
-          { code: 'zh', label: this.t('common.chinese') || 'Chinese' },
+          { code: 'en', label: this.t('common.english') },
+          { code: 'zh', label: this.t('common.chinese') },
         ];
       },
     },
@@ -731,7 +734,7 @@
         if (isNaN(d.getTime())) return String(iso);
         const diff = Date.now() - d.getTime();
         const min = 60000, hour = 3600000, day = 86400000, week = 604800000;
-        if (diff < min && diff > -min) return (i18n && i18n.t) ? i18n.t('common.justNow') || 'just now' : 'just now';
+        if (diff < min && diff > -min) return (i18n && i18n.t) ? i18n.t('common.justNow') : 'just now';
         if (diff < hour) return Math.floor(diff / min) + 'm ago';
         if (diff < day) return Math.floor(diff / hour) + 'h ago';
         if (diff < week) return Math.floor(diff / day) + 'd ago';

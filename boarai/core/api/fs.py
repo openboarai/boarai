@@ -1,6 +1,7 @@
 """Filesystem browse / read / write API for the WebUI file manager."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, Optional
 
@@ -59,7 +60,7 @@ async def handle_fs_browse(request: web.Request) -> web.Response:
             "true",
             "yes",
         )
-        result = browse_directory(path or None, show_hidden=show_hidden)
+        result = await asyncio.to_thread(browse_directory, path or None, show_hidden=show_hidden)
         if not result.get("ok"):
             return _err(400, "BROWSE_FAILED", result.get("error") or "Browse failed")
         return _ok(result)

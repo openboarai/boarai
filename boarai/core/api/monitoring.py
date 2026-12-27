@@ -5,7 +5,7 @@ Endpoints:
     GET /api/monitoring/stats  —  aggregated token/cache statistics
     GET /api/monitoring/session/{id}/usage — per-session totals (sidebar)
 
-Data is sourced exclusively from the global append-only usage ledger
+Session inventory comes from SessionManager. Token statistics use the usage ledger
 (``<data_dir>/logs/<YYYY-MM-DD>/usage.jsonl``) — one row per LLM turn, so
 token history survives session deletion and no merge/dedup is needed.
 """
@@ -145,7 +145,6 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     model_stats: Dict[str, Dict] = {}
     session_stats: Dict[str, Dict] = {}
     all_requests: List[Dict] = []
-    session_ids: set = set()
     today_active_sessions: set = set()
 
     monthly_acc: Dict[str, Dict[str, int]] = {}
@@ -225,9 +224,6 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
                 month_input += inp
                 month_cache_read += cr_eff
                 month_reported += 0 if est else inp
-
-        if sid:
-            session_ids.add(sid)
 
         all_requests.append({
             "ts": req.get("ts", ""),
@@ -378,6 +374,16 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
     # Recent requests (last 20)
     recent = sorted(all_requests, key=lambda r: r.get("ts", ""), reverse=True)[:20]
 
+    # Keep historical token usage (including deleted sessions) separate from
+    # the current list. An unavailable inventory is unknown, not an empty list.
+    try:
+        from boarai.core.session import get_session_manager
+
+        inventory = await get_session_manager().session_counts(today_start.date())
+    except Exception:
+        logger.warning("Session inventory unavailable", exc_info=True)
+        inventory = {"total": None, "active": None, "updated_today": None}
+
     return {
         "tokens": {
             "total": total_input,
@@ -419,8 +425,7 @@ async def _compute_stats(range_key: str = "all") -> Dict[str, Any]:
             "trend": cache_trend_30d[-7:],
         },
         "sessions": {
-            "total": len(session_ids),
-            "active": 0,
+            **inventory,
             "today": len(today_active_sessions),
         },
         "compression": {

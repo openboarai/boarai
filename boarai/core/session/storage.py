@@ -5,17 +5,19 @@ This module handles persistent storage of sessions.
 """
 
 import asyncio
+import copy
 import json
 import logging
 import os
-import copy
+import stat
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import aiofiles
 
 from boarai.core.runtime import write_text_atomic_async
+from boarai.core.runtime.lru import BoundedMap
 
 from .journal import (
     ENTRY_SESSION_INFO,
@@ -39,6 +41,8 @@ class SessionStorage:
         """Initialize session storage."""
         self._storage_path = Path(storage_path).resolve()
         self._journals: Dict[str, SessionJournal] = {}
+        # Only list metadata, never messages or entire Session objects.
+        self._summaries = BoundedMap(maxsize=1024)
         self._save_locks: Dict[str, asyncio.Lock] = {}
         self._ensure_storage_directory()
 
@@ -77,6 +81,7 @@ class SessionStorage:
         """Forget the cached journal (after the session is deleted or moved)."""
         key = self._sanitize_id(session_id)
         self._journals.pop(key, None)
+        self._summaries.pop(key, None)
         self._save_locks.pop(key, None)
 
     def _get_session_dir(self, session_id: str) -> Path:
@@ -124,6 +129,7 @@ class SessionStorage:
                     "Saved session %s (%s)",
                     session.session_id, "rewrite" if needs_full else "append",
                 )
+                self._summaries.pop(self._sanitize_id(session.session_id), None)
                 return True
 
             except Exception as e:
@@ -169,6 +175,38 @@ class SessionStorage:
             message.entry_id = entry_id
             message.parent_entry_id = parent_entry_id
             message._journal_fp = fingerprint
+
+    @staticmethod
+    def _transcript_stamp(folder: str | Path, key: str) -> Optional[tuple]:
+        """One stat per journal, including legacy-only and empty-journal fallback."""
+        empty = None
+        for suffix in (SESSION_FILE_SUFFIX, LEGACY_FILE_SUFFIX):
+            try:
+                st = os.stat(os.path.join(folder, key + suffix))
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if stat.S_ISREG(st.st_mode):
+                stamp = (suffix, st.st_ino, st.st_mtime_ns, st.st_size)
+                if st.st_size:
+                    return stamp
+                empty = stamp
+        return empty
+
+    async def load_summary(self, session_id: str, stamp: Optional[tuple]) -> Optional[Dict[str, Any]]:
+        """Read-only listing projection. The caller copies any rows it returns."""
+        key = self._sanitize_id(session_id)
+        cached = self._summaries.get(key)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        session = await self.load_session(key)
+        if session is None:
+            self._summaries.pop(key, None)
+            return None
+        summary = session.to_summary_dict()
+        # A concurrent save during the read must not pin an old snapshot.
+        if stamp and stamp == await asyncio.to_thread(self._transcript_stamp, self._get_session_dir(key), key):
+            self._summaries[key] = (stamp, summary)
+        return summary
 
     async def load_session(self, session_id: str) -> Optional[Any]:
         """Load session from its journal, falling back to a legacy v3 file."""
@@ -286,20 +324,33 @@ class SessionStorage:
             pass
         return ""
 
+    async def list_session_stamps(self, live_ids: Iterable[str] = ()) -> Dict[str, Optional[tuple]]:
+        """Collect IDs and cache validators together, off the main event loop."""
+        live = {self._sanitize_id(sid): sid for sid in live_ids}
+
+        def scan():
+            result = {}
+            with os.scandir(self._storage_path) as folders:
+                for folder in folders:
+                    if not folder.is_dir():
+                        continue
+                    key = folder.name
+                    if key in live:
+                        # A newly created session can have a folder but no journal yet.
+                        result[live[key]] = None
+                    elif stamp := self._transcript_stamp(folder.path, key):
+                        result[key] = stamp
+            return result
+
+        stamps = await asyncio.to_thread(scan)
+        if len(stamps) > self._summaries.maxsize:
+            # Visit cache hits before misses can evict them during a full scan.
+            return {sid: stamps[sid] for sid in sorted(stamps, key=lambda s: s not in self._summaries)}
+        return stamps
+
     async def list_sessions(self) -> List[str]:
-        """List all sessions in storage."""
-        try:
-            session_ids = []
-
-            for session_dir in self._storage_path.iterdir():
-                if session_dir.is_dir() and self._transcript_file(session_dir):
-                    session_ids.append(session_dir.name)
-
-            return session_ids
-
-        except Exception as e:
-            logger.error(f"Failed to list sessions: {e}")
-            return []
+        """List transcript IDs, including legacy sessions."""
+        return list(await self.list_session_stamps())
 
     async def session_exists(self, session_id: str) -> bool:
         """Check if session exists in storage (journal or legacy v3 file)."""

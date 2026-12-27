@@ -83,9 +83,10 @@ def render_template(
     target.mkdir(parents=True, exist_ok=False)
     try:
         for src in sorted(template_dir.rglob("*")):
-            if not src.is_file():
-                continue
             rel = src.relative_to(template_dir)
+            # A local import or compileall may leave binary caches beside the templates.
+            if "__pycache__" in rel.parts or src.suffix in {".pyc", ".pyo"} or not src.is_file():
+                continue
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             text = src.read_text(encoding="utf-8")

@@ -55,7 +55,7 @@ const DashboardPage = {
           </div>
           <div class="${UiClasses.statRow} text-xs">
             <span class="${UiClasses.statLabel}">{{ t('dashboard.today') }}</span>
-            <span class="${UiClasses.statValue}">{{ sessions.today ?? '—' }}</span>
+            <span class="${UiClasses.statValue}">{{ sessions.updated_today ?? '—' }}</span>
           </div>
         </stat-card>
 

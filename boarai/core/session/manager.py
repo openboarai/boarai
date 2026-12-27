@@ -10,9 +10,9 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..event import EventBus, EventType, get_event_bus, publish_event
 from .journal import (
@@ -1358,6 +1358,36 @@ class SessionManager:
 
         return True
 
+    async def _listed_sessions(self, source: Optional[str] = None) -> AsyncIterator[Dict[str, Any]]:
+        """Share inventory and source visibility between the list and dashboard."""
+        # Snapshot before the worker scan. A session opened or replaced during
+        # the await must not be purged by an older directory listing.
+        live_before = self._sessions.copy()
+        stamps = await self._storage.list_session_stamps(live_before)
+        for sid in live_before.keys() - stamps.keys():
+            if self._sessions.get(sid) is live_before[sid]:
+                logger.info("Purging stale session %s (backing folder missing)", sid)
+                del self._sessions[sid]
+
+        # Live data wins over disk so unsaved title and pin changes are visible.
+        for session_id, stamp in stamps.items():
+            live = self._sessions.get(session_id)
+            row = live.to_summary_dict() if live else await self._storage.load_summary(session_id, stamp)
+            if row is None or (source and row["source"] != source):
+                continue
+            if row["source"] == "skill_authoring" and source != "skill_authoring":
+                continue
+            yield row
+
+    async def session_counts(self, today: date) -> Dict[str, int]:
+        """Count visible sessions once without sorting or retaining transcripts."""
+        total = active = updated = 0
+        async for row in self._listed_sessions():
+            total += 1
+            active += not row["archived"]
+            updated += datetime.fromisoformat(row["updated_at"]).astimezone().date() == today
+        return {"total": total, "active": active, "updated_today": updated}
+
     async def list_sessions(
         self,
         limit: int = 50,
@@ -1369,82 +1399,32 @@ class SessionManager:
         source: Optional[str] = None,
     ) -> Dict[str, Any]:
         """List sessions with pagination and filtering."""
-        # Get session IDs from disk (ground truth)
-        storage_sessions = await self._storage.list_sessions()
-        storage_ids = set(storage_sessions)
-
-        # Purge stale in-memory sessions whose backing folder no longer exists
-        # (e.g. manually deleted from filesystem or cleanup activity)
-        stale_ids = []
-        for sid in list(self._sessions.keys()):
-            if sid in storage_ids:
-                continue
-            # Check backing folder directly — skip sessions that lost their files
-            try:
-                session_dir = self._storage._get_session_dir(sid)
-                if not session_dir.exists():
-                    stale_ids.append(sid)
-            except Exception:
-                stale_ids.append(sid)
-
-        for sid in stale_ids:
-            logger.info(f"Purging stale session {sid} (backing folder missing)")
-            del self._sessions[sid]
-
-        # Union: disk first, remaining in-memory sessions second
-        all_session_ids = storage_ids | set(self._sessions.keys())
-        
-        # Load all sessions. Prefer in-memory (no heal side-effect); load from
-        # disk WITHOUT caching so listing does not balloon the memory cache.
         sessions = []
-        for session_id in all_session_ids:
-            session = self._sessions.get(session_id)
-            if session is None:
-                session = await self._storage.load_session(session_id)
-            if session:
-                # Apply filters
-                if status == "archived" and not session.archived:
-                    continue
-                if status == "active" and session.archived:
-                    continue
-                if status == "pinned" and not session.pinned:
-                    continue
-                if source and session.source != source:
-                    continue
-                # Background skill-authoring sessions are internal plumbing:
-                # hidden from the default list (HTTP + WS share this path);
-                # callers that explicitly ask for source=skill_authoring
-                # still get them (audit / WebUI lineage links).
-                if (
-                    session.source == "skill_authoring"
-                    and source != "skill_authoring"
-                ):
-                    continue
-                if search and search.lower() not in session.title.lower():
-                    continue
-                sessions.append(session)
-        
-        # Sort sessions
-        reverse = order == "desc"
-        if sort == "created_at":
-            sessions.sort(key=lambda s: s.created_at, reverse=reverse)
-        elif sort == "title":
-            sessions.sort(key=lambda s: s.title.lower(), reverse=reverse)
-        else:  # updated_at (default)
-            sessions.sort(key=lambda s: s.updated_at, reverse=reverse)
-        
-        # Pinned sessions first
-        sessions.sort(key=lambda s: not s.pinned)
-        
-        # Apply pagination
+        query = search.lower() if search else ""
+        async for row in self._listed_sessions(source):
+            if status == "archived" and not row["archived"]:
+                continue
+            if status == "active" and row["archived"]:
+                continue
+            if status == "pinned" and not row["pinned"]:
+                continue
+            if query and query not in row["title"].lower():
+                continue
+            sessions.append(row)
+
+        if sort == "title":
+            sessions.sort(key=lambda row: (row["title"].lower(), row["session_id"]), reverse=order == "desc")
+        else:
+            field = "created_at" if sort == "created_at" else "updated_at"
+            sessions.sort(
+                key=lambda row: (datetime.fromisoformat(row[field]).timestamp(), row["session_id"]),
+                reverse=order == "desc",
+            )
+        sessions.sort(key=lambda row: not row["pinned"])
         total = len(sessions)
-        paginated_sessions = sessions[offset:offset + limit]
-        
-        # Convert to summary dicts
-        session_dicts = [s.to_summary_dict() for s in paginated_sessions]
-        
         return {
-            "sessions": session_dicts,
+            # The API must never expose mutable objects from the summary cache.
+            "sessions": copy.deepcopy(sessions[offset:offset + limit]),
             "total": total,
             "limit": limit,
             "offset": offset,

@@ -1367,3 +1367,16 @@ body.fm-resizing-v *, body.fm-resizing-h * { cursor: inherit !important; }
   .mem-sheet footer { padding: 10px 12px; gap: 5px; flex-wrap: wrap; }
   .mem-sheet footer button { padding: 0 8px; }
 }
+/* Tool cards: command output should read like a terminal, while structured
+   tool results keep the lighter document treatment. */
+.fm-terminal {
+  display: block;
+  width: 100%;
+  color: rgb(var(--mint-100));
+  background: rgb(var(--gray-900));
+  border: 1px solid rgb(var(--mint-500) / .28);
+  border-radius: .4rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .72rem;
+}
+.dark .fm-terminal { background: rgb(var(--gray-950)); }
