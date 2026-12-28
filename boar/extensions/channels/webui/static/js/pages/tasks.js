@@ -845,18 +845,36 @@ const TasksPage = {
               </select>
             </label>
             <small v-if="formData.notification.content_mode==='full'">{{ t('taskNotice.privacy') }}</small>
-            <div class="task-option-line">
+            <div class="task-option-line task-notice-heading">
               <strong>{{ t('taskNotice.targets') }}</strong>
-              <button type="button" class="task-link" @click="loadTargets" :disabled="loadingTargets">{{ t('files.refresh') }}</button>
+              <a class="task-link" href="#/extensions" target="_blank" rel="noopener">{{ t('taskNotice.manage') }}</a>
+              <button type="button" class="task-link" @click="loadTargets" :disabled="loadingTargets">
+                <i data-lucide="refresh-cw" aria-hidden="true"></i>{{ t(loadingTargets?'taskNotice.loading':'files.refresh') }}
+              </button>
             </div>
-            <small v-if="!loadingTargets && !noticeTargets.length">{{ t('taskNotice.empty') }}</small>
-            <div v-for="d in displayedTargets" :key="noticeKey(d)" class="task-destination">
-              <label><input type="checkbox" :checked="hasTarget(d)" @change="selectTarget(d,$event.target.checked)" :disabled="d.offline && !hasTarget(d)">
-                {{ d.channel_name }} / {{ d.target_name }}
-                <small v-if="d.target_name!==d.target_id">{{ d.target_id }}</small>
-              </label>
-              <span v-if="d.offline" class="task-failure">{{ t('taskNotice.unavailable') }}</span>
-              <button v-else type="button" class="task-link" @click="testNotice(d)" :disabled="!!testingTarget">{{ t('taskNotice.test') }}</button>
+            <div v-if="noticeError" role="alert" class="task-failure">{{ t('taskNotice.'+noticeError) }}</div>
+            <small v-else-if="!loadingTargets && !noticeGroups.length">{{ t('taskNotice.noChannels') }}</small>
+            <div v-for="group in noticeGroups" :key="group.source_id" class="task-notice-channel"
+                 :aria-busy="loadingTargets">
+              <div class="task-notice-channel-head">
+                <strong>{{ group.channel_name }}</strong>
+                <span v-if="group.channel_name!==group.source_id" class="task-notice-source">{{ group.source_id }}</span>
+                <span class="task-notice-status" :data-state="group.status">{{ t('taskNotice.'+group.status) }}</span>
+              </div>
+              <small v-if="group.status==='empty'">{{ t(group.has_history?'taskNotice.historyHint':'taskNotice.emptyHint') }}</small>
+              <small v-else-if="group.status==='unconfigured'">{{ t('taskNotice.configHint') }}</small>
+              <small v-else-if="group.status==='inactive' || group.status==='loadError'">{{ t('taskNotice.manageHint') }}</small>
+              <small v-else-if="group.status==='unsupported'">{{ t('taskNotice.unsupportedHint') }}</small>
+              <small v-else-if="['error','timeout','partial'].includes(group.status)">{{ t('taskNotice.retryHint') }}</small>
+              <div v-for="d in group.rows" :key="noticeKey(d)" class="task-destination">
+                <label><input type="checkbox" :checked="hasTarget(d)" @change="selectTarget(d,$event.target.checked)"
+                         :disabled="loadingTargets || (d.offline && !hasTarget(d))">
+                  <span>{{ d.target_name }}<small v-if="d.target_name!==d.target_id" class="task-notice-id">{{ d.target_id }}</small></span>
+                </label>
+                <small v-if="d.recent && !d.offline">{{ t('taskNotice.history') }}</small>
+                <span v-if="d.offline" class="task-failure">{{ t('taskNotice.remove') }}</span>
+                <button v-else type="button" class="task-link" @click="testNotice(d)" :disabled="loadingTargets || !!testingTarget">{{ t('taskNotice.test') }}</button>
+              </div>
             </div>
             <small v-if="!formData.notification.events.length || !formData.notification.targets.length || formData.notification.targets.length>20">{{ t('taskNotice.select') }}</small>
           </template>
@@ -950,7 +968,7 @@ const TasksPage = {
       searchQuery: '',
       activeKindFilter: 'all',
       detailTaskId: null,
-      noticeTargets: [], loadingTargets:false, testingTarget:null,
+      noticeTargets: [], noticeChannels: [], noticeError: '', loadingTargets:false, testingTarget:null,
       tasks: [],
       scriptNames: [],
       sessions: [],
@@ -974,6 +992,17 @@ const TasksPage = {
     pageCount(count) { if (this.pageNumber>count) this.pageNumber = count; },
     visibleTasks(tasks) {
       if (this.detailTaskId && !tasks.some(t=>t.task_id===this.detailTaskId)) this.detailTaskId = null;
+    },
+    noticesOpen(open) {
+      if (open) this.loadTargets();
+      else {
+        this._targetRequest = null;
+        this._noticeController?.abort();
+        this.loadingTargets = false;
+        this.noticeChannels = [];
+        this.noticeTargets = [];
+        this.noticeError = '';
+      }
     },
     showModal(open) {
       if (open) this.$refs.scripts.request('/api/task-scripts').then(names=>{ this.scriptNames=names; })
@@ -1051,14 +1080,30 @@ const TasksPage = {
       const start = (this.pageNumber - 1) * this.pageSize;
       return this.filteredTasks.slice(start, start + this.pageSize);
     },
-    displayedTargets() {
+    noticesOpen() { return this.showModal && this.formData.notification.enabled; },
+    noticeGroups() {
+      const groups = new Map(this.noticeChannels.map(c=>[c.source_id, {...c, rows:[]}]));
       const known = new Set(this.noticeTargets.map(this.noticeKey));
-      return this.noticeTargets.concat(this.formData.notification.targets
-        .filter(d=>!known.has(this.noticeKey(d))).map(d=>({...d,offline:true})));
+      const add = (target, offline) => {
+        const id = target.source_id;
+        if (!groups.has(id)) {
+          // Older servers returned only targets. Keep existing selections removable too.
+          groups.set(id, {source_id:id, channel_name:target.channel_name || id,
+            status:offline?'unavailable':'ready', rows:[]});
+        }
+        groups.get(id).rows.push({...target, offline});
+      };
+      this.noticeTargets.forEach(d=>add(d,false));
+      for (const d of this.formData.notification.targets) {
+        if (!known.has(this.noticeKey(d))) add(d,true);
+      }
+      return [...groups.values()];
     },
     canSubmit() {
       const n = this.formData.notification;
       if (n.enabled && (!n.events.length || !n.targets.length || n.targets.length>20)) return false;
+      if (n.enabled && JSON.stringify(n)!==this.formData.originalNotice &&
+          (this.loadingTargets || this.noticeError || this.noticeGroups.some(g=>g.rows.some(d=>d.offline)))) return false;
       if (!this.formData.title?.trim()) return false;
       if (this.formData.kind === 'ai' && !this.formData.prompt?.trim()) return false;
       if (this.formData.kind === 'script' && !this.formData.script_path?.trim()) return false;
@@ -1139,6 +1184,8 @@ const TasksPage = {
   // Icons hydrate automatically via app.js MutationObserver (childList + attr).
   beforeUnmount() {
     this._isDestroyed = true;
+    this._targetRequest = null;
+    this._noticeController?.abort();
     if (this._taskRefreshTimer) clearTimeout(this._taskRefreshTimer);
     if (BoarAiStore._onTaskEvent === this._onTaskEventStore) {
       BoarAiStore._onTaskEvent = null;
@@ -1151,18 +1198,40 @@ const TasksPage = {
     selectTarget(d,checked) {
       const cfg = this.formData.notification;
       cfg.targets = cfg.targets.filter(x=>this.noticeKey(x)!==this.noticeKey(d));
-      if (checked) cfg.targets.push(d);
+      if (checked && !d.offline) cfg.targets.push({
+        source_id:d.source_id, target_id:d.target_id, binding:d.binding,
+        target_name:d.target_name, channel_name:d.channel_name,
+      });
     },
     async loadTargets() {
       const req = this._targetRequest = Symbol();
       this.loadingTargets = true;
-      this.noticeTargets = [];
+      this.noticeError = '';
+      this._noticeController?.abort();
+      const controller = this._noticeController = new AbortController();
+      const timer = setTimeout(()=>controller.abort(), 12000);
       try {
-        const data = await ScriptWorkspace.methods.request('/api/notifications/targets');
-        if (req===this._targetRequest) this.noticeTargets = data.targets;
-      } catch(e) {
-        if (req===this._targetRequest) { this.noticeTargets=[]; BoarAiStore.actions?.error(e.message); }
-      } finally { if (req===this._targetRequest) this.loadingTargets=false; }
+        const response = await fetch('/api/notifications/targets', {cache:'no-store', signal:controller.signal});
+        if (req!==this._targetRequest) return;
+        if (response.status===404) { this.noticeError='oldServer'; return; }
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (req!==this._targetRequest) return;
+        if (!result.success || !Array.isArray(result.data?.targets)) throw Error();
+        if (result.data.channels != null && !Array.isArray(result.data.channels)) throw Error();
+        if (!result.data.channels && !result.data.targets.length) { this.noticeError='legacy'; return; }
+        this.noticeChannels = result.data.channels || [];
+        this.noticeTargets = result.data.targets;
+      } catch {
+        if (req===this._targetRequest) this.noticeError='loadFailed';
+      } finally {
+        clearTimeout(timer);
+        if (req===this._targetRequest) {
+          this._noticeController = null;
+          if (this.noticeError) { this.noticeChannels=[]; this.noticeTargets=[]; }
+          this.loadingTargets=false;
+        }
+      }
     },
     async testNotice(target) {
       if (this.testingTarget) return;
@@ -1300,7 +1369,6 @@ const TasksPage = {
       this.resetForm();
       this.formData.kind = kind;
       this.showModal = true;
-      this.loadTargets();
       this.loadModelsForPicker();
     },
 
@@ -1384,7 +1452,6 @@ const TasksPage = {
         this.formData.originalNotice = JSON.stringify(full.notification);
         this.formData.notification = JSON.parse(this.formData.originalNotice);
       }
-      this.loadTargets();
       this.intervalValid = this.formData.schedule_interval
         ? this.validateInterval(this.formData.schedule_interval) : null;
       this.cronValid = this.formData.schedule_cron

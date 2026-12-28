@@ -93,6 +93,10 @@ class ChannelContext:
     def adapter(self) -> ChannelAdapter:
         return self._adapter
 
+    @property
+    def supports_notifications(self) -> bool:
+        return type(self._adapter).list_notification_targets is not ChannelAdapter.list_notification_targets
+
     def session_id_for(self, conversation_id: str) -> str:
         """Stable BoarAI session id for one external conversation."""
         return str(

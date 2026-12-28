@@ -96,10 +96,8 @@ class ExtensionAPIHandler:
         notices = False
         if m.extension_type == "channel":
             from ..extension.channel.host import get_channel_host
-            from ..extension.channel.adapter import ChannelAdapter
             notices = any(
-                owner == ext.name and type(ctx.adapter).list_notification_targets
-                is not ChannelAdapter.list_notification_targets
+                owner == ext.name and ctx.supports_notifications
                 for owner, ctx in get_channel_host().notification_contexts().values()
             )
         return {

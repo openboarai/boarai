@@ -1379,6 +1379,15 @@ class SessionManager:
                 continue
             yield row
 
+    async def notification_history(self, sources: set[str]) -> Dict[str, Dict[str, str]]:
+        """Match recent conversations without loading transcripts or exposing previews."""
+        history = {}
+        async for row in self._listed_sessions():
+            source = row["source"]
+            if source in sources and not row.get("archived") and row.get("message_count"):
+                history.setdefault(source, {})[row["session_id"]] = row["updated_at"]
+        return history
+
     async def session_counts(self, today: date) -> Dict[str, int]:
         """Count visible sessions once without sorting or retaining transcripts."""
         total = active = updated = 0

@@ -48,8 +48,20 @@ def register_script_routes(app, api):
 
     @route("GET", "/api/notifications/targets")
     async def targets(request, _):
-        from ..notification import destinations
-        return {"targets": await destinations()}
+        from ..notification import inventory
+        from ..extension.manager import get_extension_manager
+
+        result = await inventory(sessions=api._task_manager._session_manager)
+        manager = get_extension_manager()
+        known = {c["source_id"] for c in result["channels"]}
+        for records, state in ((manager.list_discovered_disabled(), "inactive"),
+                               (manager.list_failed(), "loadError")):
+            for row in records:
+                name = row.get("name")
+                if row.get("extension_type") == "channel" and name and name not in known:
+                    known.add(name)
+                    result["channels"].append(dict(source_id=name, channel_name=name, status=state))
+        return result
 
     @route("POST", "/api/notifications/test")
     async def test_notification(request, body):

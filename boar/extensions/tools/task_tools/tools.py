@@ -471,7 +471,7 @@ async def task_create_sub(ctx, **kwargs) -> Dict:
           "Manage persistent background tasks. For Python script creation use script_task_create instead. "
           "create: supply title and prompt for an AI job. For scheduled or recurring work ALWAYS include schedule. "
           "Omit schedule for manual execution. Check the returned schedule and task_id. "
-          "notification_targets: discover recipients before configuring requested delivery. Ask if ambiguous. "
+          "notification_targets: check channels and recipients first. For empty channels ask the user to message the bot and refresh. Never infer a recipient from history. Ask if ambiguous. "
           "create_notify: create AI task with notification. For scripts pass notification to script_task_create. "
           "configure_notify: replace notification settings for task_id. "
           "get: inspect one task, next run and last outcome. list: optionally filter by kind, status or parent_task_id. "
@@ -508,9 +508,9 @@ async def task_manager(ctx, **kwargs) -> Dict:
         return {"error": "action is required"}
     try:
         if action == "notification_targets":
-            from boarai.core.notification import destinations
+            from boarai.core.notification import inventory
             _only(kwargs, set())
-            return {"targets": await destinations(getattr(ctx, "session_id", None))}
+            return await inventory(getattr(ctx, "session_id", None))
         if action == "configure_notify":
             _only(kwargs, {"task_id", "notification"})
             tm = _get_tm(ctx)
