@@ -931,6 +931,16 @@
     "selectLoaded": "Select loaded"
   },
   "extensions": {
+    "all": "All",
+    "allStates": "All statuses",
+    "attention": "Needs attention",
+    "search": "Search by name, description or author",
+    "noMatches": "No matching extensions",
+    "tryAgain": "Try another search or change the filters.",
+    "reset": "Clear filters",
+    "moreActions": "More actions",
+    "errorDetails": "Error details",
+    "depsFailed": "Dependency installation failed",
     "browseStore": "Browse Store",
     "extensionManager": "Extension Manager",
     "manageExtensions": "Manage and configure your extensions.",

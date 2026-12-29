@@ -1803,6 +1803,9 @@ const BoarAiStore = {
       const list = Array.isArray(items) ? items : [];
       BoarAiStore.state.depsInstalls = list.map((it) => ({
         name: it.name || '',
+        extension_type: it.extension_type,
+        version: it.version,
+        description: it.description,
         packages: it.packages || [],
         started_at: it.started_at || 0,
         status: it.status || 'installing',
@@ -1825,9 +1828,14 @@ const BoarAiStore = {
         return;
       }
       const entry = idx > -1 ? list[idx] : null;
+      const metadata = {
+        extension_type: data.extension_type || entry?.extension_type,
+        version: data.version || entry?.version,
+        description: data.description || entry?.description,
+      };
       if (type === 'extension.deps_installing') {
         const next = {
-          name,
+          name, ...metadata,
           packages: data.packages || (entry ? entry.packages : []),
           started_at: data.started_at || (entry ? entry.started_at : Date.now() / 1000),
           status: 'installing',
@@ -1842,7 +1850,7 @@ const BoarAiStore = {
       }
       if (type === 'extension.deps_progress') {
         const target = entry || {
-          name,
+          name, ...metadata,
           packages: data.packages || [],
           started_at: Date.now() / 1000,
           status: 'installing',
@@ -1859,7 +1867,7 @@ const BoarAiStore = {
       }
       if (type === 'extension.deps_failed') {
         const target = entry || {
-          name,
+          name, ...metadata,
           packages: data.packages || [],
           started_at: Date.now() / 1000,
           status: 'failed',
@@ -1888,9 +1896,8 @@ const BoarAiStore = {
           }
         }
         BoarAiStore.actions.success(enabled ? window.i18n.t('notifications.extensionEnabled') : window.i18n.t('notifications.extensionDisabled'));
-        // A disable of a FAILED extension removes its card; refresh so the
-        // list and the failure registry stay in sync.
-        if (!enabled) BoarAiStore.actions.loadExtensions();
+        // A successful retry moves the extension out of the failure registry.
+        if (!enabled || !list?.some(ext => ext.id === id)) await BoarAiStore.actions.loadExtensions();
       } catch (error) {
         const detail = error?.message && !error.message.startsWith('HTTP ') ? error.message : '';
         const hint = error?.hint || '';

@@ -525,6 +525,11 @@ class ExtensionLoader:
                                   payload: Dict[str, Any]) -> None:
         """Best-effort bus publish for the dependency-install lifecycle."""
         try:
+            if event_type == EventType.EXTENSION_DEPS_INSTALLING:
+                entry = self._deps_installing.get(name, {})
+                payload = dict(payload)
+                for key in ("extension_type", "version", "description"):
+                    payload[key] = entry.get(key, "")
             await publish_event(event_type, payload, "extension_loader")
         except Exception as e:  # noqa: BLE001 — UI feed only, never fatal
             logger.debug(f"deps event publish skipped for '{name}': {e}")
@@ -815,11 +820,8 @@ class ExtensionLoader:
                 # deadline: the UI shows the real reason, and the next load
                 # attempt before the deadline is a cheap no-op.
                 self._deps_installing[name] = {
-                    "packages": list(missing),
-                    "started_at": self._deps_installing[name]["started_at"],
+                    **self._deps_installing[name],
                     "status": "failed",
-                    "lines": list(self._deps_installing[name].get("lines") or []),
-                    "last_line": self._deps_installing[name].get("last_line", ""),
                     "last_error": str(e),
                     "attempts": attempts,
                     "next_retry_at": time.time() + min(

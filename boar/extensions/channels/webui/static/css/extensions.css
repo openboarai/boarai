@@ -1,0 +1,137 @@
+.ext-page {
+  container: extensions / inline-size;
+  color: var(--text-primary);
+}
+.ext-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ext-toolbar h1 {
+  margin-inline-end: auto;
+  font-size: 22px;
+  line-height: 1.4;
+  font-weight: 650;
+  letter-spacing: -.02em;
+}
+.ext-search, .ext-toolbar select, .ext-refresh, .ext-attention, .ext-empty > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-control);
+  background: var(--surface-solid);
+  box-shadow: var(--ui-shadow);
+}
+.ext-toolbar svg { width: 16px; height: 16px; flex: none; }
+.ext-search { width: clamp(230px, 28%, 360px); cursor: text; }
+.ext-search input[type=search] {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+}
+.ext-search input::placeholder { color: var(--text-secondary); opacity: .8; }
+/* The surrounding label draws the focus ring for the whole search control. */
+#app main .ext-search input:focus { box-shadow: none; }
+.ext-toolbar select { cursor: pointer; padding-inline: 10px; }
+.ext-refresh { width: 38px; padding: 0; }
+.ext-refresh:disabled { opacity: .55; cursor: wait; }
+.ext-attention {
+  color: var(--accent-yellow-text);
+  background: var(--accent-yellow-soft);
+  border-color: rgb(var(--sun-500) / .35);
+  font-weight: 500;
+}
+.ext-attention:is(:hover, [aria-pressed=true]) { border-color: var(--accent-yellow); }
+.ext-empty > button, .ext-refresh:enabled:hover { background: var(--primary-soft); color: var(--primary-color); }
+.ext-toolbar :is(select, button):focus-visible, .ext-search:focus-within, .ext-empty > button:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+.ext-tabs {
+  display: flex;
+  gap: clamp(12px, 2vw, 28px);
+  margin: 16px 0 20px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--border-color);
+}
+.ext-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 12px 3px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+}
+.ext-tabs button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -3px; }
+.ext-tabs button:hover, .ext-tabs button[aria-pressed=true] { color: var(--primary-color); }
+.ext-tabs button[aria-pressed=true] { border-color: currentColor; font-weight: 600; }
+.ext-tabs span {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--border-hairline);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ext-tabs [aria-pressed=true] span { background: var(--accent-soft); }
+.ext-grid {
+  display: grid;
+  gap: 16px;
+  /* Four tracks at most, with three 16px gutters. Keep sparse results card-sized. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(320px, 25% - 12px)), 1fr));
+}
+.ext-skeleton, .ext-empty {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  background: var(--surface-solid);
+  padding: 20px;
+}
+.ext-empty { text-align: center; }
+.ext-skeleton { min-height: 176px; }
+.ext-skeleton b, .ext-skeleton span {
+  display: block;
+  border-radius: 8px;
+  background: var(--border-hairline);
+}
+.ext-skeleton b { width: 55%; height: 38px; }
+.ext-skeleton span { margin-top: 18px; height: 14px; }
+.ext-skeleton span:last-child { width: 76%; }
+@media (prefers-reduced-motion: no-preference) {
+  .ext-skeleton > * { animation: ext-loading 1.2s ease-in-out infinite alternate; }
+  @keyframes ext-loading { to { opacity: .4; } }
+}
+@container extensions (max-width: 760px) {
+  .ext-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+  .ext-toolbar h1 { font-size: 20px; }
+  .ext-attention { grid-column: 2 / -1; justify-self: end; }
+  .ext-search { grid-column: 1; grid-row: 2; width: 100%; padding-inline: 9px; }
+  .ext-toolbar select { grid-column: 2; grid-row: 2; max-width: 128px; padding-inline: 6px; }
+  .ext-refresh { grid-column: 3; grid-row: 2; }
+  .ext-tabs { margin: 10px 0 16px; gap: 14px; }
+  .ext-grid { gap: 12px; }
+}
+@container extensions (max-width: 360px) {
+  .ext-search { grid-column: 1 / -1; }
+  .ext-toolbar select { grid-column: 1 / 3; grid-row: 3; max-width: none; }
+  .ext-refresh { grid-row: 3; }
+}
+@media (max-width: 767.98px) {
+  .ext-toolbar select { font-size: 16px; }
+}

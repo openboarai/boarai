@@ -931,6 +931,16 @@
     "selectLoaded": "全选已加载"
   },
   "extensions": {
+    "all": "全部",
+    "allStates": "全部状态",
+    "attention": "需处理",
+    "search": "搜索名称、描述或作者",
+    "noMatches": "没有匹配的扩展",
+    "tryAgain": "请尝试其他关键词或调整筛选条件。",
+    "reset": "清除筛选",
+    "moreActions": "更多操作",
+    "errorDetails": "错误详情",
+    "depsFailed": "依赖安装失败",
     "browseStore": "浏览商店",
     "extensionManager": "扩展管理器",
     "manageExtensions": "管理和配置您的扩展。",

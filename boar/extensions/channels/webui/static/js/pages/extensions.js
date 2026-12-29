@@ -9,188 +9,157 @@
  */
 
 const extensionIcons = {
-  adapters: 'plug', tools: 'wrench', plugins: 'puzzle', skills: 'sparkles', mcp: 'network',
+  adapters: 'message-square', tools: 'wrench', plugins: 'puzzle', skills: 'sparkles', mcp: 'git-branch',
 };
 const extensionGroups = {
   channel: 'adapters', tool: 'tools', plugin: 'plugins', skill: 'skills', mcp: 'mcp',
 };
 
+function extensionState(ext) {
+  if (ext.status === 'failed' || ext.deps?.status === 'failed') return 'attention';
+  if (ext.status === 'installing') return 'installing';
+  return ext.enabled ? 'active' : 'disabled';
+}
+
 const ExtensionsPage = {
   name: 'ExtensionsPage',
   
   template: `
-    <div class="page-shell animate-fade-in">
-      <!-- Secondary Navigation -->
-      <div class="mb-6">
-        <tab-bar :model-value="activeTab" :tabs="tabs"
-                 @update:model-value="activeTab = $event"></tab-bar>
+    <div class="page-shell ext-page animate-fade-in" :aria-busy="extensionsLoading">
+      <div class="ext-toolbar">
+        <h1>{{ t('extensions.extensionManager') }}</h1>
+        <button v-if="attentionCount" class="ext-attention" :aria-pressed="statusFilter === 'attention'"
+                @click="showAttention">
+          <i data-lucide="alert-circle" aria-hidden="true"></i>
+          {{ t('extensions.attention') }} {{ attentionCount }}
+        </button>
+        <label class="ext-search">
+          <i data-lucide="search" aria-hidden="true"></i>
+          <input v-model="query" type="search" :placeholder="t('extensions.search')"
+                 :aria-label="t('extensions.search')" @keydown.esc="query = ''">
+        </label>
+        <select v-model="statusFilter" :aria-label="t('extensions.allStates')">
+          <option value="all">{{ t('extensions.allStates') }}</option>
+          <option value="active">{{ t('extensions.active') }}</option>
+          <option value="disabled">{{ t('extensions.disabled') }}</option>
+          <option value="installing">{{ t('extensions.depsInstalling') }}</option>
+          <option value="attention">{{ t('extensions.attention') }}</option>
+        </select>
+        <button class="ext-refresh" :disabled="extensionsLoading" @click="loadExtensions"
+                :title="t('common.refresh')" :aria-label="t('common.refresh')">
+          <i data-lucide="refresh-cw" aria-hidden="true"></i>
+        </button>
       </div>
-
-      <!-- Loading State -->
-      <div v-if="extensionsLoading" class="flex items-center justify-center py-12">
-        <loading-component size="lg" :text="t('common.loading')"></loading-component>
+      <div class="ext-tabs" role="group" :aria-label="t('extensions.extensionManager')">
+        <button v-for="tab in [{id:'all', label:t('extensions.all'), count:totalCount}, ...tabs]"
+                :key="tab.id" :aria-pressed="activeTab === tab.id" @click="activeTab = tab.id">
+          {{ tab.label }} <span>{{ tab.count }}</span>
+        </button>
       </div>
-
+      <div v-if="extensionsLoading && !totalCount" class="ext-grid" role="status" :aria-label="t('common.loading')">
+        <div v-for="n in 6" :key="n" class="ext-skeleton" aria-hidden="true"><b></b><span></span></div>
+      </div>
       <div v-else :key="activeTab">
         <router-link v-if="activeTab === 'skills'" to="/settings?tab=learning" class="inline-block text-sm text-primary mb-3 hover:underline">{{ t('settings.learning') }} →</router-link>
-        <!-- Empty State -->
-        <div v-if="activeExtensions.length === 0"
-             class="${UiClasses.card} overflow-hidden">
-          <empty-state-component
-            :icon="activeIcon"
-            :title="t('extensions.noExtensions')"
-            :description="t('extensions.noExtensionsDesc')">
+        <div v-if="!activeExtensions.length" class="ext-empty" role="status">
+          <empty-state-component :icon="filtered ? 'search' : activeIcon"
+            :title="t(filtered ? 'extensions.noMatches' : 'extensions.noExtensions')"
+            :description="t(filtered ? 'extensions.tryAgain' : 'extensions.noExtensionsDesc')">
           </empty-state-component>
+          <button v-if="filtered" @click="resetFilters">{{ t('extensions.reset') }}</button>
         </div>
 
         <!-- Extension Cards -->
-        <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-          <div v-for="ext in activeExtensions" :key="ext.id"
-               class="flex flex-col ${UiClasses.card} overflow-hidden hover:shadow-md transition-shadow duration-200"
-               :class="ext.status === 'failed'
-                 ? 'border-red-300 dark:border-red-800'
-                 : ext.status === 'installing'
-                 ? 'border-sun-300 dark:border-sun-800'
-                 : 'border-gray-200 dark:border-gray-700'">
-            <div class="flex flex-col flex-1 p-4">
-              <div class="flex items-start justify-between pb-3">
-                <!-- Extension Info -->
-                <div class="flex items-start gap-3 flex-1 min-w-0">
-                  <div class="flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center"
-                       :class="ext.status === 'failed'
-                         ? 'bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400'
-                         : ext.status === 'installing'
-                         ? 'bg-sun-100 dark:bg-sun-900/40 text-sun-600 dark:text-sun-400'
-                         : (ext.enabled
-                         ? 'bg-primary/10 text-primary'
-                         : 'bg-gray-100 dark:bg-gray-700 text-gray-500')">
-                    <i :data-lucide="ext.status === 'failed' ? 'alert-triangle' : ext.status === 'installing' ? 'loader-circle' : activeIcon"
-                       :class="ext.status === 'installing' ? 'animate-spin' : ''" class="w-5 h-5"></i>
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2">
-                      <h3 class="text-sm font-semibold text-gray-900 dark:text-white truncate">{{ ext.name }}</h3>
-                      <span v-if="ext.status === 'failed'"
-                            class="${UiClasses.badgeSm} bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300">
-                        {{ t('extensions.loadFailed') }}
-                      </span>
-                      <span v-else-if="ext.status === 'installing'"
-                            class="${UiClasses.badgeSm} bg-sun-100 dark:bg-sun-900/40 text-sun-700 dark:text-sun-300">
-                        {{ t('extensions.depsInstalling') }}
-                      </span>
-                    </div>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-2">{{ ext.description }}</p>
-                    <div class="flex items-center gap-2 mt-2">
-                      <span v-if="ext.supports_notifications" class="${UiClasses.badgeSm} bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-300">{{ t('taskNotice.title') }}</span>
-                      <span v-if="ext.version" class="text-xs text-gray-500 dark:text-gray-400">v{{ ext.version }}</span>
-                      <span v-if="ext.source === 'system'" class="${UiClasses.badgeSm} bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-300">{{ t('extensions.sourceSystem') }}</span>
-                      <span v-else-if="ext.source === 'agent'" class="${UiClasses.badgeSm} bg-sun-100 dark:bg-sun-900/40 text-sun-700 dark:text-sun-300">{{ t('extensions.sourceLocal') }}</span>
-                      <span v-else-if="ext.source === 'local'" class="${UiClasses.badgeSm} bg-sun-100 dark:bg-sun-900/40 text-sun-700 dark:text-sun-300">{{ t('extensions.sourceLocal') }}</span>
-                      <span v-else-if="ext.source === 'user'" class="${UiClasses.badgeSm} bg-mint-100 dark:bg-mint-900/40 text-mint-700 dark:text-mint-300">{{ t('extensions.sourceUser') }}</span>
-                      <span v-if="ext.trusted && ext.source !== 'system'" :title="t('extensions.trustedHint')"
-                            class="${UiClasses.badgeSm} bg-sun-100 dark:bg-sun-900/40 text-sun-700 dark:text-sun-300">
-                        <i data-lucide="shield-check" class="w-3 h-3 mr-0.5"></i>{{ t('extensions.trustedBadge') }}
-                      </span>
-                    </div>
-                    <!-- v2: contributes capability badges -->
-                    <div v-if="hasContributions(ext)" class="flex flex-wrap gap-1 mt-2">
-                      <span v-for="(c, ci) in contributionBadges(ext)" :key="ci"
-                            :title="c.title"
-                            class="${UiClasses.badgeSm} bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
-                        {{ c.label }}
-                      </span>
-                    </div>
-                    <!-- Dependency install progress: amber, non-alarming.
-                         The global panel carries the pip output tail; the
-                         card summarizes state + last error on failure. -->
-                    <div v-if="ext.status === 'installing'"
-                         class="mt-2 text-xs rounded-lg bg-sun-50 dark:bg-sun-900/20 border border-sun-200 dark:border-sun-800 p-2 space-y-1">
-                      <p class="text-sun-700 dark:text-sun-300 break-words">
-                        {{ t('extensions.depsInstallingHint', { packages: (ext.deps?.packages || []).join(', ') }) }}
-                      </p>
-                      <p v-if="ext.deps?.status === 'installing' && ext.deps.last_line"
-                         class="text-[10px] font-mono text-sun-600/80 dark:text-sun-400/80 truncate"
-                         :title="ext.deps.last_line">{{ ext.deps.last_line }}</p>
-                      <template v-else-if="ext.deps?.status === 'failed'">
-                        <p class="text-red-600 dark:text-red-400 break-words line-clamp-3">{{ ext.deps.last_error }}</p>
-                        <p class="text-[10px] text-sun-600 dark:text-sun-400 font-mono">
-                          deps.installing · {{ t('extensions.retryCount', { count: ext.deps.attempts || 0 }) }}
-                        </p>
-                      </template>
-                    </div>
-                    <!-- Load failure detail: error + actionable hint (the
-                         answer to "code or declaration?" must not require
-                         reading server logs) -->
-                    <div v-if="ext.status === 'failed'"
-                         class="mt-2 text-xs rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 p-2 space-y-1">
-                      <p class="text-red-700 dark:text-red-300 break-words line-clamp-3">{{ ext.error }}</p>
-                      <p v-if="ext.hint" class="text-red-600/90 dark:text-red-400/90 break-words">{{ ext.hint }}</p>
-                      <p class="text-[10px] text-red-500 dark:text-red-400 font-mono">
-                        {{ ext.failure_code }}<template v-if="ext.attempts"> · {{ t('extensions.retryCount', { count: ext.attempts }) }}</template>
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Toggle Switch / Retry -->
-                <div class="flex-shrink-0 ml-4">
-                  <button v-if="ext.status === 'failed'" @click="toggleExtension(activeTab, ext.id, true)"
-                          :title="t('extensions.retryLoad')"
-                          class="inline-flex items-center justify-center w-9 h-9 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
-                    <i data-lucide="refresh-cw" class="w-4 h-4"></i>
-                  </button>
-                  <toggle-switch v-else-if="ext.status !== 'installing'" :model-value="ext.enabled" size="lg"
-                                 @update:model-value="toggleExtension(activeTab, ext.id, $event)"></toggle-switch>
+        <div v-else class="ext-grid">
+          <article v-for="ext in activeExtensions" :key="ext._group + ':' + ext.id + ':' + (ext.status || 'loaded')"
+                   class="ext-card" :data-state="cardState(ext)">
+            <header class="ext-head">
+              <div class="ext-icon" :data-tone="cardTone(ext)" aria-hidden="true"><i :data-lucide="cardIcon(ext)"></i></div>
+              <div class="ext-identity">
+                <h3 :title="ext.name || ext.id">{{ ext.name || ext.id }}</h3>
+                <div class="ext-meta">
+                  <span v-if="activeTab === 'all'">{{ t('extensions.' + ext._group) }}</span>
+                  <span v-if="ext.version">v{{ ext.version }}</span>
+                  <span v-if="ext.source">{{ sourceLabel(ext.source) }}</span>
+                  <span v-if="ext.trusted && ext.source !== 'system'" :title="t('extensions.trustedHint')">{{ t('extensions.trustedBadge') }}</span>
+                  <span v-if="ext.supports_notifications" :title="t('taskNotice.title')" :aria-label="t('taskNotice.title')">
+                    <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                  </span>
                 </div>
               </div>
-
-              <!-- Actions -->
-              <div class="flex items-center justify-end gap-2 mt-auto pt-3 border-t border-gray-100 dark:border-gray-700">
-                <template v-if="ext.status === 'failed'">
-                  <button v-if="ext.failure_code === 'gate.inprocess_untrusted'"
-                          @click="trustExtension(activeTab, ext.id)"
-                          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sun-700 dark:text-sun-300 rounded-lg bg-sun-50 dark:bg-sun-900/20 hover:bg-sun-100 dark:hover:bg-sun-900/40 border border-sun-200 dark:border-sun-800 transition-colors">
-                    <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
-                    {{ t('extensions.trustAndLoad') }}
-                  </button>
-                  <button @click="openSettings(ext)"
-                          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
-                    <i data-lucide="settings" class="w-3.5 h-3.5"></i>
-                    {{ t('extensions.settings') }}
-                  </button>
-                  <button @click="stopFailedRetries(activeTab, ext.id)"
-                          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
-                    <i data-lucide="ban" class="w-3.5 h-3.5"></i>
-                    {{ t('extensions.stopRetries') }}
-                  </button>
-                </template>
-                <template v-else-if="ext.status === 'installing'">
-                  <span class="text-[11px] text-sun-600 dark:text-sun-400 mr-auto">{{ t('extensions.depsInstallingAuto') }}</span>
-                </template>
-                <template v-else>
-                  <button v-if="ext.source !== 'system' && ext.trusted" @click="untrustExtension(activeTab, ext.id)"
-                          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sun-700 dark:text-sun-300 hover:text-sun-800 dark:hover:text-sun-200 rounded-lg hover:bg-sun-50 dark:hover:bg-sun-900/20 transition-colors">
-                    <i data-lucide="shield-off" class="w-3.5 h-3.5"></i>
-                    {{ t('extensions.revokeTrust') }}
-                  </button>
-                  <!-- Hidden when the extension declares nothing to
-                       configure: an empty dialog is worse than no button. -->
-                  <button v-if="ext.has_settings" @click="openSettings(ext)"
-                          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
-                    <i data-lucide="settings" class="w-3.5 h-3.5"></i>
-                    {{ t('extensions.settings') }}
-                  </button>
-                  <button v-if="ext.source !== 'system'" @click="uninstallExtension(activeTab, ext.id)"
-                          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
-                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                    {{ t('extensions.uninstall') }}
-                  </button>
-                </template>
-              </div>
+              <toggle-switch v-if="ext.status !== 'failed' && ext.status !== 'installing'"
+                             :model-value="ext.enabled" size="lg" :aria-label="ext.name || ext.id"
+                             @update:model-value="toggleExtension(ext._group, ext.id, $event)"></toggle-switch>
+            </header>
+            <div v-if="cardState(ext) === 'failed'" class="ext-issue">
+              <p>{{ ext.hint || ext.error || ext.deps?.last_error || cardStatusLabel(ext) }}</p>
+              <details>
+                <summary>{{ t('extensions.errorDetails') }}</summary>
+                <pre>{{ errorDetails(ext) }}</pre>
+              </details>
             </div>
-          </div>
+            <div v-else-if="ext.status === 'installing'" class="ext-install">
+              <p>{{ t('depsPanel.packages', { list: (ext.deps?.packages || []).join(', ') }) }}</p>
+              <progress :aria-label="t('extensions.depsInstalling')"></progress>
+              <small :title="ext.deps?.last_line">{{ ext.deps?.last_line || t('extensions.depsInstallingAuto') }}</small>
+            </div>
+            <p v-else-if="ext.description" class="ext-description" :title="ext.description">{{ ext.description }}</p>
+            <button v-if="hasContributions(ext)" class="ext-capabilities" aria-haspopup="dialog"
+                    :aria-label="(ext.name || ext.id) + ' · ' + capabilitySummary(ext)"
+                    @click="capabilityExt = ext">
+              {{ capabilitySummary(ext) }} <i data-lucide="chevron-right" aria-hidden="true"></i>
+            </button>
+            <footer class="ext-footer">
+              <span class="ext-status">{{ cardStatusLabel(ext) }}</span>
+              <div v-if="ext.status !== 'installing'" class="ext-actions">
+                <button v-if="ext.status === 'failed' && ext.failure_code === 'gate.inprocess_untrusted'"
+                        class="ext-action is-primary" @click="trustExtension(ext._group, ext.id)">
+                  {{ t('extensions.trustAndLoad') }}
+                </button>
+                <button v-else-if="ext.status === 'failed'" class="ext-action is-primary"
+                        @click="toggleExtension(ext._group, ext.id, true)">{{ t('extensions.retryLoad') }}</button>
+                <button v-else-if="ext.has_settings" class="ext-action" @click="openSettings(ext)">
+                  <i data-lucide="settings" class="w-4 h-4"></i>{{ t('extensions.settings') }}
+                </button>
+                <details v-if="ext.status === 'failed' || ext.source !== 'system'" class="ext-more"
+                         @keydown.esc.stop.prevent="closeCardMenu($event, true)"
+                         @focusout="closeCardMenu($event)" @toggle="focusCardMenu($event)">
+                  <summary :aria-label="t('extensions.moreActions') + ' · ' + (ext.name || ext.id)"
+                           :title="t('extensions.moreActions')"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="3" cy="9" r="1.5"/><circle cx="9" cy="9" r="1.5"/><circle cx="15" cy="9" r="1.5"/></svg></summary>
+                  <div class="ext-popover" @mousedown.prevent @click="closeCardMenu($event, true)">
+                    <template v-if="ext.status === 'failed'">
+                      <button v-if="ext.failure_code === 'gate.inprocess_untrusted'"
+                              @click="toggleExtension(ext._group, ext.id, true)">{{ t('extensions.retryLoad') }}</button>
+                      <button @click="openSettings(ext)">{{ t('extensions.settings') }}</button>
+                      <button class="is-danger" @click="stopFailedRetries(ext._group, ext.id)">{{ t('extensions.stopRetries') }}</button>
+                    </template>
+                    <template v-else>
+                      <button v-if="ext.trusted" @click="untrustExtension(ext._group, ext.id)">{{ t('extensions.revokeTrust') }}</button>
+                      <button class="is-danger" @click="uninstallExtension(ext._group, ext.id)">{{ t('extensions.uninstall') }}</button>
+                    </template>
+                  </div>
+                </details>
+              </div>
+            </footer>
+          </article>
         </div>
       </div>
+
+      <base-modal :model-value="!!capabilityExt" @close="capabilityExt = null"
+                  :title="capabilityExt && (capabilityExt.name || capabilityExt.id)" icon="layers"
+                  body-class="ext-cap-body" max-h-class="ext-cap-panel">
+        <div v-if="capabilityExt" class="ext-cap-list">
+          <section v-for="group in contributionBadges(capabilityExt)" :key="group.label">
+            <h4>{{ group.label }}</h4>
+            <ul>
+              <li v-for="(item, index) in group.items" :key="index">
+                <span v-if="item.method" :data-method="item.method">{{ item.method }}</span>
+                <code>{{ item.text }}</code>
+              </li>
+            </ul>
+          </section>
+        </div>
+      </base-modal>
 
       <!-- Settings dialog: a custom iframe panel + declared action buttons -->
       <extension-settings-modal v-model="settingsOpen"
@@ -207,7 +176,10 @@ const ExtensionsPage = {
 
   data() {
     return {
-      activeTab: 'adapters',
+      activeTab: 'all',
+      query: '',
+      statusFilter: 'all',
+      capabilityExt: null,
       settingsOpen: false,
       settingsId: '',
       settingsName: ''
@@ -223,7 +195,7 @@ const ExtensionsPage = {
       return window.BoarAiStore ? window.BoarAiStore.state.extensions : { adapters: [], tools: [], plugins: [], skills: [], mcp: [], failed: [] };
     },
 
-    // Live background pip-install states (global panel + amber cards here).
+    // The global install panel and the cards share live progress.
     installing() {
       return window.BoarAiStore ? window.BoarAiStore.state.depsInstalls : [];
     },
@@ -232,19 +204,19 @@ const ExtensionsPage = {
     // through ext.deps, without a linear lookup per field in each card.
     groupedExtensions() {
       const groups = Object.fromEntries(Object.keys(extensionIcons)
-        .map(id => [id, [...(this.extensions[id] || [])]]));
+        .map(id => [id, (this.extensions[id] || []).map(ext => ({ ...ext, _group: id }))]));
       for (const deps of this.installing || []) {
         const id = extensionGroups[deps.extension_type] || 'plugins';
         groups[id].push({
-          id: deps.name, name: deps.name, description: deps.description || '',
-          version: deps.version || '', source: 'user', status: 'installing', deps,
+          _group: id, id: deps.name, name: deps.name, description: deps.description || '',
+          version: deps.version || '', source: deps.source || '', status: 'installing', deps,
           enabled: false, contributes: {},
         });
       }
       for (const item of this.extensions.failed || []) {
         const id = extensionGroups[item.extension_type] || 'plugins';
         groups[id].push({
-          id: item.name, name: item.name, description: item.description || '',
+          _group: id, id: item.name, name: item.name, description: item.description || '',
           version: item.version || '', source: item.source || 'user', status: 'failed',
           enabled: false, error: item.error || '', hint: item.hint || '',
           failure_code: item.code || '', attempts: item.attempts || 0,
@@ -253,13 +225,36 @@ const ExtensionsPage = {
       }
       return groups;
     },
+    totalCount() {
+      return this.tabs.reduce((sum, tab) => sum + tab.count, 0);
+    },
+    attentionCount() {
+      return Object.values(this.groupedExtensions).flat().filter(ext => extensionState(ext) === 'attention').length;
+    },
+    filtered() {
+      return Boolean(this.query.trim()) || this.statusFilter !== 'all';
+    },
     tabs() {
       return Object.entries(this.groupedExtensions).map(([id, rows]) => ({
         id, label: this.t('extensions.' + id), count: rows.length,
       }));
     },
-    activeExtensions() { return this.groupedExtensions[this.activeTab]; },
-    activeIcon() { return extensionIcons[this.activeTab]; },
+    activeExtensions() {
+      const rows = this.activeTab === 'all'
+        ? Object.values(this.groupedExtensions).flat()
+        : this.groupedExtensions[this.activeTab];
+      const needle = this.query?.trim().toLowerCase();
+      const issues = [], others = [];
+      for (const ext of rows) {
+        const state = extensionState(ext);
+        if (this.statusFilter && this.statusFilter !== 'all' && state !== this.statusFilter) continue;
+        if (needle && ![ext.name, ext.id, ext.description, ext.author]
+          .some(value => String(value || '').toLowerCase().includes(needle))) continue;
+        (state === 'attention' ? issues : others).push(ext);
+      }
+      return issues.concat(others);
+    },
+    activeIcon() { return extensionIcons[this.activeTab] || 'puzzle'; },
   },
 
   mounted() {
@@ -269,6 +264,16 @@ const ExtensionsPage = {
   // Icons hydrate automatically via app.js MutationObserver.
 
   methods: {
+    resetFilters() {
+      this.query = '';
+      this.statusFilter = 'all';
+      this.activeTab = 'all';
+    },
+    showAttention() {
+      const clear = this.statusFilter === 'attention' && this.activeTab === 'all' && !this.query;
+      this.resetFilters();
+      if (!clear) this.statusFilter = 'attention';
+    },
     async loadExtensions() {
       if (window.BoarAiStore) {
         await window.BoarAiStore.actions.loadExtensions();
@@ -325,12 +330,74 @@ const ExtensionsPage = {
       await window.BoarAiStore.actions.untrustExtension(id);
     },
     
+    cardState(ext) {
+      const state = extensionState(ext);
+      return state === 'attention' ? 'failed' : state === 'active' ? 'enabled' : state;
+    },
+
+    cardStatusLabel(ext) {
+      if (ext.status === 'installing') {
+        return this.t(ext.deps?.status === 'failed' ? 'extensions.depsFailed' : 'extensions.depsInstalling');
+      }
+      if (ext.status === 'failed') return this.t('extensions.loadFailed');
+      return this.t(ext.enabled ? 'extensions.active' : 'extensions.disabled');
+    },
+
+    cardIcon(ext) {
+      const icons = {
+        webui: 'monitor', browser_tools: 'globe', browser_runtime: 'layers',
+        file_tools: 'folder-open', memory_tools: 'brain', shell_tools: 'terminal',
+        skill_tools: 'sparkles', task_tools: 'list-checks', web_tools: 'search',
+        telegram: 'send', wechat: 'message-square', email: 'inbox',
+      };
+      const id = String(ext.id || '').toLowerCase();
+      return Object.hasOwn(icons, id) ? icons[id] : extensionIcons[ext._group] || 'puzzle';
+    },
+
+    cardTone(ext) {
+      let hash = 0;
+      for (const char of String(ext.id)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+      return hash % 6;
+    },
+
+    sourceLabel(source) {
+      if (source === 'system') return this.t('extensions.sourceSystem');
+      if (source === 'agent' || source === 'local') return this.t('extensions.sourceLocal');
+      return source === 'user' ? this.t('extensions.sourceUser') : source;
+    },
+
+    capabilitySummary(ext) {
+      const badges = this.contributionBadges(ext);
+      const visible = badges.slice(0, 2).map(item => item.label).join(' · ');
+      return badges.length > 2 ? visible + '  +' + (badges.length - 2) : visible;
+    },
+
+    errorDetails(ext) {
+      const attempts = ext.attempts || ext.deps?.attempts || 0;
+      return [
+        ext.failure_code, ext.error || ext.deps?.last_error, ext.hint,
+        ext.deps?.packages?.join(', '),
+        attempts && this.t('extensions.retryCount', { count: attempts }),
+      ].filter(Boolean).join('\n') || this.cardStatusLabel(ext);
+    },
+
+    focusCardMenu(event) {
+      const menu = event.currentTarget;
+      if (menu.open && !menu.contains(document.activeElement)) menu.querySelector('summary').focus();
+    },
+
+    closeCardMenu(event, restoreFocus = false) {
+      const menu = event.currentTarget.closest('details');
+      if (!restoreFocus && menu.contains(event.relatedTarget)) return;
+      menu.open = false;
+      if (restoreFocus) menu.querySelector('summary').focus();
+    },
+
     hasContributions(ext) {
       return !!(ext.contributes && (ext.contributes.tools?.length || ext.contributes.routes?.length || ext.contributes.hooks?.length || ext.contributes.hook_points?.length || ext.contributes.services?.length));
     },
 
-    // Capability chips. Each chip is {label, title}: the label is localized,
-    // the title lists the underlying names so "hook points:2" is actionable.
+    // Preserve individual declarations, including names that contain commas.
     contributionBadges(ext) {
       const c = ext.contributes || {};
       const badges = [];
@@ -338,7 +405,11 @@ const ExtensionsPage = {
         if (!items?.length) return;
         badges.push({
           label: `${this.t(i18nKey)} ${items.length}`,
-          title: items.map((i) => (Array.isArray(i) ? i.join(' / ') : i)).join(', '),
+          items: items.map(item => {
+            const text = Array.isArray(item) ? item.join(' / ') : String(item);
+            const route = items === c.routes && /^([A-Z]+|\*)\s+(.+)$/.exec(text);
+            return route ? { method: route[1], text: route[2] } : { text };
+          }),
         });
       };
       add('extensions.contributesTools', c.tools);
