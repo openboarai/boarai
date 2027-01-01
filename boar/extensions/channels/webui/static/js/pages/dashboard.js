@@ -18,13 +18,13 @@ const DashboardPage = {
         <h1>{{ t('dashboard.overview') }}</h1>
         <span v-if="statsFailed" role="alert">{{ t('dashboard.failed') }}</span>
         <base-button variant="secondary" icon="refresh-cw" size="sm" :loading="refreshing" @click="loadAll(true)">
-          {{ t('common.refresh') }}
+          {{ t(statsFailed ? 'common.retry' : 'common.refresh') }}
         </base-button>
       </header>
 
       <!-- 4 Stat Cards: 2x2 on phones (a single column wastes half the
            viewport), 4 across from 1024px. -->
-      <div class="overview-metrics grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
+      <div :aria-busy="initialLoad" :class="{ 'metrics-open': metricsOpen }" class="overview-metrics grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
 
         <!-- Tokens Card -->
         <stat-card :label="t('dashboard.totalTokens')" :value="formatNumber(tokens.total)"
@@ -88,6 +88,9 @@ const DashboardPage = {
         </stat-card>
       </div>
 
+      <button class="metric-switch" :aria-expanded="metricsOpen" @click="metricsOpen=!metricsOpen">
+        {{ t(metricsOpen ? 'interface.less' : 'interface.metricDetails') }}
+      </button>
       <section class="glass-card trends">
         <div class="trend-controls">
           <button v-for="n in [1,7,30]" :key="n" :aria-pressed="period === n" @click="period=n">
@@ -95,7 +98,7 @@ const DashboardPage = {
           </button>
         </div>
         <figure v-for="chart in charts" :key="chart.key">
-          <figcaption :title="chart.key === 'volume' ? t('data.inputTokens') : null">{{ t('dashboard.' + chart.key) }}
+          <figcaption :title="chart.key === 'volume' ? t('data.inputTokens') : null">{{ t('dashboard.' + chart.key) }} · {{ t('dashboard.' + (period === 1 ? 'todayTokens' : period === 7 ? 'week' : 'month')) }}
             <strong>{{ chart.summary }}</strong>
           </figcaption>
           <div v-if="chart.points.length" class="trend-bars" :class="chart.key">
@@ -104,7 +107,7 @@ const DashboardPage = {
               <span v-if="p.height > 0" :style="{height:p.height+'%'}"></span>
             </div>
           </div>
-          <div v-else class="trend-bars">—</div>
+          <div v-else class="trend-bars trend-empty">{{ t(initialLoad ? 'common.loading' : statsFailed ? 'dashboard.failed' : 'dashboard.noRequests') }}</div>
           <div v-if="chart.points.length" class="trend-axis">
             <span>{{ chart.points[0].label }}</span><span>{{ chart.points[chart.points.length-1].label }}</span>
           </div>
@@ -121,7 +124,7 @@ const DashboardPage = {
           </button>
         </header>
         <div v-if="recentRequests.length === 0" class="text-sm ${UiClasses.statLabel} text-center py-8">
-          {{ tokens.total != null ? t('dashboard.noRequests') : statsFailed ? '—' : t('common.loading') }}
+          {{ tokens.total != null ? t('dashboard.noRequests') : statsFailed ? t('dashboard.failed') : t(initialLoad ? 'common.loading' : 'dashboard.noRequests') }}
         </div>
         <div v-else class="data-table-scroll" style="--table-min: 620px">
           <table class="data-table">
@@ -167,7 +170,7 @@ const DashboardPage = {
       tokens: {}, sessions: {}, extensions: {}, llmStatus: {},
       extensionDots: { running: 'bg-mint-500', error: 'bg-red-500', disabled: 'bg-gray-300 dark:bg-gray-600' },
       recentRequests: [], expanded: false, period: 7, historyStats: {},
-      statsFailed: false, refreshing: false,
+      statsFailed: false, refreshing: false, initialLoad: true, metricsOpen: false,
     };
   },
 
@@ -206,8 +209,8 @@ const DashboardPage = {
         rate.push({ label, text, height: hit });
       });
       return [
-        { key: 'volume', points: volume, summary: values.length ? this.formatNumber(total) : '—' },
-        { key: 'rate', points: rate, summary: latest },
+        { key: 'volume', points: total ? volume : [], summary: values.length ? this.formatNumber(total) : '—' },
+        { key: 'rate', points: total ? rate : [], summary: latest },
       ];
     },
   },
@@ -267,6 +270,7 @@ const DashboardPage = {
         ]);
         this.statsFailed = results.includes(false);
       } finally {
+        this.initialLoad = false;
         this.refreshing = false;
         this._loadAllInFlight = false;
       }

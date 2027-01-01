@@ -63,6 +63,7 @@ const SetupPage = {
               <span v-if="strengthMessage" class="text-xs"
                     :class="strengthColor">{{ strengthMessage }}</span>
             </div>
+            <p v-if="key" role="status" class="key-note">{{ copied ? t('setup.copied') : t('interface.keepKey') }}</p>
           </form-field>
 
           <!-- Remote first-run: prove console access with the printed code -->
@@ -91,7 +92,7 @@ const SetupPage = {
             <span>
               {{ t('unlock.remember') || 'Remember this device' }}
               <span class="block text-xs text-gray-400 dark:text-gray-400">
-                {{ t('unlock.rememberHint') || 'Off = signed out when the browser closes.' }}
+                {{ t(remember ? 'interface.rememberOn' : 'unlock.rememberHint') || 'Off = signed out when the browser closes.' }}
               </span>
             </span>
           </label>
@@ -248,6 +249,7 @@ const SetupPage = {
           .replace(/\//g, '_')
           .replace(/=+$/, '');
         this.key = `boarai_${b64}`;
+        this.copied = false;
         this.reveal = true; // the operator must be able to copy it
       } catch (e) {
         this.error = this.t('setup.generateFailed')

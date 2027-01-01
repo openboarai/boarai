@@ -2,7 +2,9 @@
 Task API handler for BoarAi system.
 """
 
+import asyncio
 import logging
+from datetime import datetime
 from typing import Any, Optional
 
 from aiohttp import web
@@ -10,7 +12,7 @@ from aiohttp import web
 from .manager import get_task_manager
 from .kind import TaskKind
 from .status import TaskStatus
-from .schedule_expr import parse_schedule
+from .schedule_expr import initialize_schedule, parse_schedule
 from boarai.core.runtime import parse_json_object
 
 logger = logging.getLogger(__name__)
@@ -59,6 +61,20 @@ class TaskAPIHandler:
         except Exception as e:
             logger.error(f"Error listing tasks: {e}")
             return self._err(500, "INTERNAL_ERROR", str(e))
+
+    async def handle_schedule_preview(self, request: web.Request) -> web.Response:
+        """Calculate the first deadline using the same rules as task creation."""
+        try:
+            payload, error = parse_json_object(await request.read())
+            if error:
+                raise ValueError("Expected a schedule object")
+            schedule = parse_schedule(payload)
+            if schedule is None:
+                raise ValueError("Missing schedule")
+            await asyncio.to_thread(initialize_schedule, schedule, datetime.now())
+            return self._ok({"next_run_at": schedule.next_run_at.isoformat(timespec="seconds")})
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            return self._err(400, "INVALID_SCHEDULE", "Invalid schedule")
 
     # --- Create ---
 

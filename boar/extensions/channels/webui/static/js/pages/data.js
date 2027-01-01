@@ -23,7 +23,7 @@ const DataPage = {
   name: 'DataPage',
   
   template: `
-    <div class="page-shell animate-fade-in flex flex-col flex-1 min-h-0">
+    <div class="data-page page-shell animate-fade-in flex flex-col flex-1 min-h-0">
       <!-- Secondary Navigation -->
       <div class="mb-6">
         <tab-bar :model-value="activeTab" :tabs="tabs"
@@ -37,12 +37,14 @@ const DataPage = {
         <div v-if="activeTab === 'ownerSettings'" class="space-y-4">
           <card-section icon="user-cog" :title="t('data.ownerSettings')" body-class="p-4">
             <template #header-actions>
-              <span v-if="ownerSaved" class="text-xs text-mint-500 flex items-center gap-1">
+              <span v-if="userContent !== savedOwner" class="text-xs text-primary">{{ t('common.unsaved') }}</span>
+              <span v-else-if="ownerSaved" class="text-xs text-mint-500 flex items-center gap-1">
                 <i data-lucide="check" class="w-3 h-3"></i>
                 {{ t('common.saved') || 'Saved' }}
               </span>
             </template>
-            <textarea v-model="userContent" :disabled="ownerLoading || ownerLoadError" rows="12"
+            <button v-if="!userContent && !ownerLoadError && !ownerLoading" class="profile-template" @click="userContent=t('data.userContentHint')">{{ t('interface.template') }}</button>
+            <textarea v-model="userContent" :aria-label="t('data.ownerSettings')"  :disabled="ownerLoading || ownerSaving || ownerLoadError" rows="12"
                         class="w-full px-3 py-2 text-sm font-mono bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all resize-y"
                         :placeholder="t('data.userContentHint') || 'Your profile content (saved to .boarai/user/user.md)'"></textarea>
               <p class="text-xs text-gray-500 mt-2">{{ t('data.userContentDesc') || 'This content is saved to .boarai/user/user.md and can be read by AI agents.' }}</p>
@@ -66,9 +68,10 @@ const DataPage = {
         </div>
 
         <!-- Role Management Tab (Agent Management) -->
-        <div v-if="activeTab === 'roleManagement'" class="flex flex-col lg:flex-row flex-1 min-h-0 ${UiClasses.card} overflow-hidden" :style="{ minHeight: 'calc(100vh - 200px)' }">
+        <div v-if="activeTab === 'roleManagement'"  :class="{ 'agent-editing': mobileEditor && selectedAgent }" class="agent-layout flex flex-col lg:flex-row flex-1 min-h-0 ${UiClasses.card} overflow-hidden" :style="{ minHeight: 'calc(100vh - 200px)' }">
           <!-- Left: Agent List -->
-          <div class="lg:w-72 shrink-0">
+          <div class="agent-list lg:w-72 shrink-0">
+            <button v-if="agentDirty" class="agent-resume" @click="mobileEditor=true">{{ t('common.unsaved') }} · {{ t('common.edit') }}</button>
             <div class="flex flex-col h-full border-r border-gray-200 dark:border-gray-700">
               <div class="px-3 py-2.5 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between shrink-0">
                 <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('agents.title') }}</h3>
@@ -86,9 +89,9 @@ const DataPage = {
                 </div>
                 <div v-if="agentLoading" class="text-center py-4 text-xs text-gray-500 shrink-0">{{ t('common.loading') }}</div>
                 <div v-else class="space-y-0.5 flex-1 overflow-y-auto min-h-0">
-                  <div v-for="agent in filteredAgents" :key="agent.name"
+                  <button type="button" v-for="agent in filteredAgents" :key="agent.name"
                        @click="onSelectAgent(agent)"
-                       class="flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer transition-all text-xs"
+                       class="w-full text-left flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer transition-all text-xs"
                        :class="selectedAgent?.name === agent.name
                          ? 'bg-primary/10 text-primary ring-1 ring-primary/20'
                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'">
@@ -97,9 +100,9 @@ const DataPage = {
                       <span class="block truncate text-xs text-gray-500">{{ agent.description || t('agents.' + (agent.is_default ? 'default' : agent.delegatable ? 'available' : 'direct')) }}</span>
                     </span>
                     <span v-if="agent.is_default" class="ml-auto text-[11px] text-primary">⭐</span>
-                  </div>
+                  </button>
                   <div v-if="filteredAgents.length === 0" class="text-center py-4 text-xs text-gray-500">
-                    {{ agentSearchQuery.trim() ? (t('agents.noMatch') || 'No matching agents') : t('agents.noAgents') }}
+                    {{ agentSearchQuery.trim() ? (t('agents.noMatch') || 'No matching agents') : t('interface.firstAgent') }}
                   </div>
                 </div>
               </div>
@@ -107,18 +110,19 @@ const DataPage = {
           </div>
 
           <!-- Right: Agent Editor -->
-          <div class="flex-1 min-w-0 flex flex-col">
+          <div class="agent-editor flex-1 min-w-0 flex flex-col">
             <div v-if="!selectedAgent" class="flex-1 flex items-center justify-center p-8 text-center">
               <div>
                 <i data-lucide="bot" class="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3"></i>
-                <p class="text-sm ${UiClasses.statLabel}">{{ t('agents.selectHint') || 'Select an agent on the left to start editing' }}</p>
+                <p class="text-sm ${UiClasses.statLabel}">{{ t(agentList.length ? 'agents.selectHint' : 'interface.firstAgent') }}</p>
               </div>
             </div>
             <div v-else class="flex flex-col h-full overflow-hidden">
               <!-- Editor Header -->
+              <button class="agent-back" @click="mobileEditor = false">← {{ t('agents.title') }}</button>
               <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between shrink-0">
                 <h3 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                  <i :data-lucide="agentForm.avatar || 'bot'" class="w-4 h-4 text-primary"></i>
+                  <i :key="agentForm.avatar" :data-lucide="agentForm.avatar || 'bot'" class="w-4 h-4 text-primary"></i>
                   {{ isNewAgent ? (t('agents.createNewAgent') || 'New Agent') : (t('agents.editAgent') || 'Edit') + ': ' + selectedAgent.name }}
                   <span v-if="selectedAgent?.is_default" class="text-[11px] px-1.5 py-0.5 bg-primary/10 text-primary rounded-full">{{ t('common.default') || 'Default' }}</span>
                   <span v-if="agentDirty" class="text-[11px] font-normal text-sun-500">{{ t('common.unsaved') || 'Unsaved' }}</span>
@@ -171,7 +175,7 @@ const DataPage = {
                     <label class="${UiClasses.label} mb-1">{{ t('agents.avatar') }}</label>
                     <select v-model="agentForm.avatar"
                             class="w-full ${UiClasses.inputSm}">
-                      <option v-for="icon in agentIconOptions" :key="icon" :value="icon">{{ icon }}</option>
+                      <option v-for="icon in agentIconOptions" :key="icon" :value="icon">{{ t('interface.avatar_' + icon) }}</option>
                     </select>
                   </div>
                 </div>
@@ -272,11 +276,11 @@ const DataPage = {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
               {{ t('memory.entries') }}
             </h2>
-            <router-link to="/settings?tab=learning">{{ t('settings.learning') }} ↗</router-link>
+            <router-link to="/settings?tab=learning">{{ t('interface.learnSettings') }} →</router-link>
             <button @click="loadMemoryData" :disabled="memLoading" :aria-label="t('common.refresh')" :title="t('common.refresh')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
             </button>
-            <button @click="doConsolidate" :disabled="memLoading" class="mem-merge">
+            <button @click="doConsolidate" :disabled="memLoading || (!memTotal && !memSearch && !memTypeFilter)" :title="!memTotal && !memSearch && !memTypeFilter ? t('memory.entries') + ' · 0' : ''" class="mem-merge">
               {{ t('memory.consolidate') }} · {{ memPod ? t('memory.selected') : t('memory.global') }}
             </button>
           </header>
@@ -301,7 +305,10 @@ const DataPage = {
           </card-section>
 
           <section class="mem-sheet" :aria-label="t('memory.entries')" :aria-busy="memLoading">
-            <div class="mem-controls">
+            <button class="mem-filter-toggle" :aria-expanded="showMemoryFilters" @click="showMemoryFilters = !showMemoryFilters">
+              {{ t('interface.filters') }} · {{ memTypeFilter ? memTypeLabel(memTypeFilter) : t('memory.allTypes') }}
+            </button>
+            <div class="mem-controls" :class="{ 'filters-open': showMemoryFilters }">
               <label class="mem-find">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
                 <input type="search" v-model="memSearch" @input="queueMemorySearch"
@@ -366,22 +373,13 @@ const DataPage = {
 
         <!-- Recycle Bin Tab -->
         <div v-if="activeTab === 'recycleBin'" class="space-y-4">
-          <!-- Stats -->
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div class="${UiClasses.card} p-4 text-center">
-              <div class="text-2xl font-bold text-primary-500">{{ trashStats?.by_type?.session || 0 }}</div>
-              <div class="text-xs text-gray-500 mt-1">{{ t('recycleBin.typeSession') }}</div>
-            </div>
-            <div class="${UiClasses.card} p-4 text-center">
-              <div class="text-2xl font-bold text-mint-700 dark:text-mint-300">{{ trashStats?.by_type?.agent || 0 }}</div>
-              <div class="text-xs text-gray-500 mt-1">{{ t('recycleBin.typeAgent') }}</div>
-            </div>
-            <div class="${UiClasses.card} p-4 text-center">
-              <div class="text-2xl font-bold text-sun-700 dark:text-sun-300">{{ trashStats?.by_type?.file || 0 }}</div>
-              <div class="text-xs text-gray-500 mt-1">{{ t('recycleBin.typeFile') }}</div>
-            </div>
+          <div class="trash-counts">
+            <button v-for="kind in ['session','agent','file']" :key="kind" class="${UiClasses.card}"
+                    :aria-pressed="trashFilter === kind" @click="trashFilter = trashFilter === kind ? '' : kind; loadTrash()">
+              <strong>{{ trashStats?.by_type?.[kind] || 0 }}</strong>
+              {{ t('recycleBin.type' + kind[0].toUpperCase() + kind.slice(1)) }}
+            </button>
           </div>
-
           <!-- Actions -->
           <div class="flex items-center gap-2">
             <select v-model="trashFilter" @change="loadTrash"
@@ -391,7 +389,8 @@ const DataPage = {
               <option value="agent">{{ t('recycleBin.typeAgent') }}</option>
               <option value="file">{{ t('recycleBin.typeFile') }}</option>
             </select>
-            <button @click="loadTrash" class="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors">
+            <button @click="loadTrash" class="utility-action">
+              <i data-lucide="refresh-cw" class="w-4 h-4"></i>
               {{ t('common.refresh') || 'Refresh' }}
             </button>
             <button v-if="trashList.length > 0" @click="emptyAllTrash"
@@ -404,7 +403,9 @@ const DataPage = {
           <div class="${UiClasses.card} overflow-hidden">
             <div v-if="trashList.length === 0 && !trashLoading" class="px-4 py-8 text-center text-gray-500 text-sm">
               <i data-lucide="inbox" class="w-12 h-12 mx-auto mb-3 opacity-30"></i>
-              <p>{{ t('recycleBin.empty') || 'Recycle Bin is empty' }}</p>
+              <p>{{ t(trashFilter ? 'interface.noTrashMatches' : 'recycleBin.empty') }}</p>
+              <button v-if="trashFilter" class="profile-template" @click="trashFilter=''; loadTrash()">{{ t('common.all') }}</button>
+              <p v-else class="text-xs mt-2">{{ t('interface.restoreHint') }}</p>
             </div>
             <div class="divide-y divide-gray-100 dark:divide-gray-700 max-h-[500px] overflow-y-auto">
               <div v-for="item in trashList" :key="item.trash_id" class="px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-750">
@@ -453,9 +454,9 @@ const DataPage = {
         <div v-if="activeTab === 'usageStats'" class="space-y-4">
           <!-- Actions row: unified range selector (left) + clear (right) -->
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex gap-px bg-gray-100 dark:bg-gray-700/50 rounded-md p-px shrink-0">
+            <div class="usage-ranges flex gap-px bg-gray-100 dark:bg-gray-700/50 rounded-md p-px shrink-0">
               <button v-for="r in statRanges" :key="r.id"
-                      @click="statRange = r.id"
+                      @click="statRange = r.id" :aria-pressed="statRange === r.id"
                       class="px-2.5 py-1 rounded text-xs font-medium leading-tight transition-all whitespace-nowrap"
                       :class="statRange === r.id
                         ? 'bg-white dark:bg-gray-600 shadow-sm text-gray-900 dark:text-white'
@@ -463,7 +464,7 @@ const DataPage = {
                 {{ r.label }}
               </button>
             </div>
-            <button @click="clearUsageStats"
+            <button @click="clearUsageStats" :disabled="statsLoading || statsError || !hasUsage" :title="t('interface.clearScope')"
                     class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors">
               <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               {{ t('data.clearStats') }}
@@ -514,6 +515,11 @@ const DataPage = {
             </stat-card>
           </div>
           
+          <div v-if="!hasUsage" class="glass-card ui-empty" role="status">
+            <i data-lucide="activity" class="w-8 h-8"></i>
+            <p>{{ t('interface.noUsage') }}</p>
+          </div>
+          <template v-else>
           <!-- Charts -->
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <!-- Token Usage Chart (range switchable: 7d / 30d / monthly) -->
@@ -632,6 +638,7 @@ const DataPage = {
             </div>
           </div>
           </template>
+          </template>
         </div>
 
         <!-- Memory entry edit modal -->
@@ -718,7 +725,7 @@ const DataPage = {
       memEntries: [],
       memPod: '',
       memPods: ['pod://global'],
-      memTotal: 0,
+      memTotal: 0, showMemoryFilters: false,
       memOffset: 0,
       memLimit: 50,
       memRequest: 0,
@@ -739,10 +746,10 @@ const DataPage = {
       trashLoading: false,
       isNewAgent: false,
       selectedAgent: null,
-      agentIconOptions: AGENT_ICON_OPTIONS,
+      agentIconOptions: AGENT_ICON_OPTIONS, mobileEditor: false,
       agentForm: this.getEmptyForm(),
       // User profile
-      userContent: '',
+      userContent: '', savedOwner: '',
       ownerSaving: false,
       ownerSaved: false,
       ownerLoadError: false,
@@ -866,6 +873,11 @@ const DataPage = {
       }
       return items;
     },
+    hasUsage() {
+      const s = this.stats || {}, r = s.range || {};
+      return Boolean(r.requests || r.input || r.completion || s.tokens?.total || s.per_model?.length ||
+        s.per_provider?.length || s.per_session?.length || s.daily_activity?.some(day => day.requests || day.input || day.completion));
+    },
     statRangeLabel() {
       const r = (this.statRanges || []).find(x => x.id === this.statRange);
       return r ? r.label : '';
@@ -922,6 +934,12 @@ const DataPage = {
     },
   },
   
+  async beforeRouteLeave(to) {
+    if (to?.meta?.bare) return true;
+    if (this.savedOwner !== this.userContent && !window.confirm(this.t('interface.discardProfile'))) return false;
+    return this.confirmDiscardIfDirty();
+  },
+
   methods: {
     switchDataTab(tabId) {
       this.activeTab = tabId;
@@ -1217,6 +1235,7 @@ const DataPage = {
       this.roleTab = 'profile';
       this.isNewAgent = true;
       this.agentNameError = '';
+      this.mobileEditor = true;
       this.selectedAgent = { name: '', is_default: false };
       this.agentForm = this.getEmptyForm();
       this.agentSnapshot = JSON.stringify(this.agentForm);
@@ -1241,8 +1260,9 @@ const DataPage = {
     },
 
     async onSelectAgent(agent) {
-      if (!this.isNewAgent && agent.name === this.selectedAgent?.name) return;
+      if (!this.isNewAgent && agent.name === this.selectedAgent?.name) { this.mobileEditor = true; return; }
       if (!(await this.confirmDiscardIfDirty())) return;
+      this.mobileEditor = true;
       this.selectAgent(agent);
     },
 
@@ -1379,12 +1399,13 @@ const DataPage = {
     // ── User Profile ──
 
     async loadOwnerSettings() {
+      if (this.savedOwner !== this.userContent && !window.confirm(this.t('interface.reloadProfile'))) return;
       this.ownerLoading = true;
       try {
         const res = await fetch('/api/owner');
         const result = await res.json();
         if (!result.success || !result.data) throw new Error('Owner data unavailable');
-        this.userContent = result.data.content || '';
+        this.savedOwner = this.userContent = result.data.content || '';
         this.ownerLoadError = false;
       } catch (e) {
         console.warn('Failed to load user profile:', e);
@@ -1405,6 +1426,7 @@ const DataPage = {
         });
         const result = await res.json();
         if (result.success) {
+          this.savedOwner = this.userContent;
           this.ownerSaved = true;
           setTimeout(() => { this.ownerSaved = false; }, 2000);
         } else {

@@ -25,7 +25,7 @@ const UnlockPage = {
             <i data-lucide="shield-check" class="w-7 h-7 text-primary"></i>
           </div>
           <h1 class="text-xl font-semibold text-gray-900 dark:text-white">
-            {{ t('unlock.title') || 'Unlock BoarAi' }}
+            {{ t('unlock.title') || 'Unlock BoarAI' }}
           </h1>
           <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">
             {{ t('unlock.subtitle') || 'This device needs the access key printed by the server.' }}
@@ -68,7 +68,7 @@ const UnlockPage = {
             <span>
               {{ t('unlock.remember') || 'Remember this device' }}
               <span class="block text-xs text-gray-400 dark:text-gray-400">
-                {{ t('unlock.rememberHint') || 'Off = signed out when the browser closes.' }}
+                {{ t(remember ? 'interface.rememberOn' : 'unlock.rememberHint') || 'Off = signed out when the browser closes.' }}
               </span>
             </span>
           </label>

@@ -12,9 +12,7 @@ const StatusbarComponent = {
   
   template: `
     <footer class="glass-chrome fixed bottom-0 left-0 right-0 h-statusbar border-t flex items-center px-3 md:px-4 text-xs text-gray-500 dark:text-gray-400 z-[1030]">
-      <!-- Connection status. On phones the bar is only 28px tall and keeps a
-           single readout (latency) plus this colour dot, so the "WS /
-           CONNECTED" wording is desktop-only. -->
+      <!-- On phones only the connection dot and latency appear beside the logo. -->
       <div class="flex items-center gap-1.5 px-1 sm:px-2 py-0.5 sm:py-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 cursor-default transition-colors duration-150">
         <span class="h-2 w-2 shrink-0 rounded-full" :title="connectionStatusText"
               :class="{
@@ -51,7 +49,7 @@ const StatusbarComponent = {
            a sample taken while the tab was hidden measured the browser's
            background throttling rather than the server — hence the single,
            hidden-guarded readout. -->
-      <div class="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 cursor-default transition-colors duration-150">
+      <div class="status-latency flex items-center gap-1.5 px-2 py-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 cursor-default transition-colors duration-150">
         <i data-lucide="zap" class="w-3.5 h-3.5"></i>
         <span class="text-gray-500 dark:text-gray-400 hidden lg:inline">{{ t('statusbar.latency') }}</span>
         <span class="font-medium whitespace-nowrap" :class="latencyColorClass">{{ latencyLabel }}</span>

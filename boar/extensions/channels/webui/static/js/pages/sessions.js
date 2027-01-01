@@ -1368,7 +1368,7 @@ const SESSION_TOOLBAR_SNIPPET = `
            <span class="session-toolbar-label">{{ statusLabel }}</span>
          </div>
          <!-- 2. Thinking Mode (click-to-expand popover; compact trigger) -->
-         <toolbar-popover :open="showThinkingPopover" icon="brain" :label="thinkingModeLabel"
+         <toolbar-popover anchor-class="toolbar-extra" :open="showThinkingPopover" icon="brain" :label="thinkingModeLabel"
                           :title="thinkingModeLabel"
                           :aria-label="t('sessions.thinkingMode') + ': ' + thinkingModeLabel"
                           panel-class="session-popover-thinking min-w-[150px]"
@@ -1388,7 +1388,7 @@ const SESSION_TOOLBAR_SNIPPET = `
               browser-local view filter over process info; same pill+popover
               pattern as the thinking-mode selector, icon-only on phones via
               .session-toolbar-label. -->
-              <toolbar-popover :open="showDisplayPopover" icon="layers" :label="displayModeLabel"
+              <toolbar-popover anchor-class="toolbar-extra" :open="showDisplayPopover" icon="layers" :label="displayModeLabel"
                   :title="t('sessions.displayMode') + ': ' + displayModeLabel"
                   :aria-label="t('sessions.displayMode') + ': ' + displayModeLabel"
                   panel-class="session-popover-display min-w-[210px] max-w-[min(320px,85vw)]"
@@ -1408,7 +1408,7 @@ const SESSION_TOOLBAR_SNIPPET = `
                <!-- 2b. Session Approval Mode (click-to-expand popover; compact trigger) -->
          <toolbar-popover :open="showApprovalPopover" icon="shield"
                           :icon-class="approvalMode === 'deny' ? 'text-red-500' : approvalMode === 'allow' ? 'text-mint-500' : 'text-sun-500'"
-                          :label="approvalModeLabel" :label-class="approvalModeColor"
+                          :label="approvalModeLabel" :label-class="approvalModeColor + ' approval-short'"
                           :title="t('sessions.approvalModeTip') + ': ' + approvalModeLabel"
                           :aria-label="t('sessions.approvalModeTip') + ': ' + approvalModeLabel"
                           panel-class="session-popover-approval min-w-[96px]"
@@ -1560,7 +1560,7 @@ const SessionsPage = {
       
       <!-- Session Sidebar -->
       <div class="session-sidebar flex flex-col flex-shrink-0 border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 transition-all duration-300 z-50"
-           :class="sidebarClasses">
+           :class="sidebarClasses" :inert="isMobile && !sidebarExpanded">
         
         <!-- Sidebar Header -->
         <div class="flex items-center justify-between px-3 h-12 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 flex-shrink-0">
@@ -1863,6 +1863,9 @@ const SessionsPage = {
             <p class="text-sm leading-6 text-gray-500 dark:text-gray-400 text-center px-4 mb-6">
               {{ sessions.length > 0 ? t('sessions.welcomeBackHint') : t('sessions.welcomeHint') }}
             </p>
+            <div class="starter-prompts" v-if="!composerDraft.text && !sendGuard">
+              <button v-for="key in ['plan','summarize']" :key="key" @click="useStarter(t('interface.' + key))">{{ t('interface.' + key) }}</button>
+            </div>
           </div>
           
           <!-- Round wheel navigator: one dash per user round; the round in
@@ -1910,7 +1913,10 @@ const SessionsPage = {
                 <i data-lucide="loader-circle" class="w-4 h-4"></i>
                 <span>{{ t('sessions.loadingConversation') }}</span>
               </div>
-              <div class="session-loading-skeleton" aria-hidden="true">
+              <p class="text-sm" v-if="slowMessages">{{ t('interface.waiting') }}
+                <button class="text-primary" @click="slowMessages=false; loadMessages(activeSession.id, { force: true })">{{ t('common.retry') }}</button>
+              </p>
+              <div class="session-loading-skeleton"  aria-hidden="true">
                 <div class="session-skeleton-row">
                   <span class="session-skeleton-avatar"></span>
                   <div class="session-skeleton-bubble">
@@ -1975,7 +1981,8 @@ const SessionsPage = {
                    below, so skip this one to avoid two stacked toggles. -->
               <div v-if="showUserMetaLine(message)" class="w-full flex justify-center">
                 <button @click="message._metaOpen = !message._metaOpen"
-                        class="inline-flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors">
+                        :aria-expanded="!!message._metaOpen"
+                        class="session-context-toggle inline-flex items-center gap-1 text-[11px] transition-colors">
                   <!-- Same lucide-swap caveat as the thinking toggle: rotate
                        a wrapper instead of rebinding the icon name. -->
                   <span class="inline-flex items-center transition-transform duration-150"
@@ -1986,7 +1993,12 @@ const SessionsPage = {
                 </button>
               </div>
               <div v-if="message._metaOpen && showUserMetaLine(message)" class="w-full flex justify-center">
-                <div class="max-w-[85%] px-2.5 py-1.5 rounded-lg bg-gray-100/80 dark:bg-gray-800/60 text-[11px] font-mono text-gray-400 dark:text-gray-400 whitespace-pre-wrap break-all text-center">{{ userMetaLine(message) }}</div>
+                <div class="session-context-panel">
+                  <div v-for="(field, i) in contextFields(message)" :key="i" class="session-context-field">
+                    <span v-if="field.label" class="session-context-key">{{ field.label }}</span>
+                    <code>{{ field.value }}</code>
+                  </div>
+                </div>
               </div>
               <!-- Round header: avatar + name are one unit and own their div.
                    Kept outside the message width wrapper so the
@@ -2022,24 +2034,24 @@ const SessionsPage = {
                    folded activity segment. Stays mounted while the segment is
                    open so it doubles as the collapse handle; the segment's own
                    message rows re-render their process blocks in place. -->
-              <div v-if="planAt(index).foldRow" :class="msgWidthClass(message)">
+              <div v-if="planAt(index).foldRow" class="session-process-row" :class="msgWidthClass(message)">
                 <button @click="toggleFoldSeg(index)"
-                        class="-ml-1 inline-flex items-center gap-1 px-1 py-0.5 rounded cursor-pointer select-none text-[11px] text-gray-400 dark:text-gray-400 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors max-w-full"
+                        class="session-process-toggle inline-flex items-center gap-1 text-[11px] max-w-full transition-colors"
                         :title="planAt(index).segOpen ? t('sessions.collapseProcess') : t('sessions.expandProcess')"
                         :aria-expanded="planAt(index).segOpen ? 'true' : 'false'">
+                  <i data-lucide="layers" class="w-3 h-3 opacity-70 shrink-0"></i>
+                  <span class="truncate min-w-0">{{ processFoldLabel(planAt(index).seg) }}</span>
+                  <span v-if="planAt(index).seg && planAt(index).seg.failCount > 0"
+                        class="session-process-failure shrink-0">
+                    {{ t('sessions.processFoldFailed', { count: planAt(index).seg.failCount }) }}
+                  </span>
                   <!-- Rotate a WRAPPER, not the <i> (lucide swaps it for an svg). -->
                   <span class="inline-flex items-center transition-transform duration-150 shrink-0"
                         :class="planAt(index).segOpen ? 'rotate-90' : ''">
                     <i data-lucide="chevron-right" class="w-3 h-3 opacity-60"></i>
                   </span>
-                  <i data-lucide="layers" class="w-3 h-3 opacity-70 shrink-0"></i>
-                  <span class="shrink-0">{{ processFoldLabel(planAt(index).seg) }}</span>
-                  <span v-if="planAt(index).seg && planAt(index).seg.failCount > 0"
-                        class="shrink-0 text-sun-500 dark:text-sun-400">
-                    · {{ t('sessions.processFoldFailed', { count: planAt(index).seg.failCount }) }}
-                  </span>
                   <span v-if="!planAt(index).segOpen && displayPolicy.thinkingPreview && planAt(index).seg && planAt(index).seg.preview"
-                        class="truncate opacity-60 min-w-0">{{ planAt(index).seg.preview }}</span>
+                        class="session-process-preview truncate min-w-0">{{ planAt(index).seg.preview }}</span>
                 </button>
               </div>
               <div :class="msgWidthClass(message)">
@@ -2607,9 +2619,13 @@ const SessionsPage = {
         <!-- Toolbar: status | thinking pills | model | token | context | stop -->
         <div ref="sessionToolbar"
              class="session-toolbar flex flex-wrap items-center justify-start gap-x-2 gap-y-1.5 px-4 py-2 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 text-xs select-none"
-             :class="{ 'fm-compact': toolbarCompact }"
+             :class="{ 'fm-compact': toolbarCompact, 'expanded-tools': toolbarExpanded }"
              @click.self="showModelPopover = false; showAgentPopover = false; showThinkingPopover = false; showApprovalPopover = false; showDisplayPopover = false; hoveredProvider = null">
 ${SESSION_TOOLBAR_SNIPPET}
+          <button type="button" class="toolbar-more" :aria-expanded="toolbarExpanded"
+                  @click.stop="closeOtherToolbarPopovers(''); toolbarExpanded = !toolbarExpanded">
+            {{ t(toolbarExpanded ? 'interface.less' : 'interface.more') }}
+          </button>
         </div>
 
         <div class="session-composer relative border-t border-gray-200 dark:border-gray-700 p-3 sm:p-4 bg-white dark:bg-gray-800"
@@ -2948,7 +2964,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       // Monotonic token so stale loadMessages responses are ignored
       _loadMessagesSeq: 0,
       isLoadingSessions: false,
-      isLoadingMessages: false,
+      isLoadingMessages: false, slowMessages: false,
       loadingOlder: false,
       selectedModel: null,
       availableModels: [],
@@ -3062,7 +3078,7 @@ ${SESSION_TOOLBAR_SNIPPET}
       turnCount: 0,
       showModelPopover: false,
       showAgentPopover: false,
-      showThinkingPopover: false,
+      showThinkingPopover: false, toolbarExpanded: false,
       showApprovalPopover: false,
       showDisplayPopover: false,
       hoveredProvider: null,
@@ -4598,6 +4614,11 @@ ${SESSION_TOOLBAR_SNIPPET}
   },
   
   watch: {
+    isLoadingMessages(loading) {
+      clearTimeout(this._slowMessageTimer);
+      this.slowMessages = false;
+      if (loading) this._slowMessageTimer = setTimeout(() => { this.slowMessages = true; }, 5000);
+    },
     remoteQuery: 'queueSessionSearch',
     currentLanguage() {
       for (const row of this.sessions.concat(this.searchPage?.sessions || [])) {
@@ -4661,6 +4682,7 @@ ${SESSION_TOOLBAR_SNIPPET}
   beforeRouteUpdate(to) { return to.params.id === this.activeSession?.id || this.canLeaveFiles(); },
 
   beforeUnmount() {
+    clearTimeout(this._slowMessageTimer);
     this._leftSessions = true;
     clearTimeout(this._sessionSearchTimer);
     if (this._toolbarRO) this._toolbarRO.disconnect();
@@ -5370,6 +5392,14 @@ ${SESSION_TOOLBAR_SNIPPET}
     // NOTE: template-facing methods must NOT start with "_" — Vue 3's
     // runtime-compiled render (`with(_ctx)`) treats reserved-prefix keys as
     // absent and falls through to a global ReferenceError.
+    useStarter(text) {
+      const input = this.$refs.messageInput;
+      if (!input || this.sendGuard || input.value) return;
+      input.value = text;
+      this.onComposerInput();
+      input.focus();
+    },
+
     onComposerInput() {
       saveDraftText(this.activeSession?.id || '', this.$refs.messageInput.value);
       this.autoResize();
@@ -5484,8 +5514,8 @@ ${SESSION_TOOLBAR_SNIPPET}
     // Display name for an assistant reply: the per-message agent snapshot wins;
     // fall back to the session's current agent, then the generic label.
     messageDisplayName(message) {
-      if (message?.agent_name) return message.agent_name;
-      if (this.activeSession?.agent_name) return this.activeSession.agent_name;
+      const name = message?.agent_name || this.activeSession?.agent_name;
+      if (name) return name === 'default' ? this.t('common.default') : name;
       return this.t('sessions.assistantName');
     },
 
@@ -5640,6 +5670,13 @@ ${SESSION_TOOLBAR_SNIPPET}
       const c = String((msg && msg.content) || '');
       const m = c.match(/^\s*(\[BoarAi_System\][^\n]*)/);
       return m ? m[1].trim() : '';
+    },
+    contextFields(msg) {
+      const line = this.userMetaLine(msg).replace(/^\[BoarAi_System\]\s*/, '');
+      return line.split(' | ').map(part => {
+        const match = part.match(/^([\w -]+):\s*(.*)$/);
+        return match ? { label: match[1], value: match[2] } : { value: part };
+      });
     },
     userBubbleContent(msg) {
       const c = String((msg && msg.content) || '');

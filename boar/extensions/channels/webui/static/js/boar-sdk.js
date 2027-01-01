@@ -23,6 +23,26 @@
 (function (global) {
   'use strict';
 
+  // Custom panels are served on this origin. Follow the host without
+  // reloading the iframe and discarding an in-progress form.
+  if (global.parent !== global && new URLSearchParams(location.search).get('embed') === '1') {
+    try {
+      const host = global.parent.document.documentElement;
+      const sync = () => {
+        const mode = host.dataset.themeResolved;
+        if (mode === 'dark' || mode === 'light') {
+          document.documentElement.dataset.themeResolved = mode;
+          document.documentElement.style.colorScheme = mode;
+        }
+        document.documentElement.lang = new URLSearchParams(location.search).get('lang') || host.lang || 'en';
+      };
+      sync();
+      const observer = new MutationObserver(sync);
+      observer.observe(host, { attributes: true, attributeFilter: ['data-theme-resolved'] });
+      global.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+    } catch { /* Standalone or isolated panels use their own preferences. */ }
+  }
+
   const nativeFetch = global.fetch.bind(global);
 
   function extensionId() {

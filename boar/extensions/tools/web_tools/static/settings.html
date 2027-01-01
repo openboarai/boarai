@@ -8,7 +8,7 @@
 <style>
   :root { color-scheme: light dark; }
   body {
-    margin: 0; padding: 16px; font: 13px/1.5 system-ui, sans-serif;
+    margin: 0; padding: 16px; font: 14px/1.5 system-ui, sans-serif;
     background: transparent;
   }
   .hint { color: #6b7280; margin: 0 0 12px; }
@@ -50,12 +50,25 @@
   }
   #newLabel { width: 120px; }
   #newUrl { flex: 1; min-width: 200px; font-family: ui-monospace, monospace; }
-  @media (prefers-color-scheme: dark) {
-    .row .tag { color: #d1d5db; border-color: #4b5563; }
-    input, select { background: #1f2937 !important; border-color: #4b5563; color: #e5e7eb; }
-    .iconbtn, button.ghost, #newRow { border-color: #4b5563; color: #9ca3af; }
-    .iconbtn:hover { background: #374151; }
+  .actions { flex-wrap: wrap; }
+  button.main, button.ghost, .row input, #newRow :is(input,select) { min-height:36px; box-sizing:border-box; max-width:100%; }
+  @media (max-width: 520px) {
+    body { padding:12px; }
+    .row { flex-wrap:wrap; }
+    .row input { flex-basis:100%; order:2; }
+    .row .tag { flex:1; }
+    #newUrl { min-width:0; flex-basis:100%; }
   }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme-resolved]) .row .tag { color: #d1d5db; border-color: #4b5563; }
+    :root:not([data-theme-resolved]) :is(input,select) { background: #1f2937 !important; border-color: #4b5563; color: #e5e7eb; }
+    :root:not([data-theme-resolved]) :is(.iconbtn,button.ghost,#newRow) { border-color: #4b5563; color: #9ca3af; }
+    :root:not([data-theme-resolved]) .iconbtn:hover { background: #374151; }
+  }
+  :root[data-theme-resolved="dark"] :is(.row .tag) { color: #d1d5db; border-color: #4b5563; }
+  :root[data-theme-resolved="dark"] :is(input, select) { background: #1f2937 !important; border-color: #4b5563; color: #e5e7eb; }
+  :root[data-theme-resolved="dark"] :is(.iconbtn, button.ghost, #newRow) { border-color: #4b5563; color: #9ca3af; }
+  :root[data-theme-resolved="dark"] :is(.iconbtn:hover) { background: #374151; }
 </style>
 </head>
 <body>

@@ -50,7 +50,7 @@ const ExtensionsPage = {
           <i data-lucide="refresh-cw" aria-hidden="true"></i>
         </button>
       </div>
-      <div class="ext-tabs" role="group" :aria-label="t('extensions.extensionManager')">
+      <div v-tab-strip class="ext-tabs ui-strip" role="group" :aria-label="t('extensions.extensionManager')">
         <button v-for="tab in [{id:'all', label:t('extensions.all'), count:totalCount}, ...tabs]"
                 :key="tab.id" :aria-pressed="activeTab === tab.id" @click="activeTab = tab.id">
           {{ tab.label }} <span>{{ tab.count }}</span>
@@ -64,8 +64,9 @@ const ExtensionsPage = {
         <div v-if="!activeExtensions.length" class="ext-empty" role="status">
           <empty-state-component :icon="filtered ? 'search' : activeIcon"
             :title="t(filtered ? 'extensions.noMatches' : 'extensions.noExtensions')"
-            :description="t(filtered ? 'extensions.tryAgain' : 'extensions.noExtensionsDesc')">
+            :description="t(filtered ? 'extensions.tryAgain' : totalCount ? 'extensions.noExtensionsDesc' : 'interface.installHelp')">
           </empty-state-component>
+          <button v-if="!filtered && activeTab !== 'all'" @click="resetFilters">{{ t('extensions.all') }}</button>
           <button v-if="filtered" @click="resetFilters">{{ t('extensions.reset') }}</button>
         </div>
 
@@ -87,9 +88,12 @@ const ExtensionsPage = {
                   </span>
                 </div>
               </div>
-              <toggle-switch v-if="ext.status !== 'failed' && ext.status !== 'installing'"
-                             :model-value="ext.enabled" size="lg" :aria-label="ext.name || ext.id"
-                             @update:model-value="toggleExtension(ext._group, ext.id, $event)"></toggle-switch>
+              <div class="ext-state-group">
+                <toggle-switch v-if="ext.status !== 'failed' && ext.status !== 'installing'"
+                               :model-value="ext.enabled" size="lg" :aria-label="ext.name || ext.id"
+                               @update:model-value="toggleExtension(ext._group, ext.id, $event)"></toggle-switch>
+                <span class="ext-status">{{ cardStatusLabel(ext) }}</span>
+              </div>
             </header>
             <div v-if="cardState(ext) === 'failed'" class="ext-issue">
               <p>{{ ext.hint || ext.error || ext.deps?.last_error || cardStatusLabel(ext) }}</p>
@@ -110,7 +114,6 @@ const ExtensionsPage = {
               {{ capabilitySummary(ext) }} <i data-lucide="chevron-right" aria-hidden="true"></i>
             </button>
             <footer class="ext-footer">
-              <span class="ext-status">{{ cardStatusLabel(ext) }}</span>
               <div v-if="ext.status !== 'installing'" class="ext-actions">
                 <button v-if="ext.status === 'failed' && ext.failure_code === 'gate.inprocess_untrusted'"
                         class="ext-action is-primary" @click="trustExtension(ext._group, ext.id)">

@@ -474,6 +474,31 @@ async function initializeAndMount() {
   await window.i18n.ready;
 
   // Mount application
+  // Reveal a restored selection without scrolling the containing page.
+  app.directive('tab-strip', {
+    mounted(el) {
+      let current;
+      const update = (reveal = false) => {
+        const active = el.querySelector('[aria-pressed="true"]');
+        if (active && (reveal || current !== active)) {
+          const box = el.getBoundingClientRect(), item = active.getBoundingClientRect();
+          if (item.left < box.left + 12) el.scrollLeft += item.left - box.left - 16;
+          else if (item.right > box.right - 12) el.scrollLeft += item.right - box.right + 16;
+        }
+        current = active;
+        el.classList.toggle('more-left', el.scrollLeft > 2);
+        el.classList.toggle('more-right', el.scrollWidth - el.clientWidth - el.scrollLeft > 2);
+      };
+      const scroll = () => update();
+      const observer = new ResizeObserver(() => update(true));
+      observer.observe(el);
+      el.addEventListener('scroll', scroll, { passive: true });
+      el._strip = { update, dispose() { observer.disconnect(); el.removeEventListener('scroll', scroll); } };
+      update(true);
+    },
+    updated(el) { el._strip.update(); },
+    unmounted(el) { el._strip.dispose(); },
+  });
   app.mount('#app');
   
   // Export for external access

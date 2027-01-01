@@ -358,6 +358,7 @@ class UnifiedServer:
         register_script_routes(self._app, task_api)
         self._app.router.add_get("/api/tasks", task_api.handle_list_tasks)
         self._app.router.add_post("/api/tasks", task_api.handle_create_task)
+        self._app.router.add_post("/api/tasks/schedule-preview", task_api.handle_schedule_preview)
         self._app.router.add_get("/api/tasks/stats", task_api.handle_task_stats)
         self._app.router.add_get("/api/tasks/{task_id}", task_api.handle_get_task)
         self._app.router.add_patch("/api/tasks/{task_id}", task_api.handle_update_task)

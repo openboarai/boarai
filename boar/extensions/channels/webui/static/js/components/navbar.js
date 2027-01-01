@@ -1,5 +1,5 @@
 /**
- * Navbar Component for BoarAi WebUI
+ * Navbar Component for BoarAI WebUI
  * 
  * Top navigation bar with logo, tabs, and user info.
  * Uses TailwindCSS for styling + CSS variables for theming.
@@ -65,7 +65,7 @@ const NavbarComponent = {
             <rect x="135" y="152" width="7" height="15" rx="3.5" fill="#AD3E68"/>
           </g>
         </svg>
-        <span class="text-lg font-bold text-primary tracking-tight hidden sm:inline">BoarAi</span>
+        <span class="text-lg font-bold text-primary tracking-tight hidden sm:inline">BoarAI</span>
       </div>
       
       <!-- Navigation Tabs (desktop / tablet).

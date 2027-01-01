@@ -95,7 +95,7 @@ def _load_static_asset(path: Path, compressible: bool) -> tuple:
 # module-level helper so the injection is unit-testable without an HTTP stack.
 _TITLE_RE = re.compile(r"<title>.*?</title>", re.IGNORECASE | re.DOTALL)
 _MAX_TITLE_CHARS = 100
-_DEFAULT_TITLE = "BoarAi WebUI"
+_DEFAULT_TITLE = "BoarAI WebUI"
 
 
 def _inject_title(content: str, title: Any) -> str:

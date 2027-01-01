@@ -222,6 +222,7 @@ body {
 .session-assistant-message,
 .session-tool-standalone,
 .session-assistant-header,
+.session-process-row,
 .session-round-footer {
   padding-inline: var(--reply-inset);
 }
@@ -230,6 +231,65 @@ body {
   align-items: center;
   gap: 10px;
   width: 100%;
+}
+
+.session-context-toggle,
+.session-process-toggle {
+  color: var(--text-secondary);
+  border-radius: 7px;
+  padding: 4px 7px;
+}
+.session-context-toggle:hover,
+.session-process-toggle:hover,
+.session-context-toggle[aria-expanded="true"] {
+  color: var(--primary-color);
+  background: rgb(var(--primary-rgb) / 0.07);
+}
+.session-context-panel {
+  width: min(100%, 680px);
+  padding: 10px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: rgb(var(--primary-rgb) / 0.025);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.session-context-field {
+  display: flex;
+  gap: 12px;
+  padding-block: 2px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.session-context-key {
+  flex: 0 0 6.5em;
+  font-weight: 500;
+}
+.session-context-field code {
+  min-width: 0;
+  white-space: pre-wrap;
+  font-size: 11px;
+}
+.session-process-toggle {
+  padding-inline-start: 0;
+  vertical-align: middle;
+  text-align: left;
+}
+.session-process-failure {
+  color: rgb(var(--sun-700));
+  background: rgb(245 158 11 / 0.11);
+  padding-inline: 5px;
+  border-radius: 5px;
+}
+html.dark .session-process-failure { color: rgb(var(--sun-400)); }
+.session-process-preview {
+  flex: 0 10 auto;
+  max-width: 36ch;
+  opacity: 0.72;
+}
+@media (max-width: 640px) {
+  .session-process-preview { display: none; }
 }
 
 .session-assistant-avatar {

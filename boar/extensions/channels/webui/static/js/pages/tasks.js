@@ -158,12 +158,16 @@ const ScriptWorkspace = {
           <input v-model="draft.name" :disabled="busy || !!draft.revision" class="${UiClasses.input}"
             placeholder="report.py" :aria-label="t('tasks.scriptPath')">
         </label>
+        <div class="script-checks">
+          <base-button variant="secondary" size="sm" icon="check-circle" :disabled="busy" @click="submit('check')">{{ t('scripts.check') }}</base-button>
+          <base-button variant="secondary" size="sm" icon="play" :disabled="busy" @click="submit('test')">{{ t('scripts.test') }}</base-button>
+        </div>
         <div class="task-code-frame">
           <div class="task-code-title">
             <i data-lucide="file-code" aria-hidden="true"></i>
             <strong>{{ t('scripts.source') }}</strong>
             <span v-if="draft.source!==original" class="task-unsaved">{{ t('common.unsaved') }}</span>
-            <span>{{ t('taskBoard.lines',{count:lineCount}) }}</span>
+            <span>{{ lineCount === 1 ? t('interface.oneLine') : t('taskBoard.lines',{count:lineCount}) }}</span>
           </div>
           <div class="task-code-editor">
             <div class="task-line-numbers" aria-hidden="true">
@@ -247,8 +251,6 @@ const ScriptWorkspace = {
           <button v-if="draft.revision" class="task-link task-failure" :disabled="busy" @click="remove">
             <i data-lucide="trash-2" aria-hidden="true"></i>{{ t('common.delete') }}
           </button>
-          <base-button variant="secondary" size="sm" icon="check-circle" :disabled="busy" @click="submit('check')">{{ t('scripts.check') }}</base-button>
-          <base-button variant="secondary" size="sm" icon="play" :disabled="busy" @click="submit('test')">{{ t('scripts.test') }}</base-button>
           <base-button variant="secondary" size="sm" icon="save" :disabled="busy" @click="submit('save')">{{ t('common.save') }}</base-button>
           <base-button size="sm" icon="plus" :disabled="busy" @click="submit('use')">{{ t('scripts.use') }}</base-button>
         </div>
@@ -587,7 +589,7 @@ const TasksPage = {
               </button>
               <button v-if="!task.is_trial" @click="openEditModal(task)" :disabled="isTaskBusy(task) || canCancel(task)"
                 class="task-icon-btn" :title="t(canCancel(task)?'taskBoard.editLocked':'common.edit')"
-                :aria-label="t('common.edit')">
+                :aria-label="t(canCancel(task)?'taskBoard.editLocked':'common.edit')">
                 <i data-lucide="pencil" aria-hidden="true"></i>
               </button>
               <button class="task-icon-btn task-expand" @click="toggleDetail(task)" :aria-expanded="detailTaskId===task.task_id"
@@ -817,7 +819,11 @@ const TasksPage = {
           </div>
           <div v-if="formData.schedule_type && schedulePreview" class="p-3 bg-primary-50 dark:bg-primary-900/20 rounded-lg border border-primary-200 dark:border-primary-800">
             <div class="text-xs font-medium text-primary-700 dark:text-primary-300 mb-1">{{ t('tasks.schedulePreview') }}</div>
-            <div class="text-sm text-primary-600 dark:text-primary-400">{{ schedulePreview }}</div>
+            <div class="text-sm text-primary-600 dark:text-primary-400">{{ schedulePreview }}<span v-if="formData.schedule_type !== 'once'"> · {{ formData.schedule_timezone }}</span></div>
+            <p v-if="previewTime" role="status" class="text-sm mt-1">
+              {{ previewTime === 'unavailable' ? t('interface.noPreview') : t('tasks.nextRunAt') + ' · ' + previewTime.replace('T', ' ') + ' ' + formData.schedule_timezone }}
+            </p>
+            <p v-if="['periodic','interval'].includes(formData.schedule_type)" class="text-xs mt-1">{{ t('interface.' + formData.schedule_type) }}</p>
           </div>
           <div v-if="formData.schedule_type && formData.schedule_type!=='once'" class="task-schedule-options">
             <label><input type="checkbox" v-model="formData.reschedule_on_failure"> {{ t('tasks.rescheduleOnFailure') }}</label>
@@ -964,7 +970,7 @@ const TasksPage = {
       scope: 'all',
       pageSize: 25,
       pageNumber: 1,
-      showModal: false,
+      showModal: false, previewTime: '',
       searchQuery: '',
       activeKindFilter: 'all',
       detailTaskId: null,
@@ -986,6 +992,31 @@ const TasksPage = {
   },
 
   watch: {
+    previewRequest(value) {
+      clearTimeout(this._previewTimer);
+      this._previewController?.abort();
+      this.previewTime = '';
+      if (!value) return;
+      const schedule = JSON.parse(value);
+      if (this.sameSchedule(schedule, this.formData.original_schedule)) {
+        this.previewTime = this.formData.original_schedule.next_run_at || '';
+        return;
+      }
+      const controller = new AbortController();
+      this._previewController = controller;
+      this._previewTimer = setTimeout(async () => {
+        try {
+          const response = await fetch('/api/tasks/schedule-preview', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: value, signal: controller.signal,
+          });
+          const result = await response.json();
+          if (!controller.signal.aborted) this.previewTime = result.data?.next_run_at || 'unavailable';
+        } catch {
+          if (!controller.signal.aborted) this.previewTime = 'unavailable';
+        }
+      }, 350);
+    },
     searchQuery() { this.pageNumber = 1; },
     scope() { this.pageNumber = 1; },
     activeKindFilter() { this.pageNumber = 1; },
@@ -1113,6 +1144,11 @@ const TasksPage = {
       if (this.formData.schedule_type === 'cron' && !this.validateCron(this.formData.schedule_cron)) return false;
       return true;
     },
+    previewRequest() {
+      if (!this.showModal || !this.schedulePreview || this.formData.schedule_type === 'once') return '';
+      const schedule = this.buildSchedulePayload();
+      return schedule ? JSON.stringify(schedule) : '';
+    },
     schedulePreview() {
       const t = this.formData.schedule_type;
       const fmt = (v) => String(v).padStart(2, '0');
@@ -1183,6 +1219,8 @@ const TasksPage = {
   },
   // Icons hydrate automatically via app.js MutationObserver (childList + attr).
   beforeUnmount() {
+    clearTimeout(this._previewTimer);
+    this._previewController?.abort();
     this._isDestroyed = true;
     this._targetRequest = null;
     this._noticeController?.abort();
@@ -1281,6 +1319,17 @@ const TasksPage = {
     validateCronInput() {
       const v = this.formData.schedule_cron;
       this.cronValid = !v ? null : this.validateCron(v);
+    },
+
+    sameSchedule(schedule, previous) {
+      return schedule && previous && schedule.type === previous.type &&
+          schedule.timezone === (previous.timezone || 'UTC') &&
+          (schedule.type === 'once'
+            ? schedule.next_run_at.slice(0, 16) === previous.next_run_at?.slice(0, 16)
+            : schedule.expression === previous.expression) &&
+          schedule.run_immediately === !!previous.run_immediately &&
+          schedule.reschedule_on_failure === (previous.reschedule_on_failure !== false) &&
+          schedule.max_consecutive_failures === (previous.max_consecutive_failures || 0);
     },
 
     buildSchedulePayload() {
@@ -1565,14 +1614,7 @@ const TasksPage = {
         if (!cfg.enabled && this.formData.originalNotice) payload.notification=null;
         const schedule = this.buildSchedulePayload();
         const previous = this.formData.original_schedule;
-        const unchanged = schedule && previous && schedule.type === previous.type &&
-          schedule.timezone === (previous.timezone || 'UTC') &&
-          (schedule.type === 'once'
-            ? schedule.next_run_at.slice(0, 16) === previous.next_run_at?.slice(0, 16)
-            : schedule.expression === previous.expression) &&
-          schedule.run_immediately === !!previous.run_immediately &&
-          schedule.reschedule_on_failure === (previous.reschedule_on_failure !== false) &&
-          schedule.max_consecutive_failures === (previous.max_consecutive_failures || 0);
+        const unchanged = this.sameSchedule(schedule, previous);
         if (schedule && !unchanged) {
           payload.schedule = schedule;
         } else if (this.formData.isEdit && previous && !this.formData.schedule_type) {
@@ -1617,7 +1659,13 @@ const TasksPage = {
       try { await fn(); } finally { this.busyTaskIds = { ...(this.busyTaskIds||{}), [t.task_id]: false }; }
     },
     async executeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.executeTask(t.task_id);await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
-    async cancelTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.cancelTask(t.task_id);t.status='cancelled';}catch(e){BoarAiStore.actions.error(e.message);} }); },
+    async cancelTask(t) {
+      if (!await BoarAiStore.actions.confirm({
+        title: this.t('tasks.cancel'), message: this.t('interface.stopTask', {name: t.title}),
+        confirmText: this.t('tasks.cancel'), type: 'danger',
+      })) return;
+      if (!this.canCancel(t)) return;
+      await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.cancelTask(t.task_id);t.status='cancelled';}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async pauseTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.pauseTask(t.task_id);t.status='paused';}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async resumeTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.resumeTask(t.task_id);await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },
     async reenableTask(t) { await this.withTaskBusy(t, async () => { try{await BoarAiStore.api.updateTask(t.task_id,{status:'pending',retry_count:0,result:null,error:null,progress:0});await this.loadTasks();}catch(e){BoarAiStore.actions.error(e.message);} }); },

@@ -29,7 +29,7 @@ const SettingsPage = {
 
           <card-section icon="database" :title="t('settings.providers')" body-class="p-3 sm:p-4">
             <template #header-actions>
-              <base-button size="sm" icon="plus" @click="openAddProvider">
+              <base-button v-if="providerFormMode !== 'new'" size="sm" icon="plus" @click="openAddProvider">
                 {{ t('settings.addProvider') }}
               </base-button>
             </template>
@@ -38,7 +38,7 @@ const SettingsPage = {
                  columns and scroll the provider list sideways. -->
             <div class="flex flex-col lg:flex-row gap-3 sm:gap-4">
               <!-- Column 1: provider list -->
-              <div class="w-full provider-rail lg:w-56 shrink-0">
+              <div :class="{ 'creating-provider': providerFormMode === 'new' }" class="w-full provider-rail lg:w-56 shrink-0">
                 <div v-if="providers.length === 0"
                      class="px-3 py-6 text-center border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
                   <p class="text-sm ${UiClasses.statLabel}">{{ t('settings.noProviders') }}</p>
@@ -77,14 +77,14 @@ const SettingsPage = {
 
               <!-- Nothing selected yet: one wide hint instead of two empty columns -->
               <div v-if="!providerFormMode"
-                   class="flex-1 min-w-0 py-10 text-center border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-4">
+                   v-show="providers.length" class="flex-1 min-w-0 py-10 text-center border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-4">
                 <i data-lucide="hard-drive" class="w-8 h-8 mx-auto text-gray-300 dark:text-gray-600"></i>
                 <p class="text-sm ${UiClasses.statLabel} mt-2">{{ t('settings.providerDetailHint') }}</p>
               </div>
               <template v-else>
               <!-- Column 2: the draft model list (moved out of the form so the
                    card stays short; bounded height with its own scroll) -->
-              <div class="w-full model-rail lg:w-64 shrink-0 border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-3 xl:pl-4">
+              <div :class="{ 'creating-provider': providerFormMode === 'new' }" class="w-full model-rail lg:w-64 shrink-0 border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-3 xl:pl-4">
                 <div class="flex items-center justify-between gap-2 mb-2">
                   <span class="text-xs font-medium text-gray-600 dark:text-gray-300 truncate">
                     {{ t('settings.supportedModels') }}
@@ -380,7 +380,7 @@ const SettingsPage = {
 
         <!-- Appearance Tab -->
         <div v-if="activeTab === 'appearance'" class="space-y-4">
-          <card-section icon="palette" :title="t('settings.appearance')">
+          <card-section icon="palette" :title="t('settings.appearance')" body-class="">
             <div class="p-4 space-y-4">
               <div class="flex items-center justify-between">
                 <div>
@@ -394,7 +394,7 @@ const SettingsPage = {
                   <option value="system">{{ t('common.system') }}</option>
                 </select>
               </div>
-              <div class="flex items-center justify-between rounded-control bg-primary/5 px-4 py-3">
+              <div class="theme-preview flex items-center justify-between rounded-control bg-primary/5 px-4 py-3">
                 <div>
                   <div class="text-sm font-semibold text-primary">{{ t('settings.brandTheme') }}</div>
                   <div class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.brandThemeHint') }}</div>
@@ -433,16 +433,16 @@ const SettingsPage = {
                 </select>
               </div>
               <!-- Page Title Setting (server-side, applies to every device) -->
-              <div class="flex items-center justify-between">
+              <div class="title-setting flex items-center justify-between">
                 <div>
                   <div class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.siteTitle') }}</div>
-                  <div class="text-xs ${UiClasses.statLabel}">{{ t('settings.siteTitleDesc') }}</div>
+                  <div class="text-xs ${UiClasses.statLabel}">{{ t('settings.siteTitleDesc') }} <strong v-if="siteTitle !== savedTitle" class="text-primary">{{ t('common.unsaved') }}</strong></div>
                 </div>
-                <div class="flex items-center gap-2">
-                  <input v-model="siteTitle" type="text" maxlength="100"
-                         :placeholder="'BoarAi WebUI'"
+                <div class="title-controls flex items-center gap-2">
+                  <input v-model="siteTitle" :disabled="siteTitleSaving" :aria-label="t('settings.siteTitle')" type="text" maxlength="100"
+                         :placeholder="'BoarAI WebUI'"
                          class="w-48 px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50">
-                  <base-button size="sm" :disabled="siteTitleSaving" @click="saveSiteTitle">
+                  <base-button size="sm" :disabled="siteTitleSaving || siteTitle === savedTitle" :loading="siteTitleSaving" @click="saveSiteTitle">
                     {{ t('common.save') }}
                   </base-button>
                 </div>
@@ -470,8 +470,11 @@ const SettingsPage = {
                 <div>
                   <div class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.extensionMirror') }}</div>
                   <div class="text-xs ${UiClasses.statLabel}">{{ t('settings.extensionMirrorDesc') }}</div>
+                  <p v-if="mirrorError" role="alert" class="text-xs text-red-500">{{ t('settings.mirrorError') }}
+                    <button class="text-primary" @click="syncMirror()">{{ t('common.retry') }}</button>
+                  </p>
                 </div>
-                <toggle-switch :model-value="mirrorEnabled === true" :disabled="mirrorBusy || mirrorEnabled === null"
+                <toggle-switch :aria-label="t('settings.extensionMirror')" :model-value="mirrorEnabled === true" :disabled="mirrorBusy || mirrorEnabled === null"
                                @update:model-value="syncMirror" size="lg"></toggle-switch>
               </div>
             </div>
@@ -556,6 +559,7 @@ const SettingsPage = {
 
         <!-- Sessions Tab -->
         <div v-if="activeTab === 'sessions'" class="space-y-4">
+          <h2 class="section-caption">{{ t('interface.behavior') }}</h2>
           <!-- Context / compression -->
           <card-section icon="gauge" :title="t('settings.compressionThreshold')" body-class="p-4">
             <template #title>
@@ -584,7 +588,7 @@ const SettingsPage = {
             <p v-if="learningError" role="alert" class="text-red-600">{{ t('learn.'+learningError) }}</p>
             <card-section icon="brain" :title="t('settings.learning')" body-class="p-4 space-y-4">
               <template #header-actions>
-                <base-button size="sm" :disabled="learningBusy" @click="loadLearning()">{{ t('learn.refresh') }}</base-button>
+                <base-button variant="secondary" icon="refresh-cw" size="sm" :disabled="learningBusy" @click="loadLearning()">{{ t('learn.refresh') }}</base-button>
               </template>
               <template v-if="learning">
                 <label v-for="kind in ['skill','memory']" :key="kind" class="flex items-center justify-between gap-3">
@@ -620,6 +624,7 @@ const SettingsPage = {
             </card-section>
           </div>
 
+          <h2 class="section-caption">{{ t('interface.newDefaults') }}</h2>
           <!-- Default workspace -->
           <card-section icon="folder-tree" :title="t('settings.defaultWorkspace')" body-class="p-4 space-y-3">
             <template #title>
@@ -654,6 +659,10 @@ const SettingsPage = {
                     {{ t('common.browse') }}
                   </button>
                 </div>
+                <button type="button" v-if="defaultWorkspacePath" class="workspace-copy"
+                        @click="copyWorkspace" :title="t('common.copy')">
+                  <i data-lucide="copy" class="w-4 h-4 shrink-0"></i>{{ defaultWorkspacePath }}
+                </button>
               </div>
             </div>
           </card-section>
@@ -678,18 +687,6 @@ const SettingsPage = {
           </card-section>
         </div>
 
-        <!-- Advanced Tab -->
-        <div v-if="activeTab === 'advanced'" class="space-y-4">
-          <card-section icon="pen-tool" :title="t('settings.advanced')">
-            <div class="space-y-4">
-              <div class="text-center py-8 ${UiClasses.statLabel}">
-                <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="mx-auto mb-3 opacity-50"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
-                <p class="text-sm">{{ t('settings.advancedDesc') }}</p>
-              </div>
-            </div>
-          </card-section>
-        </div>
-
         <!-- Security Tab -->
         <div v-if="activeTab === 'security'" class="space-y-4">
           <!-- WebUI access gate: key + device sessions. Transport-level only —
@@ -701,7 +698,7 @@ const SettingsPage = {
                 {{ t('settings.access') }}
               </h3>
               <button @click="loadAccess"
-                      class="text-xs text-primary hover:text-primary-dark transition-colors flex items-center gap-1">
+                      class="utility-action">
                 <i data-lucide="refresh-cw" class="w-3 h-3"></i>
                 {{ t('common.refresh') }}
               </button>
@@ -735,7 +732,7 @@ const SettingsPage = {
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.slidingTtl') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.slidingTtlDesc') }}</p>
                 </div>
-                <toggle-switch v-model="accessConfig.sliding" @update:model-value="saveAccessSliding"></toggle-switch>
+                <toggle-switch :aria-label="t('settings.slidingTtl')" v-model="accessConfig.sliding" @update:model-value="saveAccessSliding"></toggle-switch>
               </div>
 
               <!-- Devices -->
@@ -743,7 +740,7 @@ const SettingsPage = {
                 <div class="flex items-center justify-between mb-2">
                   <span class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ t('settings.devices') }}</span>
                   <button @click="logoutDevice"
-                          class="text-xs text-red-500 hover:text-red-600 transition-colors">
+                          class="logout-action text-xs text-red-500 hover:text-red-600 transition-colors">
                     {{ t('settings.logoutDevice') }}
                   </button>
                 </div>
@@ -775,7 +772,7 @@ const SettingsPage = {
               </div>
 
               <!-- Rotate -->
-              <div class="pt-3 border-t border-gray-100 dark:border-gray-700 space-y-2">
+              <div class="credential-change pt-3 border-t border-gray-100 dark:border-gray-700 space-y-2">
                 <div class="${UiClasses.statRow}">
                   <div>
                     <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.rotateKey') }}</label>
@@ -829,7 +826,7 @@ const SettingsPage = {
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.approvalMode') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.approvalModeDesc') }}</p>
                 </div>
-                <select v-model="securityConfig.approval_mode"
+                <select v-model="securityConfig.approval_mode" :aria-label="t('settings.approvalMode')"
                         class="px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300">
                   <option value="on">{{ t('common.on') }}</option>
                   <option value="off">{{ t('common.off') }}</option>
@@ -840,35 +837,35 @@ const SettingsPage = {
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.autoApprove') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.autoApproveDesc') }}</p>
                 </div>
-                <toggle-switch v-model="securityConfig.auto_approve"></toggle-switch>
+                <toggle-switch :aria-label="t('settings.autoApprove')" v-model="securityConfig.auto_approve"></toggle-switch>
               </div>
               <div class="flex items-center justify-between">
                 <div>
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.allowExternalWrite') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.allowExternalWriteDesc') }}</p>
                 </div>
-                <toggle-switch v-model="securityConfig.allow_external_write"></toggle-switch>
+                <toggle-switch :aria-label="t('settings.allowExternalWrite')" v-model="securityConfig.allow_external_write"></toggle-switch>
               </div>
               <div class="flex items-center justify-between">
                 <div>
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.allowExternalRead') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.allowExternalReadDesc') }}</p>
                 </div>
-                <toggle-switch v-model="securityConfig.allow_external_read"></toggle-switch>
+                <toggle-switch :aria-label="t('settings.allowExternalRead')" v-model="securityConfig.allow_external_read"></toggle-switch>
               </div>
               <div class="flex items-center justify-between">
                 <div>
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.networkApproval') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.networkApprovalDesc') }}</p>
                 </div>
-                <toggle-switch v-model="securityConfig.network_approval"></toggle-switch>
+                <toggle-switch :aria-label="t('settings.networkApproval')" v-model="securityConfig.network_approval"></toggle-switch>
               </div>
               <div class="flex items-center justify-between">
                 <div>
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.blockExternalPaths') }}</label>
                   <p class="text-xs ${UiClasses.statLabel} mt-0.5">{{ t('settings.blockExternalPathsDesc') }}</p>
                 </div>
-                <toggle-switch v-model="securityConfig.block_external_absolute_paths"></toggle-switch>
+                <toggle-switch :aria-label="t('settings.blockExternalPaths')" v-model="securityConfig.block_external_absolute_paths"></toggle-switch>
               </div>
               <div class="flex items-center justify-between">
                 <div>
@@ -1007,7 +1004,7 @@ const SettingsPage = {
           <div class="${UiClasses.card} shadow-sm">
             <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
               <h3 class="font-medium text-gray-900 dark:text-white">{{ t('settings.auditLog') }}</h3>
-              <button @click="loadAuditLog" class="text-xs text-primary hover:text-primary-dark transition-colors flex items-center gap-1">
+              <button @click="loadAuditLog" class="utility-action">
                 <i data-lucide="refresh-cw" class="w-3 h-3"></i>
                 {{ t('common.refresh') }}
               </button>
@@ -1065,8 +1062,8 @@ const SettingsPage = {
                     <rect x="135" y="152" width="7" height="15" rx="3.5" fill="#AD3E68"/>
                   </g>
                 </svg>
-                <div class="text-xl font-bold text-gray-900 dark:text-white mb-1">BoarAi WebUI</div>
-                <div class="text-sm ${UiClasses.statLabel} mb-4">{{ t('settings.version', { version: (updateStatus && updateStatus.current_version) || '—' }) }}</div>
+                <div class="text-xl font-bold text-gray-900 dark:text-white mb-1">BoarAI WebUI</div>
+
                 <div class="text-xs ${UiClasses.statLabel} max-w-md mx-auto">
                   {{ t('settings.aboutDesc') }}
                 </div>
@@ -1089,10 +1086,7 @@ const SettingsPage = {
                 </div>
               </div>
             </div>
-          </card-section>
-
-          <!-- Online Update (pip / git / source channels; refusal contract rendered when a channel is blocked) -->
-          <card-section icon="refresh-cw" :title="t('settings.updateTitle')" body-class="p-4">
+          <div class="p-4 border-t border-gray-200 dark:border-gray-700">
             <div v-if="updateLoading && !updateStatus" class="text-sm ${UiClasses.statLabel} py-2">
               <i data-lucide="loader-2" class="w-4 h-4 inline animate-spin"></i>
             </div>
@@ -1100,8 +1094,8 @@ const SettingsPage = {
               <!-- Version + channel row -->
               <div class="flex flex-wrap items-center gap-2 text-sm">
                 <span class="${UiClasses.statLabel}">{{ t('settings.updateCurrent') }}</span>
-                <span class="font-mono font-medium text-gray-900 dark:text-white">v{{ updateStatus.current_version }}</span>
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 ${UiClasses.statLabel}"
+                <span class="font-mono font-medium text-gray-900 dark:text-white">{{ updateStatus.current_version ? 'v' + updateStatus.current_version : '—' }}</span>
+                <span v-if="updateStatus.install_kind" class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 ${UiClasses.statLabel}"
                       :title="t('settings.updateChannelHint')">
                   {{ updateStatus.install_kind }}
                 </span>
@@ -1178,6 +1172,7 @@ const SettingsPage = {
                 </div>
               </div>
             </div>
+          </div>
           </card-section>
         </div>
 
@@ -1201,7 +1196,7 @@ const SettingsPage = {
       homepage: localStorage.getItem('boarai-homepage') || 'dashboard',
       // Browser-tab title (server-side webui config, not localStorage: every
       // device visiting this instance should see the same title).
-      siteTitle: '',
+      siteTitle: '', savedTitle: '', mirrorError: false,
       siteTitleSaving: false,
       browserForm: null, browserState: { stage: 'idleState' }, browserError: '',
       browserRequest: false, browserTimer: null, browserDisposed: false, browserSaving: false,
@@ -1319,6 +1314,7 @@ const SettingsPage = {
     const tab = this.$route?.query?.tab;
     if (tab === 'learning' || this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
     else if (this.activeTab === 'learning') this.switchSettingsTab('sessions');
+    else if (!this.tabs.some(t => t.id === this.activeTab)) this.switchSettingsTab('appearance');
     else this.loadSettingsTab(this.activeTab);
   },
 
@@ -1347,6 +1343,11 @@ const SettingsPage = {
     },
   },
   
+  beforeRouteLeave(to) {
+    if (to?.meta?.bare) return true;
+    return this.siteTitle === this.savedTitle || window.confirm(this.t('interface.discardTitle'));
+  },
+
   beforeUnmount() {
     this.browserDisposed = true;
     clearTimeout(this.browserTimer);
@@ -1359,7 +1360,7 @@ const SettingsPage = {
   computed: {
     browserBusy() { return this.browserRequest || !!this.browserState.busy; },
     tabs() {
-      return ['providers', 'appearance', 'sessions', 'general', 'security', 'advanced', 'about']
+      return ['providers', 'appearance', 'sessions', 'general', 'security', 'about']
         .map(id => ({ id, label: this.t('settings.' + id) }));
     },
     /** Lifetime labels for the access card; re-derived on language change. */
@@ -1501,6 +1502,12 @@ const SettingsPage = {
       }
     },
     
+    async copyWorkspace() {
+      if (await window.UiKit.copyToClipboard(this.defaultWorkspacePath)) {
+        window.BoarAiStore.actions.success(this.t('setup.copied'));
+      } else window.BoarAiStore.actions.error(this.t('setup.copyManual'));
+    },
+
     async switchSettingsTab(tabId) {
       const jump = tabId === 'learning';
       if (jump) tabId = 'sessions';
@@ -1528,7 +1535,7 @@ const SettingsPage = {
           method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({action,value})
         } : {});
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || res.statusText);
+        if (!res.ok || !data?.modes || !Array.isArray(data.items)) throw new Error(data?.error || res.statusText);
         this.learning = data;
       } catch (e) {
         this.learningError = action ? 'saveError' : 'loadError';
@@ -2267,6 +2274,7 @@ const SettingsPage = {
     async syncMirror(enabled) {
       if (this.mirrorBusy) return;
       this.mirrorBusy = true;
+      this.mirrorError = false;
       try {
         const res = await fetch('/api/settings/extension-mirror', enabled === undefined ? {} : {
           method: 'PUT',
@@ -2278,19 +2286,20 @@ const SettingsPage = {
         if (typeof data.enabled !== 'boolean') throw new Error('Invalid mirror setting');
         this.mirrorEnabled = data.enabled;
       } catch {
-        window.BoarAiStore?.actions?.error(this.t('settings.mirrorError'));
+        this.mirrorError = true;
       } finally {
         this.mirrorBusy = false;
       }
     },
 
     async loadSiteTitle() {
+      if (this.siteTitle !== this.savedTitle) return;
       try {
         const res = await fetch('/api/extensions/webui');
         const json = await res.json().catch(() => null);
         if (json && json.success && json.data && json.data.settings) {
           const v = (json.data.settings.values || {}).site_title;
-          this.siteTitle = typeof v === 'string' ? v : '';
+          this.siteTitle = this.savedTitle = typeof v === 'string' ? v : '';
         }
       } catch (e) {
         console.warn('Failed to load site title:', e);
@@ -2312,7 +2321,8 @@ const SettingsPage = {
         }
         // Live feedback on this tab; other devices pick it up on next load
         // (the server injects the title into the served HTML).
-        document.title = value || 'BoarAi WebUI';
+        this.savedTitle = this.siteTitle = value;
+        document.title = value || 'BoarAI WebUI';
         window.BoarAiStore?.actions?.success(this.t('settings.siteTitleSaved'));
       } catch (e) {
         console.warn('Failed to save site title:', e);

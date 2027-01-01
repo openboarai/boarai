@@ -1,5 +1,5 @@
 /**
- * BoarAi WebUI Internationalization (i18n) Module
+ * BoarAI WebUI Internationalization (i18n) Module
  * 
  * Supports Chinese and English languages.
  * Uses localStorage to persist language preference.
@@ -120,7 +120,7 @@ const fallbackMessages = {
     system: 'System',
     english: 'English',
     chinese: '中文',
-    loading: 'Loading BoarAi WebUI...',
+    loading: 'Loading BoarAI WebUI...',
     minAgo: '{minutes} min ago',
     justNow: 'Just now'
   },
@@ -200,7 +200,7 @@ const fallbackMessages = {
   // Access gate. Duplicated here (not only in the JSON) because the unlock
   // page renders before the language file finishes loading.
   unlock: {
-    title: 'Unlock BoarAi',
+    title: 'Unlock BoarAI',
     subtitle: 'This device needs the access key printed by the server.',
     keyLabel: 'Access key',
     keyHint: 'Starts with boarai_. Ask the person running the server.',
