@@ -1442,7 +1442,7 @@ const SESSION_TOOLBAR_SNIPPET = `
          <div class="session-model-anchor relative shrink-0">
            <button @click.stop="toggleModelPopover"
                              class="${UiClasses.toolbarPill}"
-                             :title="displayModelName"
+                             :title="effectiveModel || displayModelName"
                              :aria-label="t('sessions.model') + ': ' + displayModelName"
                              :aria-expanded="showModelPopover ? 'true' : 'false'">
                        <i data-lucide="cpu" class="w-3 h-3 shrink-0"></i>
@@ -1453,6 +1453,13 @@ const SESSION_TOOLBAR_SNIPPET = `
                           @click.stop>
                         <!-- Level 1: Providers (phones stack both panes; see polish.css) -->
                         <div class="session-model-providers w-[105px] shrink-0 py-1 max-h-[240px] overflow-y-auto bg-white dark:bg-gray-700 rounded-lg shadow-lg border border-gray-200 dark:border-gray-600">
+                          <button type="button" @mouseenter="hoveredProvider = null"
+                                  @click="chooseSessionModel(null)" :aria-pressed="!selectedModel"
+                                  :title="defaultModel || t('sessions.autoModel')"
+                                  class="w-full px-3 py-1.5 text-left text-xs hover:bg-primary/10"
+                                  :class="!selectedModel ? 'text-primary font-semibold' : 'text-gray-700 dark:text-gray-300'">
+                            {{ t('sessions.autoModel') }}<span v-if="!selectedModel" class="ml-1">✓</span>
+                          </button>
                           <button v-for="(models, provider) in groupedModels" :key="provider"
                                   @mouseenter="hoveredProvider = provider"
                                   @click="hoveredProvider = provider"
@@ -1471,7 +1478,7 @@ const SESSION_TOOLBAR_SNIPPET = `
                   {{ hoveredProvider }}
                 </div>
                 <button v-for="m in groupedModels[hoveredProvider]" :key="m.name"
-                        @click="selectedModel = m.name; onModelChange(); showModelPopover = false; hoveredProvider = null"
+                        @click="chooseSessionModel(m.name)"
                         :title="m.short_name || m.name"
                         class="w-full px-3 py-1.5 text-left text-xs transition-colors truncate flex items-center gap-1.5"
                         :class="isSelectedModel(m)
@@ -2967,6 +2974,9 @@ ${SESSION_TOOLBAR_SNIPPET}
       isLoadingMessages: false, slowMessages: false,
       loadingOlder: false,
       selectedModel: null,
+      defaultModel: '',
+      modelListSeq: 0,
+      noAutomaticModel: false,
       availableModels: [],
       // Plain object (not Set) so Vue tracks isRunning without full-list thrash
       runningSessionIds: Object.create(null),
@@ -3663,7 +3673,7 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     contextLimit() {
       // Get max context window from selected model's metadata, fallback to 128K
-      const m = this._findModelByName(this.selectedModel);
+      const m = this._findModelByName(this.effectiveModel);
       if (m && m.context_window) return m.context_window;
       return 128000;
     },
@@ -3729,11 +3739,15 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
       return groups;
     },
+    effectiveModel() {
+      return this.selectedModel || this.defaultModel || '';
+    },
     displayModelName() {
-      if (!this.selectedModel) return this.t('sessions.autoModel');
-      // Show short name if available, or last segment after /
-      const m = this._findModelByName(this.selectedModel);
-      return m?.short_name || this.selectedModel.split('/').pop() || this.selectedModel;
+      const spec = this.effectiveModel;
+      const name = this._findModelByName(spec)?.short_name || spec.replace(/^[^/]+\//, '');
+      if (this.selectedModel) return name;
+      const auto = this.t('sessions.autoModel');
+      return name ? auto + ' (' + name + ')' : auto;
     },
     thinkingModeOptions() {
       const caps = this.thinkingCapabilities;
@@ -3859,6 +3873,7 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     // Load sessions, models, and agents from API
     this.loadSessions();
+    window.addEventListener('focus', this.loadModels);
     this.loadModels();
     this.loadThinkingCapabilities();
     this.loadAgents();
@@ -4682,6 +4697,7 @@ ${SESSION_TOOLBAR_SNIPPET}
   beforeRouteUpdate(to) { return to.params.id === this.activeSession?.id || this.canLeaveFiles(); },
 
   beforeUnmount() {
+    window.removeEventListener('focus', this.loadModels);
     clearTimeout(this._slowMessageTimer);
     this._leftSessions = true;
     clearTimeout(this._sessionSearchTimer);
@@ -4954,27 +4970,18 @@ ${SESSION_TOOLBAR_SNIPPET}
       }, 80);
     },
     
-    // Find model entry in availableModels by any name format:
-    // "provider/model", "model", or last segment after "/"
     _findModelByName(modelName) {
-      if (!modelName || !this.availableModels.length) return null;
-      const short = modelName.includes('/') ? modelName.split('/').pop() : modelName;
-      return this.availableModels.find(x =>
-        (x.name || x) === modelName ||
-        (x.short_name || '') === modelName ||
-        (x.short_name || '') === short ||
-        (typeof x.name === 'string' && x.name.endsWith('/' + short)) ||
-        (typeof x.name === 'string' && x.name.split('/').pop() === short)
-      ) || null;
+      if (!modelName) return null;
+      const exact = this.availableModels.find(m => m.name === modelName);
+      if (exact) return exact;
+      // Legacy sessions can hold the raw ID. Prefer the default provider.
+      const matches = this.availableModels.filter(m => m.short_name === modelName);
+      const provider = this.defaultModel.split('/')[0];
+      return matches.find(m => m.provider === provider) || matches[0] || null;
     },
 
-    // Robust equality for model menu highlight (session.model vs list entry)
     isSelectedModel(m) {
-      if (!m || !this.selectedModel) return false;
-      if (this.selectedModel === m.name || this.selectedModel === m.short_name) return true;
-      const found = this._findModelByName(this.selectedModel);
-      if (!found) return false;
-      return found === m || found.name === m.name || found.short_name === m.short_name;
+      return !!m && !!this.selectedModel && this._findModelByName(this.selectedModel)?.name === m.name;
     },
 
     isSelectedProvider(provider) {
@@ -5012,8 +5019,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       this.closeOtherToolbarPopovers('model');
       this.showModelPopover = !this.showModelPopover;
       if (this.showModelPopover) {
-        // Expand the provider that owns the current model so selection is visible
-        const found = this._findModelByName(this.selectedModel);
+        this.loadModels();
+        const found = this._findModelByName(this.effectiveModel);
         if (found) {
           this.hoveredProvider = found.provider || (found.name ? found.name.split('/')[0] : null);
         } else if (this.selectedModel && this.selectedModel.includes('/')) {
@@ -6366,12 +6373,15 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
     
     async loadModels() {
+      const seq = ++this.modelListSeq;
       try {
         const result = await window.BoarAiStore.api.getModels();
+        if (seq !== this.modelListSeq || this._leftSessions) return;
         this.availableModels = result.models || [];
-        // Model selection is driven by session data (loadMessages / createSession),
-        // not auto-selected here. If no session is active, selectedModel stays null
-        // and the toolbar shows "Auto".
+        this.noAutomaticModel = result.default_model === '';
+        const changed = this.defaultModel !== (result.default_model || '');
+        this.defaultModel = result.default_model || '';
+        if (changed && !this.selectedModel) this.loadThinkingCapabilities();
       } catch (error) {
         console.error('Failed to load models:', error);
       }
@@ -6835,8 +6845,10 @@ ${SESSION_TOOLBAR_SNIPPET}
 
     startNewDraft(navigate = true) {
       if (!this.canLeaveFiles()) return;
+      this.loadModels();
       lastComposerId = '';
       this._suppressAutoSelect = true;
+      if (!this.activeSession && this.selectedModel) this._clearSessionSelection();
       if (this.activeSession) {
         this._flushMessageMutationsNow();
         this._cancelPendingSoftReloads();
@@ -6918,6 +6930,12 @@ ${SESSION_TOOLBAR_SNIPPET}
       }
     },
 
+    missingChatModel() {
+      if (this.selectedModel || !this.noAutomaticModel) return false;
+      window.BoarAiStore.actions.error(this.t('sessions.modelSetupRequired'));
+      return true;
+    },
+
     async sendMessage(event) {
       const input = this.$refs.messageInput;
       const originalDraft = this.composerDraft;
@@ -6925,6 +6943,8 @@ ${SESSION_TOOLBAR_SNIPPET}
       const content = input?.value?.trim() || '';
       // Allow sending attachments without any text (empty prompt + files).
       if (!content && !this.pendingAttachments.length) return;
+      // Local slash commands can run before any provider is configured.
+      if (!content.startsWith('/') && this.missingChatModel()) return;
       // 防连点/连按 Enter：进行中发送时忽略第二次
       if (this.sendGuard) return;
       this.sendGuard = true;
@@ -7382,7 +7402,7 @@ ${SESSION_TOOLBAR_SNIPPET}
      * Works for live failures and latest disk [Error] stamps while idle.
      */
     async retryFailedMessage(errorMessage) {
-      if (!this.canRetryError(errorMessage)) return;
+      if (!this.canRetryError(errorMessage) || this.missingChatModel()) return;
       if (this.sendGuard) return;
 
       const idx = this.messages.findIndex(m => m === errorMessage || m.id === errorMessage.id);
@@ -7442,7 +7462,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         const runResult = await window.BoarAiStore.api.sendChatMessage(
           sid,
           String(userContent),
-          this.selectedModel || null,
+          this.selectedModel || '',
           this.currentAgentName || 'default',
           // Retry reuses the existing user turn — do not append a duplicate message
           { reuse_last_user: true, thinking_mode: this.thinkingMode, persist_thinking_mode: false },
@@ -7580,7 +7600,7 @@ ${SESSION_TOOLBAR_SNIPPET}
         const runResult = await window.BoarAiStore.api.sendChatMessage(
           sessionId,
           actualContent,
-          this.selectedModel || null,
+          this.selectedModel || '',
           this.currentAgentName || 'default',
           { reuse_last_user: reuseLastUser, thinking_mode: this.thinkingMode, persist_thinking_mode: false },
           pendingRefs,
@@ -8103,8 +8123,8 @@ ${SESSION_TOOLBAR_SNIPPET}
     },
 
     async loadThinkingCapabilities() {
-      const seq = ++this._thinkingCapsSeq;
-      const model = this.selectedModel || '';
+      const seq = this._thinkingCapsSeq = (this._thinkingCapsSeq || 0) + 1;
+      const model = this.selectedModel || this.defaultModel || '';
       const cache = this._thinkingCapsCache ||= new Map();
       let entry = cache.get(model);
       if (!entry || entry.expires <= Date.now()) {
@@ -8238,15 +8258,23 @@ ${SESSION_TOOLBAR_SNIPPET}
           console.warn('Failed to persist approval_mode:', e);
         });
     },
-    onModelChange() {
-      this._modelEdit++;
-      if (this.activeSession) this.activeSession.model = this.selectedModel;
-      // Persist to session JSON on backend (authoritative source)
-      if (this.activeSession?.id) {
-        window.BoarAiStore.api.updateSessionModel(this.activeSession.id, this.selectedModel)
-          .catch(() => {}); // Non-critical
+    chooseSessionModel(model) {
+      this.showModelPopover = false;
+      this.hoveredProvider = null;
+      const previous = this.selectedModel;
+      this.selectedModel = model;
+      const edit = this._modelEdit = (this._modelEdit || 0) + 1;
+      const session = this.activeSession;
+      if (session?.id) {
+        session.model = model || '';
+        window.BoarAiStore.api.updateSessionModel(session.id, session.model).catch(error => {
+          if (edit !== this._modelEdit || this.activeSession?.id !== session.id) return;
+          session.model = previous || '';
+          this.selectedModel = previous;
+          this.loadThinkingCapabilities();
+          window.BoarAiStore.actions.error(error.message);
+        });
       }
-      // Refresh the effective thinking mapping (model capabilities differ).
       this.loadThinkingCapabilities();
     },
     // ── Transcript display mode ──

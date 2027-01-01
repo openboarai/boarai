@@ -637,8 +637,7 @@ class Session:
             result["parent_session"] = self.parent_session
         # Always expose thinking_mode so UI can restore pills (including "none")
         result["thinking_mode"] = self.thinking_mode or "none"
-        if self.model:
-            result["model"] = self.model
+        result["model"] = self.model or ""
         if self.workspace_path:
             result["workspace_path"] = self.workspace_path
         if self.status and self.status != "active":
@@ -662,8 +661,7 @@ class Session:
             # Always include so session list / UI restore works for "none"
             "thinking_mode": self.thinking_mode or "none",
         }
-        if self.model:
-            result["model"] = self.model
+        result["model"] = self.model or ""
         if self.workspace_path:
             result["workspace_path"] = self.workspace_path
         if self.status and self.status != "active":

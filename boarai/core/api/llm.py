@@ -233,7 +233,10 @@ class LLMAPIMixin:
         """GET /api/llm/models - List available models."""
         try:
             models = self._llm.list_models()
-            return self._llm_success({"models": models})
+            return self._llm_success({
+                "models": models,
+                "default_model": self._llm.default_model_spec(),
+            })
         except Exception as e:
             logger.error(f"Error listing models: {e}")
             return self._llm_error(500, "INTERNAL_ERROR", str(e))

@@ -250,6 +250,9 @@ class LLMService:
 
         return models
 
+    def default_model_spec(self) -> str:
+        return self._manager.resolve_session_model()
+
     def get_status(self) -> Dict[str, Any]:
         """Get service status summary."""
         stats = self._manager.get_stats()
@@ -299,7 +302,9 @@ class LLMService:
             # else: keep the full "prefix/model" so family detection can use it
         if provider is None:
             if not provider_name:
-                provider_name = self._manager._default_provider
+                default_name, default_model = self._manager.automatic_choice()
+                provider_name = default_name
+                model = model or default_model
             provider = (
                 self._manager.get_provider(provider_name) if provider_name else None
             )
@@ -487,7 +492,7 @@ class LLMService:
         """Remove a provider."""
         result = await self._manager.unregister_provider(name)
         if result:
-            await self._save_config()
+            await self._save_config(removed_provider=name)
         return result
 
     async def update_provider(
@@ -536,6 +541,11 @@ class LLMService:
         elif default_model is not None:
             provider._default_model = default_model
 
+        if (supported_models is not None and name == self._manager.default_provider
+                and self._manager.default_model not in provider.supported_models):
+            # A removed global choice must not survive a catalog edit.
+            self._manager._default_model = None
+
         logger.info(f"Updated provider: {name}")
 
         # Apply per-model context window overrides (global by model name)
@@ -559,13 +569,9 @@ class LLMService:
         if name not in self._manager._providers:
             return False
 
-        self._manager._default_provider = name
+        self._manager.set_default_provider(name)
         if default_model:
-            self._manager._default_model = default_model
-        elif self._manager._default_model is None:
-            provider = self._manager.get_provider(name)
-            if provider:
-                self._manager._default_model = provider._default_model
+            self._manager.set_default_model(default_model)
 
         logger.info(f"Set default provider: {name}, model: {self._manager._default_model}")
 
@@ -787,8 +793,10 @@ class LLMService:
         key = str(model).strip()
         if not key:
             return None
-        short = key.split("/", 1)[1] if "/" in key else key
-        for p in self._manager._providers.values():
+        prefix, separator, rest = key.partition("/")
+        owner = self._manager.get_provider(prefix) if separator else None
+        short = rest if owner else key
+        for p in ([owner] if owner else self._manager._providers.values()):
             try:
                 cw = p.get_context_window(short)
             except Exception:
@@ -801,7 +809,7 @@ class LLMService:
                 continue
         return None
 
-    async def _save_config(self) -> None:
+    async def _save_config(self, *, removed_provider: Optional[str] = None) -> None:
         """Save current provider configuration to YAML file."""
         try:
             from boarai.core.runtime import get_data_dir
@@ -873,11 +881,11 @@ class LLMService:
             # skipped it — must survive a save. Dropping it would delete the
             # stored configuration of a provider the user has not filled in.
             for name, entry in existing_providers.items():
-                if name not in config["providers"]:
+                if name != removed_provider and name not in config["providers"]:
                     config["providers"][name] = entry
                     logger.info("Preserved unregistered provider %s in llm.yaml", name)
 
-            content = yaml.dump(config, default_flow_style=False, allow_unicode=True)
+            content = yaml.dump(config, default_flow_style=False, allow_unicode=True, sort_keys=False)
             async with _config_lock:
                 # This file holds every provider's plaintext api_key. A plain
                 # open(..., "w") truncates before writing, so a crash mid-write

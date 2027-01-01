@@ -283,8 +283,10 @@ class CompressionGate:
         try:
             from boarai.core.prompt.context_detector import detect_context_window
 
+            from boarai.core.llm import get_llm_manager
+
             context_window = detect_context_window(
-                model=session.model or "",
+                model=get_llm_manager().resolve_session_model(session.model),
                 provider="",
             )
         except Exception as e:

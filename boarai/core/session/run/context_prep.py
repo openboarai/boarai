@@ -114,26 +114,9 @@ class ContextPrep:
         # provider default. Resolve once here so usage/events/logs carry the
         # model actually requested; session.model stays the user preference.
         model = run.model or session.model or ""
-        if not model:
-            try:
-                from boarai.core.llm import get_llm_manager
+        from boarai.core.llm import get_llm_manager
 
-                mgr = get_llm_manager()
-                # 「自动」模式（run/session 均未指定模型）：全局 default_model
-                # 之外还要回退到默认 provider 自身的 default_model —— wire 层
-                # （provider._build_request_body）在 request.model 为空时用的
-                # 正是它。不解析到这里，账本/事件里模型就会记成 "unknown"，
-                # 而真实请求却发了 provider 默认模型。
-                model = (
-                    mgr.default_model
-                    or (mgr.get_provider(mgr.default_provider).default_model
-                        if mgr.default_provider
-                        and mgr.get_provider(mgr.default_provider) is not None
-                        else None)
-                    or ""
-                )
-            except Exception:  # noqa: BLE001 — no LLM configured yet
-                model = ""
+        model = get_llm_manager().resolve_session_model(model)
         if model and model != run.model:
             run.model = model
         agent_name = getattr(run, "_agent_name", "default")
@@ -153,7 +136,10 @@ class ContextPrep:
                 agent_name = run._agent_name = agent_config.name
         if not agent_config and reg.list():
             raise ValueError(f"Unknown role: {agent_name}")
-        if agent_config and agent_config.model and not (getattr(run, "task_id", None) and run.model):
+        # The WebUI toolbar owns the model choice, including Auto. Preserve
+        # role-specific defaults for channels and scheduled tasks.
+        if (agent_config and agent_config.model and getattr(session, "source", "") != "webui"
+                and not (getattr(run, "task_id", None) and run.model)):
             model = run.model = agent_config.model
 
         memory_horizon = ""

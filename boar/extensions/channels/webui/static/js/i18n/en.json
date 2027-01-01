@@ -825,6 +825,7 @@
     "messageNav": "Message History",
     "newMessages": "new messages",
     "scrollToLatest": "Scroll to latest",
+    "modelSetupRequired": "No model is available. Add a provider and configure a model in Settings.",
     "autoModel": "Auto",
     "llmError": "Sorry, I encountered an error processing your request.",
     "llmTimeout": "LLM connection timed out — check provider settings and retry",

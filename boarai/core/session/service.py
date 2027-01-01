@@ -77,7 +77,7 @@ async def save_run_input(manager, session, model, payload):
 
     async with _settings_lock(session):
         old_model, old_mode = session.model, session.thinking_mode
-        session.model = model or old_model
+        session.model = old_model if model is None else model
         mode = old_mode
         if payload.get("thinking_mode") is not None:
             mode = normalize_thinking_mode(payload["thinking_mode"])
@@ -112,20 +112,12 @@ def stamp_default_approval_mode(session) -> None:
 
 
 def apply_session_defaults(session) -> None:
-    """Write global defaults (model / agent / workspace / approval mode) into a new session."""
+    """Write global defaults (agent / workspace / approval mode) into a new session."""
     logger = logging.getLogger(__name__)
 
-    # 1. Default model — from LLMManager (configured in llm.yaml)
-    try:
-        from boarai.core.llm import get_llm_manager
-
-        llm_mgr = get_llm_manager()
-        if llm_mgr.default_model:
-            session.model = llm_mgr.default_model
-    except Exception as e:  # noqa: BLE001 — no LLM configured yet
-        logger.debug("Could not read default model: %s", e)
-
-    # 2. Default agent — from AgentRegistry (is_default=True)
+    # Empty model means follow the current default on every run. Only an
+    # explicit selection should be persisted as a fixed session preference.
+    # 1. Default agent — from AgentRegistry (is_default=True)
     try:
         from boarai.core.prompt.agent import get_agent_registry
 
@@ -138,7 +130,7 @@ def apply_session_defaults(session) -> None:
     except Exception as e:  # noqa: BLE001
         logger.debug("Could not read default agent: %s", e)
 
-    # 3. Default workspace — single implementation in session.workspace
+    # 2. Default workspace — single implementation in session.workspace
     try:
         from boarai.core.session.workspace import get_default_workspace_for_session
 
@@ -156,7 +148,7 @@ def apply_session_defaults(session) -> None:
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not apply default workspace: %s", e)
 
-    # 4. Default approval mode — snapshot the configured "new session default"
+    # 3. Default approval mode — snapshot the configured "new session default"
     #    into this session's own overrides (deny/allow only; "ask" means
     #    follow the global fallback, so nothing is stamped). The stamp is
     #    explicit user intent, deliberately frozen per session, and wins over
@@ -191,7 +183,7 @@ class SessionService:
         session.title = title
         session.metadata = metadata or {}
         session.source = source
-        # Global model / agent / workspace defaults, applied before the first
+        # Global agent / workspace defaults, applied before the first
         # save so the client receives a fully-formed session.
         self._apply_defaults(session)
         if model:

@@ -60,10 +60,7 @@ class LLMManager:
 
             self._providers[provider.name] = provider
             
-            # Set as default if it's the first provider
-            if self._default_provider is None:
-                self._default_provider = provider.name
-            
+            # Registration order is the fallback order, not a saved preference.
             logger.info(f"Registered LLM provider: {provider.name}")
             
             # Publish event
@@ -83,7 +80,8 @@ class LLMManager:
             
             # Update default provider if needed
             if self._default_provider == provider_name:
-                self._default_provider = next(iter(self._providers)) if self._providers else None
+                self._default_provider = None
+                self._default_model = None
             
             logger.info(f"Unregistered LLM provider: {provider_name}")
             
@@ -96,23 +94,29 @@ class LLMManager:
             
             return True
     
+    def _route_request(self, request: LLMRequest) -> tuple[str, LLMProvider]:
+        """Use the same automatic target for streaming and one-shot requests."""
+        if not request.provider and not request.model:
+            request.provider, request.model = self.automatic_choice()
+            if not request.model:
+                raise LLMError("No available model. Add a provider and model in Settings.")
+        name = request.provider or self.default_provider
+        if not name:
+            raise LLMError("No LLM provider available")
+        provider = self.get_provider(name)
+        if provider is None:
+            raise LLMError(f"Provider {name} not found")
+        if not request.model:
+            if name == self._default_provider:
+                request.model = self.default_model
+            request.model = request.model or provider.default_model or next(iter(provider.supported_models), None)
+            if not request.model:
+                raise LLMError(f"No model configured for provider {name}")
+        return name, provider
+
     async def generate(self, request: LLMRequest) -> LLMResponse:
         """Generate response from LLM."""
-        # Determine provider
-        provider_name = request.provider or self._default_provider
-        
-        if not provider_name:
-            raise LLMError("No LLM provider available")
-        
-        if provider_name not in self._providers:
-            raise LLMError(f"Provider {provider_name} not found")
-        
-        provider = self._providers[provider_name]
-        
-        # Set default model if not specified
-        if not request.model and self._default_model:
-            request.model = self._default_model
-        
+        provider_name, provider = self._route_request(request)
         try:
             # Publish request event with full messages content
             await publish_event(
@@ -163,21 +167,7 @@ class LLMManager:
     
     async def generate_stream(self, request: LLMRequest):
         """Generate streaming response from LLM."""
-        # Determine provider
-        provider_name = request.provider or self._default_provider
-        
-        if not provider_name:
-            raise LLMError("No LLM provider available")
-        
-        if provider_name not in self._providers:
-            raise LLMError(f"Provider {provider_name} not found")
-        
-        provider = self._providers[provider_name]
-        
-        # Set default model if not specified
-        if not request.model and self._default_model:
-            request.model = self._default_model
-        
+        provider_name, provider = self._route_request(request)
         try:
             # Publish request event with full messages content (streaming)
             await publish_event(
@@ -251,19 +241,63 @@ class LLMManager:
         if provider_name not in self._providers:
             return False
         
+        if provider_name != self._default_provider:
+            self._default_model = None
         self._default_provider = provider_name
         logger.info(f"Set default LLM provider: {provider_name}")
         return True
     
     @property
     def default_provider(self) -> Optional[str]:
-        """Default provider name, or None when no provider is registered."""
-        return self._default_provider
+        """Configured provider, or the first eligible provider when unset."""
+        return self._default_provider or self.automatic_choice()[0]
 
     @property
     def default_model(self) -> Optional[str]:
         """Configured default model, or None when nothing is set."""
         return self._default_model
+
+    def automatic_choice(self) -> tuple[Optional[str], Optional[str]]:
+        """Return a provider and its raw model ID without changing preferences."""
+        preferred = self._default_provider
+        configured = (self.default_model or "").strip()
+        first = (None, None)
+        for name, provider in self._providers.items():
+            # Built-in providers require credentials. Plugin providers may
+            # manage authentication themselves.
+            if hasattr(provider, "_api_key") and not (provider._api_key or "").strip():
+                continue
+            models = [str(m).strip() for m in provider.supported_models or [] if m and str(m).strip()]
+            own = (provider.default_model or "").strip()
+            if name == preferred:
+                choice = configured or own or next(iter(models), None)
+                if choice:
+                    return name, choice
+            if not preferred and configured and (configured == own or configured in models):
+                return name, configured
+            if not first[0] and (models or own):
+                first = (name, models[0] if models else own)
+                if not preferred and not configured:
+                    return first
+        return first
+
+    def resolve_session_model(self, selection: Optional[str] = None) -> str:
+        """Qualify defaults once. Keep explicit provider/model selections intact."""
+        if selection and "/" in selection and selection.split("/", 1)[0] in self._providers:
+            return selection
+        name, automatic = self.automatic_choice()
+        model = selection or automatic or ""
+        if not name or not model:
+            return model
+        if selection and "/" in selection:
+            provider = self.get_provider(name)
+            # Old sessions may store a raw catalog ID such as group/model.
+            # Never silently reroute a missing explicit provider.
+            if not provider or (
+                selection != provider.default_model and selection not in provider.supported_models
+            ):
+                return selection
+        return f"{name}/{model}"
 
     def set_default_model(self, model: str) -> None:
         """Set default LLM model."""
@@ -331,7 +365,7 @@ class LLMManager:
             from .providers import OpenAICompatibleProvider, AnthropicProvider
             
             for name, provider_config in llm_config.providers.items():
-                if not provider_config.api_key:
+                if not (provider_config.api_key or "").strip():
                     logger.warning(f"Skipping provider {name}: no API key configured")
                     continue
                 
@@ -348,13 +382,18 @@ class LLMManager:
                     or "openai"
                 )
                 
+                models = [str(m).strip() for m in provider_config.supported_models or []
+                          if m and str(m).strip()]
+                own = (provider_config.default_model or "").strip()
+                if own and own not in models:
+                    models.append(own)
                 if provider_type == "anthropic":
                     provider = AnthropicProvider(
                         name=name,
                         api_key=provider_config.api_key,
                         api_base=provider_config.api_base or "https://api.anthropic.com",
-                        supported_models=provider_config.supported_models or [],
-                        default_model=provider_config.default_model or llm_config.default_model or "claude-3-5-sonnet-20241022",
+                        supported_models=models,
+                        default_model=own or (models[0] if models else ""),
                         timeout=provider_config.timeout or llm_config.timeout,
                         max_retries=provider_config.max_retries or llm_config.max_retries,
                         options=provider_config.options or {},
@@ -365,8 +404,8 @@ class LLMManager:
                         name=name,
                         api_key=provider_config.api_key,
                         api_base=provider_config.api_base or "https://api.openai.com/v1",
-                        supported_models=provider_config.supported_models or [],
-                        default_model=provider_config.default_model or llm_config.default_model or "gpt-3.5-turbo",
+                        supported_models=models,
+                        default_model=own or (models[0] if models else ""),
                         timeout=provider_config.timeout or llm_config.timeout,
                         max_retries=provider_config.max_retries or llm_config.max_retries,
                         options=provider_config.options or {},
@@ -386,7 +425,10 @@ class LLMManager:
             # History-image replay governance (vision section)
             self._vision_cfg = dict(llm_config.vision or {})
             
-            # Set default provider
+            # A missing provider must not lend its model to another provider.
+            self._default_provider = None
+            if llm_config.default_provider and llm_config.default_provider not in self._providers:
+                self._default_model = None
             if llm_config.default_provider and llm_config.default_provider in self._providers:
                 self._default_provider = llm_config.default_provider
                 logger.info(f"Set default LLM provider: {llm_config.default_provider}")
@@ -435,7 +477,7 @@ class LLMManager:
                     provider = cand
                     break
             else:
-                provider = self._providers.get(self._default_provider or "")
+                provider = self._providers.get(self.automatic_choice()[0] or "")
         if provider is None:
             return {}
         info = getattr(provider, "_model_info", None) or {}

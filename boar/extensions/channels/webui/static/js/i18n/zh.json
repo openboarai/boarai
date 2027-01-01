@@ -825,6 +825,7 @@
     "messageNav": "消息记录",
     "newMessages": "条新消息",
     "scrollToLatest": "滚动到最新",
+    "modelSetupRequired": "没有可用模型，请先在设置中添加供应商并配置模型。",
     "autoModel": "自动",
     "llmError": "抱歉，处理您的请求时发生了错误。",
     "llmTimeout": "LLM 连接超时，请检查提供者设置后重试",
