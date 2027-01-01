@@ -22,29 +22,32 @@ const SettingsPage = {
       <div v-if="loadingTabs[activeTab]" role="status" :aria-label="t('common.loading')" class="py-12 text-center">
         <i data-lucide="loader-2" class="w-6 h-6 animate-spin text-primary mx-auto"></i>
       </div>
-      <div v-else class="space-y-4">
-        
+      <div v-else-if="providerLoadFailed && ['providers', 'defaults'].includes(activeTab)" class="text-center py-6 space-y-4">
+        <p class="text-sm ${UiClasses.statLabel}">{{ t('notifications.loadProvidersFailed') }}</p>
+        <base-button @click="loadSettingsTab(activeTab)">{{ t('common.retry') }}</base-button>
+      </div>
+      <div v-else class="space-y-4" :data-settings-tab="activeTab">
+
         <!-- Providers Tab -->
         <div v-if="activeTab === 'providers'" class="space-y-4">
 
           <card-section icon="database" :title="t('settings.providers')" body-class="p-3 sm:p-4">
             <template #header-actions>
-              <base-button v-if="providerFormMode !== 'new'" size="sm" icon="plus" @click="openAddProvider">
+              <base-button v-if="providerFormMode !== 'new'" size="sm" icon="plus" :disabled="savingProvider" @click="openAddProvider">
                 {{ t('settings.addProvider') }}
               </base-button>
             </template>
-            <!-- Three columns: provider list | draft model list | provider or
-                 model settings (replaces the former modal). Phones stack the
-                 columns and scroll the provider list sideways. -->
-            <div class="flex flex-col lg:flex-row gap-3 sm:gap-4">
-              <!-- Column 1: provider list -->
-              <div :class="{ 'creating-provider': providerFormMode === 'new' }" class="w-full provider-rail lg:w-56 shrink-0">
-                <div v-if="providers.length === 0"
+            <div class="provider-workspace">
+              <div :class="{ 'creating-provider': providerFormMode === 'new' }" class="provider-rail">
+                <input v-if="providers.length" v-model="providerQuery" type="search" class="w-full ${UiClasses.inputCompact} mb-2"
+                       :placeholder="t('settings.searchProviders')" :aria-label="t('settings.searchProviders')">
+                <p v-if="providers.length && !visibleProviders.length" class="text-xs py-2 text-gray-500">{{ t('settings.noMatches') }}</p>
+                <div v-if="!providers.length && !providerFormMode"
                      class="px-3 py-6 text-center border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
                   <p class="text-sm ${UiClasses.statLabel}">{{ t('settings.noProviders') }}</p>
                   <p class="text-xs text-gray-400 dark:text-gray-400 mt-1">{{ t('settings.addProviderHint') }}</p>
                 </div>
-                <nav v-else class="flex gap-1.5 overflow-x-auto pb-1 lg:flex-col lg:gap-1 lg:overflow-visible lg:pb-0">
+                <nav v-else class="provider-options">
                   <!-- Placeholder entry while the new-provider form is open -->
                   <div v-if="providerFormMode === 'new'"
                        class="shrink-0 w-52 lg:w-full text-left px-3 py-2 rounded-lg border border-primary/60 bg-primary/5">
@@ -54,8 +57,8 @@ const SettingsPage = {
                     </div>
                     <div class="text-xs ${UiClasses.statLabel} truncate mt-0.5">{{ t('settings.newProviderPending') }}</div>
                   </div>
-                  <button v-for="provider in providers" :key="provider.name" type="button"
-                          @click="selectProvider(provider)"
+                  <button v-for="provider in visibleProviders" :key="provider.name" type="button"
+                          @click="selectProvider(provider)" :disabled="savingProvider" :aria-pressed="isProviderSelected(provider.name)"
                           class="shrink-0 w-52 lg:w-full text-left px-3 py-2 rounded-lg border transition-colors"
                           :class="isProviderSelected(provider.name)
                             ? 'border-primary/60 bg-primary/5'
@@ -82,93 +85,8 @@ const SettingsPage = {
                 <p class="text-sm ${UiClasses.statLabel} mt-2">{{ t('settings.providerDetailHint') }}</p>
               </div>
               <template v-else>
-              <!-- Column 2: the draft model list (moved out of the form so the
-                   card stays short; bounded height with its own scroll) -->
-              <div :class="{ 'creating-provider': providerFormMode === 'new' }" class="w-full model-rail lg:w-64 shrink-0 border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-3 xl:pl-4">
-                <div class="flex items-center justify-between gap-2 mb-2">
-                  <span class="text-xs font-medium text-gray-600 dark:text-gray-300 truncate">
-                    {{ t('settings.supportedModels') }}
-                    <span class="text-gray-400 dark:text-gray-400">({{ (form.selected_models || []).length }})</span>
-                  </span>
-                  <button @click="fetchModels"
-                          :disabled="form.fetching_models || !form.api_base || (!editingProvider && !form.api_key)"
-                          :title="t('settings.fetchModels')"
-                          class="shrink-0 p-1 rounded text-primary hover:bg-primary/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
-                    <svg v-if="form.fetching_models" xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-                    <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/></svg>
-                  </button>
-                </div>
-                <div v-if="(form.selected_models || []).length === 0"
-                     class="px-2 py-4 text-center text-xs text-gray-500 bg-gray-50 dark:bg-gray-700/50 border border-dashed border-gray-200 dark:border-gray-600 rounded-lg">
-                  {{ t('settings.noModelsYet') }}
-                </div>
-                <!-- Single-line rows; clicking one opens its settings in column 3 -->
-                <div v-else class="space-y-1 max-h-64 overflow-y-auto pr-0.5">
-                  <div v-for="m in form.selected_models" :key="'sel-' + m"
-                       role="button" tabindex="0"
-                       @click="selectModelDetail(m)"
-                       @keyup.enter="selectModelDetail(m)"
-                       @keyup.space.prevent="selectModelDetail(m)"
-                       :title="t('settings.modelListHint')"
-                       class="flex items-center gap-1.5 px-2 py-1.5 rounded-md border cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-primary/50"
-                       :class="modelDetail === m && detailMode === 'model'
-                         ? 'border-primary/60 bg-primary/5'
-                         : 'border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600'">
-                    <span class="flex-1 min-w-0 text-xs truncate"
-                          :class="modelDetail === m && detailMode === 'model' ? 'text-primary font-medium' : 'text-gray-800 dark:text-gray-200'">{{ m }}</span>
-                    <!-- Enabled capability icons: glanceable without opening the panel -->
-                    <span v-if="enabledCaps(m).length"
-                          class="flex items-center gap-0.5 shrink-0 text-primary/80 dark:text-primary/90"
-                          :title="enabledCapsTitle(m)">
-                      <i v-for="mc in enabledCaps(m)" :key="mc.key" :data-lucide="mc.icon" class="w-3 h-3"></i>
-                    </span>
-                    <span class="shrink-0 text-[10px] px-1 py-0.5 rounded bg-gray-100 dark:bg-gray-750 ${UiClasses.statLabel}">{{ ctxBadge(m) }}</span>
-                    <button type="button" @click.stop="removeModel(m)"
-                            class="shrink-0 p-0.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 hover:text-red-500 transition-colors"
-                            :title="t('common.delete')">
-                      <i data-lucide="x" class="w-3.5 h-3.5"></i>
-                    </button>
-                  </div>
-                </div>
-                <!-- Manual add (works without API fetch) -->
-                <div class="mt-2 flex items-center gap-1.5">
-                  <input v-model="form.manual_model" type="text" @keyup.enter="addManualModel"
-                         class="flex-1 min-w-0 px-2 py-1.5 text-xs bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                         :placeholder="t('settings.manualModelPlaceholder')">
-                  <button type="button" @click="addManualModel"
-                          :disabled="!(form.manual_model || '').trim()"
-                          :title="t('settings.addModel')"
-                          class="shrink-0 p-1.5 rounded-md bg-primary/10 text-primary border border-primary/20 hover:bg-primary/15 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-                    <i data-lucide="plus" class="w-3.5 h-3.5"></i>
-                  </button>
-                </div>
-                <!-- Fetched from API -->
-                <div v-if="form.fetching_models"
-                     class="mt-2 px-2 py-3 text-center text-xs text-gray-500 bg-gray-50 dark:bg-gray-700 border border-dashed border-gray-200 dark:border-gray-600 rounded-lg">
-                  {{ t('common.loading') }}
-                </div>
-                <div v-else-if="form.fetched_models.length > 0"
-                     class="mt-2 max-h-40 overflow-y-auto bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg p-1.5 space-y-0.5">
-                  <div class="text-[11px] ${UiClasses.statLabel} px-1 pb-1">
-                    {{ t('settings.fetchedModels') }}
-                    <span class="text-gray-500">({{ form.fetched_models.length }})</span>
-                  </div>
-                  <label v-for="m in form.fetched_models" :key="m.id"
-                         class="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-gray-100 dark:hover:bg-gray-600 cursor-pointer">
-                    <input type="checkbox"
-                           :checked="(form.selected_models || []).includes(m.id)"
-                           @change="toggleFetchedModel(m.id)"
-                           class="w-3.5 h-3.5 text-primary rounded focus:ring-primary/50">
-                    <span class="text-xs text-gray-700 dark:text-gray-300 truncate">{{ m.name || m.id }}</span>
-                  </label>
-                </div>
-              </div>
-
-              <!-- Column 3: provider settings, or the clicked model's settings.
-                   Fixed desktop height + bottom-pinned footer so switching
-                   provider/model panels never changes the card height. -->
-              <div class="flex-1 min-w-0 border-t border-gray-100 dark:border-gray-700 pt-3 lg:border-t-0 lg:border-l lg:pl-4 lg:flex lg:flex-col lg:h-[520px]">
-                <div ref="providerDetail" class="space-y-4 flex-1 min-h-0 flex flex-col lg:overflow-y-auto">
+              <div ref="providerDetail" class="provider-detail min-w-0">
+                <div class="space-y-4" :inert="savingProvider">
                   <!-- Model settings panel (opened by clicking a model row) -->
                   <template v-if="detailMode === 'model' && modelDetail">
                     <div class="flex items-start justify-between gap-3 pb-3 border-b border-gray-100 dark:border-gray-700">
@@ -231,23 +149,27 @@ const SettingsPage = {
                         <i :data-lucide="providerFormMode === 'edit' ? 'pencil' : 'plus'" class="w-4 h-4 text-primary shrink-0"></i>
                         <span class="truncate">{{ providerFormMode === 'edit' ? (editingProvider?.name || (t('settings.editProvider'))) : (t('settings.newProvider')) }}</span>
                       </h4>
-                      <p class="text-xs ${UiClasses.statLabel} mt-1">
-                        {{ providerFormMode === 'edit' ? (t('settings.editProviderHint')) : (t('settings.newProviderDesc')) }}
+                      <p class="text-xs truncate ${UiClasses.statLabel} mt-1">
+                        {{ providerFormMode === 'edit' ? form.api_base : (t('settings.newProviderDesc')) }}
                       </p>
                     </div>
                     <div v-if="providerFormMode === 'edit'" class="flex items-center gap-1 shrink-0">
+                      <button class="text-primary text-xs px-2" :aria-expanded="connectionOpen" @click="connectionOpen = !connectionOpen">
+                        {{ t(connectionOpen ? 'settings.collapseConnection' : 'settings.connection') }}
+                      </button>
                       <button @click="validateProvider(editingProvider.name)"
                               class="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 hover:text-mint-500 transition-colors"
                               :title="t('settings.validateProvider')">
                         <i data-lucide="check-circle" class="w-4 h-4"></i>
                       </button>
-                      <button @click="deleteProvider(editingProvider.name)"
+                      <button :disabled="savingProvider" @click="deleteProvider(editingProvider.name)"
                               class="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 hover:text-red-500 transition-colors"
                               :title="t('common.delete')">
                         <i data-lucide="trash-2" class="w-4 h-4"></i>
                       </button>
                     </div>
                   </div>
+                  <div v-if="connectionOpen || providerFormMode === 'new'" class="connection-fields">
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label class="${UiClasses.label} mb-1.5">{{ t('settings.providerName') }}</label>
@@ -276,10 +198,90 @@ const SettingsPage = {
                            class="w-full ${UiClasses.inputCompact}"
                            :placeholder="form.provider_type === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'">
                   </div>
+                  </div>
+                  <div class="model-manager">
+                    <div class="flex items-center justify-between gap-2 mb-2">
+                      <span class="text-xs font-medium text-gray-600 dark:text-gray-300 truncate">
+                        {{ t('settings.supportedModels') }}
+                        <span class="text-gray-400 dark:text-gray-400">({{ (form.selected_models || []).length }})</span>
+                      </span>
+                      <button @click="fetchModels"
+                              :disabled="form.fetching_models || !form.api_base || (!editingProvider && !form.api_key)"
+                              :title="t('settings.fetchModels')"
+                              class="inline-flex items-center gap-1 text-xs shrink-0 p-1 rounded text-primary hover:bg-primary/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                        <svg v-if="form.fetching_models" xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                        <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/></svg>
+                        {{ t('settings.fetchModels') }}
+                      </button>
+                    </div>
+                    <input v-if="modelQuery || form.selected_models.length || form.fetched_models.length" v-model="modelQuery" type="search"
+                           class="w-full ${UiClasses.inputCompact} mb-2" :placeholder="t('settings.searchModels')" :aria-label="t('settings.searchModels')">
+                    <div v-if="(form.selected_models || []).length === 0"
+                         class="px-2 py-4 text-center text-xs text-gray-500 bg-gray-50 dark:bg-gray-700/50 border border-dashed border-gray-200 dark:border-gray-600 rounded-lg">
+                      {{ t('settings.noModelsYet') }}
+                    </div>
+                    <div v-else class="model-rows" :key="editingProvider?.name">
+                      <p v-if="!visibleModels.length" class="text-xs text-gray-500 p-3">{{ t('settings.noMatches') }}</p>
+                      <div v-for="m in visibleModels.slice(0, modelLimit)" :key="'sel-' + m"
+                           role="button" tabindex="0"
+                           @click="selectModelDetail(m)"
+                           @keyup.enter.self="selectModelDetail(m)"
+                           @keyup.space.self.prevent="selectModelDetail(m)"
+                           :title="m + ' · ' + t('settings.modelListHint')" class="model-row">
+                        <span class="flex-1 min-w-0 text-sm truncate">{{ m }}</span>
+                        <span v-if="capStates.chat.savedProvider === editingProvider?.name && capStates.chat.savedModel === m" class="text-primary text-xs">{{ t('settings.cap_chat') }}</span>
+                        <!-- Enabled capability icons: glanceable without opening the panel -->
+                        <span v-if="enabledCaps(m).length"
+                              class="flex items-center gap-0.5 shrink-0 text-primary/80 dark:text-primary/90"
+                              :title="enabledCapsTitle(m)">
+                          <i v-for="mc in enabledCaps(m)" :key="mc.key" :data-lucide="mc.icon" class="w-3 h-3"></i>
+                        </span>
+                        <span v-if="ctxMode(m)" :title="t('settings.contextLength')" class="shrink-0 text-[10px] px-1 py-0.5 rounded bg-gray-100 dark:bg-gray-750 ${UiClasses.statLabel}">{{ ctxBadge(m) }}</span>
+                        <i data-lucide="settings" class="w-3.5 h-3.5 text-gray-400 shrink-0"></i>
+                        <button type="button" @click.stop="removeModel(m)"
+                                class="shrink-0 p-0.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 hover:text-red-500 transition-colors"
+                                :title="t('common.delete')">
+                          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                        </button>
+                      </div>
+                      <button v-if="visibleModels.length > modelLimit" class="text-xs text-primary w-full" @click="modelLimit += 50">{{ t('settings.moreModels') }}</button>
+                    </div>
+                    <!-- Manual add (works without API fetch) -->
+                    <div class="mt-2 flex items-center gap-1.5">
+                      <input v-model="form.manual_model" type="text" @keyup.enter="addManualModel"
+                             class="flex-1 min-w-0 px-2 py-1.5 text-xs bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                             :placeholder="t('settings.manualModelPlaceholder')">
+                      <button type="button" @click="addManualModel"
+                              :disabled="!(form.manual_model || '').trim()"
+                              :title="t('settings.addModel')"
+                              class="shrink-0 p-1.5 rounded-md bg-primary/10 text-primary border border-primary/20 hover:bg-primary/15 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                        <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                      </button>
+                    </div>
+                    <!-- Fetched from API -->
+                    <div v-if="form.fetching_models"
+                         class="mt-2 px-2 py-3 text-center text-xs text-gray-500 bg-gray-50 dark:bg-gray-700 border border-dashed border-gray-200 dark:border-gray-600 rounded-lg">
+                      {{ t('common.loading') }}
+                    </div>
+                    <div v-else-if="form.fetched_models.length > 0"
+                         class="mt-2 max-h-40 overflow-y-auto bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg p-1.5 space-y-0.5">
+                      <div class="text-[11px] ${UiClasses.statLabel} px-1 pb-1">
+                        {{ t('settings.fetchedModels') }}
+                        <span class="text-gray-500">({{ form.fetched_models.length }})</span>
+                      </div>
+                      <label v-for="m in visibleFetched.slice(0, fetchedLimit)" :key="m.id"
+                             class="flex items-center gap-1.5 px-1.5 py-1 rounded hover:bg-gray-100 dark:hover:bg-gray-600 cursor-pointer">
+                        <input type="checkbox"
+                               :checked="selectedIds.has(m.id)"
+                               @change="toggleFetchedModel(m.id)"
+                               class="w-3.5 h-3.5 text-primary rounded focus:ring-primary/50">
+                        <span class="text-xs text-gray-700 dark:text-gray-300 truncate">{{ m.name || m.id }}</span>
+                      </label>
+                      <button v-if="visibleFetched.length > fetchedLimit" class="text-xs text-primary w-full" @click="fetchedLimit += 50">{{ t('settings.moreModels') }}</button>
+                    </div>
+
+                  </div>
                   </template>
-                  <!-- Absorbs leftover height so the footer sits at the same
-                       place in both panel modes (space-y beats mt-auto). -->
-                  <div class="flex-1"></div>
                   <!-- Form footer -->
                   <div class="flex items-center justify-end gap-3 pt-3 border-t border-gray-100 dark:border-gray-700">
                     <base-button variant="secondary" :disabled="savingProvider" @click="cancelProviderForm">
@@ -295,87 +297,61 @@ const SettingsPage = {
             </div>
           </card-section>
 
-          <!-- Capability model assignment: one compact tile per role so all five
-               stay visible at a glance while the card takes a single row of
-               space. Each tile drills down provider → model in-place. -->
-          <div v-if="providers.length > 0"
-               class="${UiClasses.card}">
-            <div class="px-4 py-2 bg-gray-50 dark:bg-gray-750 border-b border-gray-200 dark:border-gray-700 ${UiClasses.statRow}">
-              <h3 class="font-semibold text-gray-900 dark:text-white flex items-center gap-2 text-sm min-w-0">
-                <i data-lucide="cpu" class="w-4 h-4 text-primary shrink-0"></i>
-                <span class="truncate">{{ t('settings.capGroupTitle') }}</span>
-              </h3>
-              <span class="text-xs text-gray-500 shrink-0 hidden sm:inline">{{ t('settings.capOptional') }}</span>
+        </div>
+
+        <div v-if="activeTab === 'defaults'" class="space-y-4">
+          <card-section icon="cpu" :title="t('settings.defaults')" body-class="p-3 sm:p-4">
+            <div v-if="!modelCatalog.length" class="text-center py-6 space-y-4">
+              <p class="text-sm ${UiClasses.statLabel}">{{ t('settings.defaultsEmpty') }}</p>
+              <base-button icon="database" @click="switchSettingsTab('providers')">{{ t('settings.providers') }}</base-button>
             </div>
-            <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2 p-3">
-              <div v-for="cap in capabilities" :key="cap.key"
-                   class="relative min-w-0 rounded-lg border border-gray-100 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-750/40 px-2.5 py-2"
-                   :ref="'capDropdown_' + cap.key">
-                <!-- Role label + save slot -->
-                <div class="flex items-center justify-between gap-1.5 mb-1.5">
-                  <span class="flex items-center gap-1.5 min-w-0 text-xs text-gray-600 dark:text-gray-300"
-                        :title="t('settings.cap_' + cap.key) || cap.label">
-                    <i :data-lucide="cap.icon" class="w-3.5 h-3.5 text-primary shrink-0"></i>
-                    <span class="truncate">{{ t('settings.cap_' + cap.key) || cap.label }}</span>
+            <template v-else>
+              <p class="text-xs ${UiClasses.statLabel} pb-2">{{ t('settings.defaultsHint') }}</p>
+              <div v-for="cap in capabilities" :key="cap.key" class="assignment" @keydown.esc="closePicker">
+                <div class="assignment-row">
+                  <span class="flex items-center gap-2 text-sm font-medium">
+                    <span class="role-icon"><i :data-lucide="cap.icon" class="w-4 h-4"></i></span>
+                    {{ t('settings.cap_' + cap.key) }}
                   </span>
-                  <button v-if="capDirty(cap.key)" @click="saveCapabilityModel(cap.key)"
-                          :disabled="getCapState(cap.key).saving"
-                          :title="t('common.save')"
-                          class="shrink-0 p-1 rounded text-primary hover:bg-primary/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                    <svg v-if="getCapState(cap.key).saving" xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-                    <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
+                  <button class="assignment-toggle" :disabled="capStates[cap.key].saving" :aria-expanded="pickerKey === cap.key"
+                          :aria-label="t('settings.cap_' + cap.key) + ' ' + capStates[cap.key].model" @click="togglePicker(cap.key)">
+                    <template v-if="capStates[cap.key].model">
+                      <span class="truncate ${UiClasses.statLabel}">{{ capStates[cap.key].provider }}</span>
+                      <span class="text-gray-400">/</span>
+                      <span class="truncate text-primary">{{ capStates[cap.key].model }}</span>
+                    </template>
+                    <span v-else class="${UiClasses.statLabel}">{{ t('settings.selectProviderAndModel') }}</span>
+                    <i data-lucide="chevron-down" class="w-4 h-4 ml-auto shrink-0"></i>
                   </button>
-                  <span v-else-if="capSaved(cap.key)" class="shrink-0 inline-flex items-center text-mint-600 dark:text-mint-400"
-                        :title="t('settings.capSaved')">
-                    <i data-lucide="check" class="w-3.5 h-3.5"></i>
-                  </span>
-                </div>
-                <!-- Compact drill-down trigger -->
-                <button @click="capToggle(cap.key)"
-                        class="w-full min-h-[30px] flex items-center justify-between gap-1.5 px-2 py-1 text-xs bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors">
-                  <span v-if="getCapState(cap.key).provider && getCapState(cap.key).model" class="flex items-center gap-1 min-w-0">
-                    <span class="text-gray-900 dark:text-white font-medium truncate">{{ getCapState(cap.key).provider }}</span>
-                    <svg xmlns="http://www.w3.org/2000/svg" class="w-2.5 h-2.5 text-gray-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
-                    <span class="text-primary font-medium truncate">{{ getCapState(cap.key).model }}</span>
-                  </span>
-                  <span v-else class="text-gray-400 dark:text-gray-400 truncate">{{ t('settings.selectProviderAndModel') }}</span>
-                  <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 text-gray-500 shrink-0 transition-transform" :class="{ 'rotate-180': getCapState(cap.key).open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-                <!-- Drill-down menu: providers first, then that provider's models.
-                     Flips above the tile when the viewport has no room below. -->
-                <div v-if="getCapState(cap.key).open"
-                     class="absolute left-0 w-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-xl z-50 overflow-hidden"
-                     :class="getCapState(cap.key).dropUp ? 'bottom-full mb-1' : 'top-full mt-1'">
-                  <button v-if="getCapState(cap.key).level === 'model'" @click="capBack(cap.key)"
-                          class="w-full flex items-center gap-1 px-2.5 py-1.5 text-xs text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-700 border-b border-gray-100 dark:border-gray-700">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
-                    <span class="truncate">{{ getCapState(cap.key).provider }}</span>
-                  </button>
-                  <div v-if="getCapState(cap.key).level !== 'model'" class="max-h-56 overflow-y-auto py-1">
-                    <button v-for="p in providers" :key="p.name"
-                            @click="capSelectProvider(cap.key, p)"
-                            class="w-full flex items-center justify-between gap-1 px-2.5 py-1.5 text-xs text-left hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
-                            :class="getCapState(cap.key).provider === p.name ? 'bg-primary/5 text-primary font-medium' : 'text-gray-700 dark:text-gray-300'">
-                      <span class="truncate">{{ p.name }}</span>
-                      <svg v-if="(p.supported_models || []).length > 0" xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 text-gray-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
-                    </button>
+                  <div v-if="capDirty(cap.key)" class="flex items-center justify-end gap-2">
+                    <button class="text-xs text-gray-500" :disabled="capStates[cap.key].saving" @click="resetAssignment(cap.key)">{{ t('common.cancel') }}</button>
+                    <base-button size="sm" :loading="capStates[cap.key].saving" @click="saveCapabilityModel(cap.key)">{{ t('common.save') }}</base-button>
                   </div>
-                  <div v-else class="max-h-56 overflow-y-auto py-1">
-                    <div v-if="getCapState(cap.key).models.length === 0" class="px-2.5 py-4 text-center text-xs text-gray-500">
-                      {{ t('settings.noModelsAvailable') }}
-                    </div>
-                    <button v-for="m in getCapState(cap.key).models" :key="m"
-                            @click="capSelectModel(cap.key, m)"
-                            class="w-full px-2.5 py-1.5 text-xs text-left text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors truncate"
-                            :class="getCapState(cap.key).model === m ? 'bg-primary/5 text-primary font-medium' : ''">
-                      {{ m }}
-                    </button>
+                </div>
+                <div v-if="pickerKey === cap.key" class="assignment-picker">
+                  <input ref="pickerSearch" type="search" v-model="pickerQuery" class="w-full ${UiClasses.inputCompact}"
+                         :placeholder="t('settings.searchCatalog')" :aria-label="t('settings.searchCatalog')">
+                  <label v-if="roleCapability" class="flex items-center gap-2 text-xs py-2 px-2 cursor-pointer">
+                    <input type="checkbox" v-model="matchingOnly">
+                    {{ t('settings.onlyTagged') }} · {{ t('settings.mcap_' + roleCapability) }}
+                  </label>
+                  <div class="assignment-options" :key="pickerQuery + matchingOnly">
+                    <p v-if="!pickerResults.length" class="text-xs text-gray-500 p-3">{{ t('settings.noMatches') }}</p>
+                    <template v-for="(item, index) in pickerResults.slice(0, pickerLimit)" :key="item.id">
+                      <h4 v-if="!index || pickerResults[index-1].provider !== item.provider" class="text-xs font-medium px-2 py-2 ${UiClasses.statLabel}">{{ item.provider }}</h4>
+                      <button class="model-choice" @click="chooseAssignment(item)"
+                              :aria-pressed="item.provider === capStates[cap.key].provider && item.model === capStates[cap.key].model">
+                        <span>{{ item.model }}</span>
+                        <span v-if="item.caps[roleCapability]" class="text-primary text-xs shrink-0">{{ t('settings.mcap_' + roleCapability) }}</span>
+                        <i v-if="item.provider === capStates[cap.key].provider && item.model === capStates[cap.key].model" data-lucide="check" class="w-4 h-4 shrink-0"></i>
+                      </button>
+                    </template>
+                    <button v-if="pickerResults.length > pickerLimit" class="w-full text-xs text-primary" @click="pickerLimit += 50">{{ t('settings.moreModels') }}</button>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-
+            </template>
+          </card-section>
         </div>
 
         <!-- Appearance Tab -->
@@ -1266,15 +1242,17 @@ const SettingsPage = {
       // Provider management — master/detail: '' = nothing open, 'edit' = an
       // existing provider is loaded into the form, 'new' = blank add form.
       providers: [],
+      providerQuery: '', modelQuery: '', connectionOpen: false,
+      modelLimit: 50, fetchedLimit: 50,
+      matchingOnly: false,
+      pickerKey: '', pickerQuery: '', pickerLimit: 50,
+      providerRequest: null,
+      providerLoadFailed: false,
       providerFormMode: '',
       editingProvider: null,
       savingProvider: false,
-      // Column 3 shows either the provider form ('provider') or the settings of
-      // the model row clicked in column 2 ('model').
       detailMode: 'provider',
       modelDetail: null,
-      // Capability toggle definitions for the model settings panel (UI only;
-      // server sync is a later step).
       modelCaps: [
         { key: 'image', icon: 'image', label: 'Image input' },
         { key: 'audio', icon: 'mic', label: 'Audio input' },
@@ -1282,12 +1260,11 @@ const SettingsPage = {
         { key: 'image_gen', icon: 'image-plus', label: 'Image generation' },
         { key: 'video_gen', icon: 'clapperboard', label: 'Video generation' },
       ],
-      // Whether the initial provider list load already happened (drives the
-      // "auto-select the first provider" behaviour of the detail column).
+      // Both model tabs share the same provider and assignment snapshot.
       providersLoaded: false,
       // Serialized form as loaded, used to warn before discarding edits.
       formSnapshot: '',
-      // Capability model cards
+      // Default model assignments
       capabilities: [
         { key: 'chat', icon: 'message-square', label: '对话默认模型' },
         { key: 'vision', icon: 'eye', label: '视觉分析' },
@@ -1328,6 +1305,9 @@ const SettingsPage = {
   // Icons hydrate automatically via app.js MutationObserver.
 
   watch: {
+    modelQuery() { this.modelLimit = this.fetchedLimit = 50; },
+    pickerQuery() { this.pickerLimit = 50; },
+    matchingOnly() { this.pickerLimit = 50; },
     // The update badge may deep-link to About while Settings is already mounted.
     '$route.query.tab'(tab) {
       if (tab === 'learning' || this.tabs.some(t => t.id === tab)) this.switchSettingsTab(tab);
@@ -1345,7 +1325,9 @@ const SettingsPage = {
   
   beforeRouteLeave(to) {
     if (to?.meta?.bare) return true;
-    return this.siteTitle === this.savedTitle || window.confirm(this.t('interface.discardTitle'));
+    if (this.siteTitle !== this.savedTitle && !window.confirm(this.t('interface.discardTitle'))) return false;
+    const unsaved = this.formDirty() || this.capabilities.some(cap => this.capDirty(cap.key));
+    return !unsaved || window.confirm(this.t('settings.unsavedSettings'));
   },
 
   beforeUnmount() {
@@ -1360,8 +1342,41 @@ const SettingsPage = {
   computed: {
     browserBusy() { return this.browserRequest || !!this.browserState.busy; },
     tabs() {
-      return ['providers', 'appearance', 'sessions', 'general', 'security', 'about']
-        .map(id => ({ id, label: this.t('settings.' + id) }));
+      return Object.entries({
+        providers: 'database', defaults: 'cpu', appearance: 'palette', sessions: 'message-square',
+        general: 'settings', security: 'shield', about: 'info',
+      }).map(([id, icon]) => ({ id, icon, label: this.t('settings.' + id) }));
+    },
+    visibleProviders() {
+      const query = this.providerQuery.trim().toLowerCase();
+      return this.providers.filter(p => [p.name, p.api_base, p.provider_type].join(' ').toLowerCase().includes(query));
+    },
+    selectedIds() { return new Set(this.form.selected_models); },
+    visibleModels() {
+      const q = this.modelQuery.trim().toLowerCase();
+      return q ? this.form.selected_models.filter(m => m.toLowerCase().includes(q)) : this.form.selected_models;
+    },
+    visibleFetched() {
+      const q = this.modelQuery.trim().toLowerCase();
+      return q ? this.form.fetched_models.filter(m => [m.id, m.name].join(' ').toLowerCase().includes(q)) : this.form.fetched_models;
+    },
+    modelCatalog() {
+      return this.providers.flatMap(p => {
+        const ids = new Set((p.supported_models || []).map(this._normalizeModelId));
+        ids.add(this._normalizeModelId(p.default_model));
+        return [...ids].filter(Boolean).map(model => ({
+          provider: p.name, model, id: JSON.stringify([p.name, model]),
+          search: (p.name + ' ' + model).toLowerCase(), caps: p.capabilities?.[model] || {},
+        }));
+      });
+    },
+    roleCapability() {
+      return { vision: 'image', audio_input: 'audio', image_gen: 'image_gen' }[this.pickerKey];
+    },
+    pickerResults() {
+      const words = this.pickerQuery.toLowerCase().trim().split(/\s+/);
+      return this.modelCatalog.filter(item =>
+        (!this.matchingOnly || item.caps[this.roleCapability]) && words.every(word => item.search.includes(word)));
     },
     /** Lifetime labels for the access card; re-derived on language change. */
     accessTtlOptions() {
@@ -1395,14 +1410,8 @@ const SettingsPage = {
     _initCapStates() {
       for (const cap of this.capabilities) {
         this.capStates[cap.key] = {
-          open: false,
-          // Open the menu above the tile when the viewport lacks room below.
-          dropUp: false,
-          // Drill-down menu level: 'provider' list or that provider's 'model' list.
-          level: 'provider',
           provider: '',
           model: '',
-          models: [],
           saving: false,
           savedProvider: '',
           savedModel: '',
@@ -1410,10 +1419,6 @@ const SettingsPage = {
       }
     },
     
-    getCapState(key) {
-      return this.capStates[key] || {};
-    },
-
     /** Row has a selection that is not the persisted one → show Save. */
     capDirty(key) {
       const s = this.capStates[key];
@@ -1421,69 +1426,34 @@ const SettingsPage = {
       return s.provider !== s.savedProvider || s.model !== s.savedModel;
     },
 
-    /** Row is persisted (and unchanged) → show the subtle check mark. */
-    capSaved(key) {
-      const s = this.capStates[key];
-      return !!(s && s.provider && s.model && !this.capDirty(key));
+    _onCapDocClick(event) {
+      if (this.pickerKey && !event.target.closest('.assignment')) this.closePicker();
     },
-    
-    _onCapDocClick(e) {
-      for (const cap of this.capabilities) {
-        const s = this.capStates[cap.key];
-        if (!s || !s.open) continue;
-        const ref = this.$refs['capDropdown_' + cap.key];
-        const el = Array.isArray(ref) ? ref[0] : ref;
-        if (el && !el.contains(e.target)) {
-          s.open = false;
-        }
-      }
+    closePicker() { this.pickerKey = ''; },
+    togglePicker(key) {
+      this.matchingOnly = false;
+      this.pickerQuery = '';
+      this.pickerLimit = 50;
+      this.pickerKey = this.pickerKey === key ? '' : key;
+      if (this.pickerKey) this.$nextTick(() => this.$refs.pickerSearch?.[0]?.focus());
     },
-    
-    capToggle(key) {
-      const s = this.capStates[key];
-      if (!s) return;
-      // Close others
-      for (const cap of this.capabilities) {
-        if (cap.key !== key) this.capStates[cap.key].open = false;
-      }
-      s.open = !s.open;
-      if (s.open) {
-        // Reopening a configured tile lands straight on its model list.
-        s.level = s.provider ? 'model' : 'provider';
-        // The card usually sits at the page bottom: flip the menu up when
-        // fewer than ~15 menu rows fit below the tile.
-        const ref = this.$refs['capDropdown_' + key];
-        const el = Array.isArray(ref) ? ref[0] : ref;
-        const room = el ? window.innerHeight - el.getBoundingClientRect().bottom : 9999;
-        s.dropUp = room < 260;
-      }
+    chooseAssignment(item) {
+      const state = this.capStates[this.pickerKey];
+      state.provider = item.provider;
+      state.model = item.model;
+      this.closePicker();
+    },
+    resetAssignment(key) {
+      const state = this.capStates[key];
+      state.provider = state.savedProvider;
+      state.model = state.savedModel;
+      this.closePicker();
     },
 
-    capBack(key) {
-      const s = this.capStates[key];
-      if (!s) return;
-      s.level = 'provider';
-    },
-    
-    capSelectProvider(key, provider) {
-      const s = this.capStates[key];
-      if (!s) return;
-      s.provider = provider.name;
-      s.model = '';
-      s.models = provider.supported_models || [];
-      s.level = 'model';
-    },
-    
-    capSelectModel(key, model) {
-      const s = this.capStates[key];
-      if (!s) return;
-      s.model = model;
-      s.open = false;
-    },
-    
     async saveCapabilityModel(key) {
       const s = this.capStates[key];
-      if (!s || !s.provider || !s.model) return;
+      if (!s || s.saving || !this.capDirty(key)) return;
+      this.closePicker();
       s.saving = true;
       try {
         if (key === 'chat') {
@@ -1511,6 +1481,7 @@ const SettingsPage = {
     async switchSettingsTab(tabId) {
       const jump = tabId === 'learning';
       if (jump) tabId = 'sessions';
+      this.closePicker();
       this.activeTab = tabId;
       localStorage.setItem('boarai-tab-settings', tabId);
       await this.loadSettingsTab(tabId);
@@ -1544,6 +1515,16 @@ const SettingsPage = {
     },
 
     async loadSettingsTab(tab) {
+      if (tab === 'providers' || tab === 'defaults') {
+        if (!this.providersLoaded) {
+          this.loadingTabs[tab] = true;
+          try { await this.loadProviders(); } finally { this.loadingTabs[tab] = false; }
+        }
+        if (tab === 'providers' && !this.providerFormMode && this.providers.length) {
+          this.startEditProvider(this.providers[0], false);
+        }
+        return;
+      }
       if (tab === 'sessions' && this.loadingTabs[tab] === false) return this.loadLearning();
       // Missing = not opened, true = pending, false = initialized. Never reload drafts on return.
       if (tab in this.loadingTabs) {
@@ -1552,7 +1533,6 @@ const SettingsPage = {
       }
       this.loadingTabs[tab] = true;
       try {
-        if (tab === 'providers') await this.loadProviders();
         if (tab === 'general') await Promise.all([this.syncMirror(), this.browserAction('status')]);
         if (tab === 'appearance') await this.loadSiteTitle();
         if (tab === 'sessions') await Promise.all([this.loadCompressionThreshold(), this.loadLearning()]);
@@ -2334,58 +2314,49 @@ const SettingsPage = {
     
     // ==================== Provider Management ====================
     
-    async loadProviders() {
+    loadProviders() {
+      if (!this.providerRequest) {
+        this.providerRequest = this.refreshProviders().finally(() => { this.providerRequest = null; });
+      }
+      return this.providerRequest;
+    },
+
+    async refreshProviders() {
+      const api = window.BoarAiStore.api;
       try {
-        const result = await window.BoarAiStore.api.getProviders();
+        const [result, assignments] = await Promise.all([
+          api.getProviders(),
+          api.getCapabilityModels().catch(error => {
+            console.warn('Failed to load capability models:', error);
+            window.BoarAiStore.actions.error(this.t('notifications.loadProvidersFailed'));
+            return null;
+          }),
+        ]);
         this.providers = result.providers || [];
-
-        // Detail column: open the first provider on the initial load so the
-        // right column is not empty. Later reloads keep the current selection.
-        if (!this.providersLoaded) {
-          this.providersLoaded = true;
-          if (!this.providerFormMode && this.providers.length > 0) {
-            this.startEditProvider(this.providers[0]);
+        this.providerLoadFailed = false;
+        this.providersLoaded = !!assignments;
+        for (const [key, state] of Object.entries(this.capStates)) {
+          if (state.saving || (key !== 'chat' && !assignments)) continue;
+          const cfg = key === 'chat'
+            ? { provider: result.default_provider, model: result.default_model }
+            : assignments[key] || {};
+          const keepDraft = this.capDirty(key) && this.modelCatalog.some(item =>
+            item.provider === state.provider && item.model === state.model);
+          state.savedProvider = cfg.provider || '';
+          state.savedModel = cfg.model || '';
+          if (!keepDraft) {
+            state.provider = state.savedProvider;
+            state.model = state.savedModel;
           }
-        }
-
-        // Restore chat (default) model
-        const chatS = this.capStates['chat'];
-        if (chatS) {
-          chatS.savedProvider = result.default_provider || '';
-          chatS.savedModel = result.default_model || '';
-          chatS.provider = result.default_provider || '';
-          chatS.model = result.default_model || '';
-          if (result.default_provider) {
-            const dp = this.providers.find(p => p.name === result.default_provider);
-            chatS.models = dp?.supported_models || [];
-          }
-        }
-        
-        // Restore capability models
-        try {
-          const capModels = await window.BoarAiStore.api.getCapabilityModels();
-          for (const [capKey, cfg] of Object.entries(capModels)) {
-            const s = this.capStates[capKey];
-            if (s) {
-              s.savedProvider = cfg.provider || '';
-              s.savedModel = cfg.model || '';
-              s.provider = cfg.provider || '';
-              s.model = cfg.model || '';
-              if (cfg.provider) {
-                const dp = this.providers.find(p => p.name === cfg.provider);
-                s.models = dp?.supported_models || [];
-              }
-            }
-          }
-        } catch (e) {
-          console.warn('Failed to load capability models:', e);
         }
       } catch (error) {
+        this.providerLoadFailed = !this.providers.length;
+        this.providersLoaded = false;
         console.error('Failed to load providers:', error);
         window.BoarAiStore.actions.error(this.t('notifications.loadProvidersFailed'));
       }
     },
-    
+
     _emptyProviderForm() {
       return {
         name: '',
@@ -2471,6 +2442,8 @@ const SettingsPage = {
       if (!(await this._confirmDiscardForm())) return;
       this.editingProvider = null;
       this.form = this._emptyProviderForm();
+      this.modelQuery = this.providerQuery = '';
+      this.connectionOpen = true;
       this.providerFormMode = 'new';
       this.detailMode = 'provider';
       this.modelDetail = null;
@@ -2494,7 +2467,10 @@ const SettingsPage = {
       else this.cancelProviderForm();
     },
 
-    startEditProvider(provider) {
+    startEditProvider(provider, scroll = true) {
+      this.modelQuery = '';
+      this.modelLimit = this.fetchedLimit = 50;
+      this.connectionOpen = false;
       this.editingProvider = provider;
       const type =
         provider.provider_type ||
@@ -2552,7 +2528,7 @@ const SettingsPage = {
       this.detailMode = 'provider';
       this.modelDetail = null;
       this.formSnapshot = this._snapshotForm();
-      this._scrollDetailIntoView();
+      if (scroll) this._scrollDetailIntoView();
     },
 
     cancelProviderForm() {
@@ -2564,7 +2540,7 @@ const SettingsPage = {
       this.modelDetail = null;
     },
 
-    /** Column 2 model row click → column 3 shows that model's settings. */
+    /** The model editor shares the provider draft. */
     selectModelDetail(modelId) {
       this.modelDetail = modelId;
       this.detailMode = 'model';
@@ -2634,6 +2610,7 @@ const SettingsPage = {
       }
       this.form.selected_models = [...this.form.selected_models, id];
       this.form.manual_model = '';
+      this.modelQuery = '';
     },
 
     removeModel(modelId) {
@@ -2649,7 +2626,6 @@ const SettingsPage = {
       if (this.form.model_caps) {
         delete this.form.model_caps[modelId];
       }
-      // The removed model can no longer be shown in column 3.
       if (this.modelDetail === modelId) this.backToProvider();
     },
 
@@ -2725,6 +2701,7 @@ const SettingsPage = {
       const editing = !!this.editingProvider;
       if (!this.form.api_base) return;
       if (!editing && !this.form.api_key) return;
+      const draft = this.form;
       this.form.fetching_models = true;
       try {
         const params = {
@@ -2737,6 +2714,7 @@ const SettingsPage = {
           params.api_key = this.form.api_key;
         }
         const result = await window.BoarAiStore.api.fetchProviderModels(params);
+        if (draft !== this.form || params.api_base !== draft.api_base || params.provider_type !== draft.provider_type || (!editing && params.api_key !== draft.api_key)) return;
         const raw = result.models || [];
         // Normalize to {id, name, context_window} for the checkbox list. The
         // window is the catalog default for that id, shown as a label only.
@@ -2763,7 +2741,7 @@ const SettingsPage = {
           error.message || this.t('notifications.fetchModelsFailed')
         );
       } finally {
-        this.form.fetching_models = false;
+        draft.fetching_models = false;
       }
     },
     
