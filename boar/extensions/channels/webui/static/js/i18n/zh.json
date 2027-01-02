@@ -1406,6 +1406,7 @@
     "defaults": "默认模型",
     "connection": "连接配置",
     "collapseConnection": "收起配置",
+    "switchProvider": "切换供应商",
     "searchProviders": "搜索供应商",
     "searchModels": "搜索模型",
     "searchCatalog": "搜索供应商或模型",

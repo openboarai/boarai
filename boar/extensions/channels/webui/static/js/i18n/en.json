@@ -1406,6 +1406,7 @@
     "defaults": "Default models",
     "connection": "Connection",
     "collapseConnection": "Collapse",
+    "switchProvider": "Switch provider",
     "searchProviders": "Search providers",
     "searchModels": "Search models",
     "searchCatalog": "Search providers or models",

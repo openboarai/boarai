@@ -307,18 +307,17 @@ const SettingsPage = {
             </div>
             <template v-else>
               <p class="text-xs ${UiClasses.statLabel} pb-2">{{ t('settings.defaultsHint') }}</p>
-              <div v-for="cap in capabilities" :key="cap.key" class="assignment" @keydown.esc="closePicker">
+              <div v-for="cap in capabilities" :key="cap.key" class="assignment" @keydown.esc.prevent="pickerProvider ? browseProvider('') : closePicker()">
                 <div class="assignment-row">
                   <span class="flex items-center gap-2 text-sm font-medium">
                     <span class="role-icon"><i :data-lucide="cap.icon" class="w-4 h-4"></i></span>
                     {{ t('settings.cap_' + cap.key) }}
                   </span>
                   <button class="assignment-toggle" :disabled="capStates[cap.key].saving" :aria-expanded="pickerKey === cap.key"
-                          :aria-label="t('settings.cap_' + cap.key) + ' ' + capStates[cap.key].model" @click="togglePicker(cap.key)">
+                          :aria-label="t('settings.cap_' + cap.key) + ' ' + capStates[cap.key].provider + ' ' + capStates[cap.key].model" @click="togglePicker(cap.key)">
                     <template v-if="capStates[cap.key].model">
-                      <span class="truncate ${UiClasses.statLabel}">{{ capStates[cap.key].provider }}</span>
-                      <span class="text-gray-400">/</span>
-                      <span class="truncate text-primary">{{ capStates[cap.key].model }}</span>
+                      <span class="assignment-provider" :data-tone="providerTone(capStates[cap.key].provider)" :title="capStates[cap.key].provider">{{ capStates[cap.key].provider }}</span>
+                      <span class="assignment-model" :title="capStates[cap.key].model">{{ capStates[cap.key].model }}</span>
                     </template>
                     <span v-else class="${UiClasses.statLabel}">{{ t('settings.selectProviderAndModel') }}</span>
                     <i data-lucide="chevron-down" class="w-4 h-4 ml-auto shrink-0"></i>
@@ -329,23 +328,42 @@ const SettingsPage = {
                   </div>
                 </div>
                 <div v-if="pickerKey === cap.key" class="assignment-picker">
-                  <input ref="pickerSearch" type="search" v-model="pickerQuery" class="w-full ${UiClasses.inputCompact}"
-                         :placeholder="t('settings.searchCatalog')" :aria-label="t('settings.searchCatalog')">
-                  <label v-if="roleCapability" class="flex items-center gap-2 text-xs py-2 px-2 cursor-pointer">
+                  <div v-if="pickerProvider" class="assignment-breadcrumb">
+                    <button class="assignment-back" @click="browseProvider('')">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+                      {{ t('settings.switchProvider') }}
+                    </button>
+                    <span class="assignment-provider" :data-tone="providerTone(pickerProvider)">{{ pickerProvider }}</span>
+                  </div>
+                  <div class="assignment-search">
+                    <i data-lucide="search" class="w-4 h-4 shrink-0"></i>
+                    <input ref="pickerSearch" type="search" v-model="pickerQuery"
+                           :placeholder="t(pickerProvider ? 'settings.searchModels' : 'settings.searchProviders')" :aria-label="t(pickerProvider ? 'settings.searchModels' : 'settings.searchProviders')">
+                  </div>
+                  <label v-if="pickerProvider && roleCapability" class="flex items-center gap-2 text-xs py-2 px-2 cursor-pointer">
                     <input type="checkbox" v-model="matchingOnly">
                     {{ t('settings.onlyTagged') }} · {{ t('settings.mcap_' + roleCapability) }}
                   </label>
-                  <div class="assignment-options" :key="pickerQuery + matchingOnly">
+                  <div v-if="!pickerProvider" class="assignment-options" :key="'providers:' + pickerQuery">
+                    <p v-if="!pickerProviders.length" class="text-xs text-gray-500 p-3">{{ t('settings.noMatches') }}</p>
+                    <button v-for="entry in pickerProviders" :key="entry.name" class="provider-choice"
+                            :aria-current="entry.name === capStates[cap.key].provider ? 'true' : undefined"
+                            @click="browseProvider(entry.name)">
+                      <span class="assignment-provider" :data-tone="providerTone(entry.name)">{{ entry.name }}</span>
+                      <span class="provider-count">{{ t('settings.providerModelCount', { count: entry.count }) }}</span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                    </button>
+                  </div>
+                  <div v-else class="assignment-options" :key="'models:' + pickerQuery + matchingOnly">
                     <p v-if="!pickerResults.length" class="text-xs text-gray-500 p-3">{{ t('settings.noMatches') }}</p>
-                    <template v-for="(item, index) in pickerResults.slice(0, pickerLimit)" :key="item.id">
-                      <h4 v-if="!index || pickerResults[index-1].provider !== item.provider" class="text-xs font-medium px-2 py-2 ${UiClasses.statLabel}">{{ item.provider }}</h4>
-                      <button class="model-choice" @click="chooseAssignment(item)"
-                              :aria-pressed="item.provider === capStates[cap.key].provider && item.model === capStates[cap.key].model">
-                        <span>{{ item.model }}</span>
-                        <span v-if="item.caps[roleCapability]" class="text-primary text-xs shrink-0">{{ t('settings.mcap_' + roleCapability) }}</span>
-                        <i v-if="item.provider === capStates[cap.key].provider && item.model === capStates[cap.key].model" data-lucide="check" class="w-4 h-4 shrink-0"></i>
-                      </button>
-                    </template>
+                    <button v-for="item in pickerResults.slice(0, pickerLimit)" :key="item.id"
+                            class="model-choice" @click="chooseAssignment(item)"
+                            :aria-pressed="item.provider === capStates[cap.key].provider && item.model === capStates[cap.key].model">
+                      <span class="assignment-model">{{ item.model }}</span>
+                      <span v-if="roleCapability && item.caps[roleCapability]" class="assignment-cap">{{ t('settings.mcap_' + roleCapability) }}</span>
+                      <svg class="assignment-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                           stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                    </button>
                     <button v-if="pickerResults.length > pickerLimit" class="w-full text-xs text-primary" @click="pickerLimit += 50">{{ t('settings.moreModels') }}</button>
                   </div>
                 </div>
@@ -1245,7 +1263,7 @@ const SettingsPage = {
       providerQuery: '', modelQuery: '', connectionOpen: false,
       modelLimit: 50, fetchedLimit: 50,
       matchingOnly: false,
-      pickerKey: '', pickerQuery: '', pickerLimit: 50,
+      pickerKey: '', pickerProvider: '', pickerQuery: '', providerQuery: '', pickerLimit: 50,
       providerRequest: null,
       providerLoadFailed: false,
       providerFormMode: '',
@@ -1366,17 +1384,34 @@ const SettingsPage = {
         ids.add(this._normalizeModelId(p.default_model));
         return [...ids].filter(Boolean).map(model => ({
           provider: p.name, model, id: JSON.stringify([p.name, model]),
-          search: (p.name + ' ' + model).toLowerCase(), caps: p.capabilities?.[model] || {},
+          caps: p.capabilities?.[model] || {},
         }));
       });
     },
     roleCapability() {
       return { vision: 'image', audio_input: 'audio', image_gen: 'image_gen' }[this.pickerKey];
     },
+    pickerProviders() {
+      const query = this.pickerQuery.trim().toLowerCase();
+      const counts = new Map();
+      for (const { provider } of this.modelCatalog) {
+        counts.set(provider, (counts.get(provider) || 0) + 1);
+      }
+      return Array.from(counts, ([name, count]) => ({ name, count }))
+        .filter(entry => entry.name.toLowerCase().includes(query));
+    },
     pickerResults() {
       const words = this.pickerQuery.toLowerCase().trim().split(/\s+/);
-      return this.modelCatalog.filter(item =>
-        (!this.matchingOnly || item.caps[this.roleCapability]) && words.every(word => item.search.includes(word)));
+      const results = this.modelCatalog.filter(item => item.provider === this.pickerProvider &&
+        (!this.matchingOnly || item.caps[this.roleCapability]) &&
+        words.every(word => item.model.toLowerCase().includes(word)));
+      // Keep the current selection visible even in catalogs with over 50 models.
+      const state = this.capStates[this.pickerKey];
+      if (state && state.provider === this.pickerProvider) {
+        const index = results.findIndex(item => item.model === state.model);
+        if (index > 0) results.unshift(results.splice(index, 1)[0]);
+      }
+      return results;
     },
     /** Lifetime labels for the access card; re-derived on language change. */
     accessTtlOptions() {
@@ -1429,13 +1464,33 @@ const SettingsPage = {
     _onCapDocClick(event) {
       if (this.pickerKey && !event.target.closest('.assignment')) this.closePicker();
     },
-    closePicker() { this.pickerKey = ''; },
+    providerTone(name) {
+      return this.providers.findIndex(p => p.name === name) % 5;
+    },
+    closePicker() {
+      this.pickerKey = '';
+      this.pickerProvider = '';
+    },
     togglePicker(key) {
+      if (this.pickerKey === key) return this.closePicker();
+      this.pickerKey = key;
+      this.providerQuery = '';
+      this.browseProvider('');
+    },
+    browseProvider(name) {
+      if (name) this.providerQuery = this.pickerQuery;
+      this.pickerProvider = name;
+      this.pickerQuery = name ? '' : this.providerQuery;
       this.matchingOnly = false;
-      this.pickerQuery = '';
       this.pickerLimit = 50;
-      this.pickerKey = this.pickerKey === key ? '' : key;
-      if (this.pickerKey) this.$nextTick(() => this.$refs.pickerSearch?.[0]?.focus());
+      this.$nextTick(() => {
+        const input = this.$refs.pickerSearch?.[0];
+        if (!input) return;
+        if (window.matchMedia('(pointer: fine)').matches) input.focus();
+        const list = input.closest('.assignment-picker').querySelector('.assignment-options');
+        const current = list.querySelector('[aria-current=true]');
+        if (current) list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+      });
     },
     chooseAssignment(item) {
       const state = this.capStates[this.pickerKey];
