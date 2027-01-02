@@ -111,16 +111,27 @@ async def describe_image(
     if not image_bytes:
         return None
 
-    cached = await asyncio.to_thread(
-        _read_cache, image_bytes, model_spec, effective_prompt
-    )
-    if cached is not None:
-        return cached
-
-    import base64
     import mimetypes
 
     mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    return await describe_image_bytes(image_bytes, mime, model_spec, effective_prompt, cache=True)
+
+
+async def describe_image_bytes(
+    image_bytes: bytes, mime: str, model_spec: str, prompt: Optional[str] = None,
+    *, cache: bool = False,
+) -> Optional[str]:
+    """Describe transient tool images without writing screenshots or notes to disk."""
+    import base64
+
+    if not image_bytes or len(image_bytes) > MAX_IMAGE_BYTES:
+        return None
+    effective_prompt = (prompt or "").strip() or VISION_SIDECAR_PROMPT
+    if cache:
+        cached = await asyncio.to_thread(_read_cache, image_bytes, model_spec, effective_prompt)
+        if cached is not None:
+            return cached
+
     data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
 
     messages = [
@@ -154,9 +165,8 @@ async def describe_image(
         text = "".join(parts)
     except Exception as e:  # noqa: BLE001 - degrade to fallback note
         logger.warning(
-            "Vision sidecar call failed (model=%s, image=%s): %s",
+            "Vision sidecar call failed (model=%s): %s",
             model_spec,
-            path.name,
             e,
         )
         return None
@@ -166,9 +176,10 @@ async def describe_image(
         logger.warning("Vision sidecar returned empty description for %s", path.name)
         return None
 
-    await asyncio.to_thread(
-        _write_cache, image_bytes, model_spec, effective_prompt, text
-    )
+    if cache:
+        await asyncio.to_thread(
+            _write_cache, image_bytes, model_spec, effective_prompt, text
+        )
     return text
 
 

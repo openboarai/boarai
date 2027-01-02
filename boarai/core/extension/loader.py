@@ -97,8 +97,6 @@ class ExtensionLoader:
         """Initialize extension loader."""
         self._event_bus = event_bus or get_event_bus()
         self._loaded_modules: Dict[str, Any] = {}
-        # MCP bridge state: ext_name -> list of (client, [registered tool names])
-        self._mcp_clients: Dict[str, List[Any]] = {}
         # V11: handler modules created by _resolve_handler ("code.py#func"),
         # tracked per extension so unload drops them from sys.modules.
         self._loaded_handler_modules: Dict[str, Set[str]] = {}
@@ -277,33 +275,24 @@ class ExtensionLoader:
 
             extension.set_api(api)
 
-            await self._call_initialize(extension, api)
-
-            # 8.2 Mount declarative contributes (v2)
-            await self._mount_contributes(extension, manifest, extension_path)
-
-            # Collection only: warnings run after the whole batch loads, so a
-            # legitimate forward binding (A binds a point B declares later)
-            # does not look like a typo on every startup.
-            self._collect_unbound_hooks(extension, manifest)
-
-            extension.set_status(ExtensionStatus.INITIALIZED)
-
-            logger.info(f"Loaded extension: {manifest.name} v{manifest.version} ({manifest.extension_type})")
-
-            await publish_event(
-
-                EventType.EXTENSION_LOADED,
-
-                {"extension": manifest.name, "version": manifest.version,
-
-                 "type": manifest.extension_type, "path": str(extension_path)},
-
-                "extension_loader"
-
-            )
-
-            return extension
+            try:
+                await self._call_initialize(extension, api)
+                await self._mount_contributes(extension, manifest, extension_path)
+                # Report forward hook bindings only after all extensions load.
+                self._collect_unbound_hooks(extension, manifest)
+                extension.set_status(ExtensionStatus.INITIALIZED)
+                logger.info("Loaded extension: %s v%s (%s)", manifest.name,
+                            manifest.version, manifest.extension_type)
+                await publish_event(
+                    EventType.EXTENSION_LOADED,
+                    {"extension": manifest.name, "version": manifest.version,
+                     "type": manifest.extension_type, "path": str(extension_path)},
+                    "extension_loader",
+                )
+                return extension
+            except BaseException:
+                await api.close_mcp()
+                raise
 
         except Exception as e:
 
@@ -1314,17 +1303,8 @@ class ExtensionLoader:
             if methods:
                 api.register_service(methods)
 
-        # MCP servers (external tool providers over stdio JSON-RPC).
-        # Each server is spawned, initialized, and its tools registered as
-        # BoarAi tools (name prefix mcp_<server>_); unmount closes them.
-        for m in contrib.mcp_servers:
-            try:
-                await self._mount_mcp_server(api, m, manifest.name)
-            except Exception as e:  # noqa: BLE001 — one bad server never
-                logger.error(  # blocks the rest of the extension
-                    f"Failed to mount MCP server '{m.name}' "
-                    f"(ext {manifest.name}): {e}"
-                )
+        if contrib.mcp_servers:
+            await api.mcp.configure(contrib.mcp_servers)
 
         # Settings UI (panel metadata + action buttons). Manifest declarations
         # go through the SAME api.register_settings* entry points a runtime
@@ -1417,98 +1397,6 @@ class ExtensionLoader:
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"Failed to auto-mount static for '{manifest.name}': {e}")
-
-    async def _mount_mcp_server(self, api: Any, m: Any, ext_name: str) -> None:
-        """Start one contributed MCP server and register its tools."""
-        from .mcp import StdioMCPClient
-
-        client = StdioMCPClient(
-            command=m.command, args=m.args, env=m.env or None,
-            cwd=m.cwd, timeout=m.timeout,
-        )
-        await client.start()
-        tools = await client.list_tools()
-        if not tools:
-            logger.warning(
-                f"MCP server '{m.name}' (ext {ext_name}) exposes no tools"
-            )
-
-        registered: List[str] = []
-        for tool in tools:
-            if not isinstance(tool, dict) or not tool.get("name"):
-                continue
-            tool_name = str(tool["name"])
-            boarai_name = f"mcp_{m.name}_{tool_name}"
-            definition = self._mcp_tool_definition(
-                boarai_name, tool, tool_timeout=m.tool_timeout,
-            )
-            handler = self._mcp_tool_handler(client, tool_name, m.tool_timeout)
-            try:
-                await api.register_tool(definition, handler)
-                registered.append(boarai_name)
-            except Exception as e:  # noqa: BLE001
-                logger.error(
-                    f"Failed to register MCP tool '{boarai_name}': {e}"
-                )
-
-        self._mcp_clients.setdefault(ext_name, []).append((client, registered))
-        logger.info(
-            f"MCP server '{m.name}' mounted (ext {ext_name}): "
-            f"{len(registered)} tools {registered}"
-        )
-
-    def _mcp_tool_definition(self, name: str, tool: Dict[str, Any],
-                             tool_timeout: float) -> Any:
-        """Build a ToolDefinition from an MCP tool manifest."""
-        from .tool import ToolDefinition, ToolParameter
-
-        params: List[Any] = []
-        schema = tool.get("inputSchema")
-        if isinstance(schema, dict):
-            properties = schema.get("properties")
-            if isinstance(properties, dict):
-                required = set(schema.get("required", []) or [])
-                for pname, pdef in properties.items():
-                    if not isinstance(pdef, dict):
-                        continue
-                    params.append(
-                        ToolParameter(
-                            name=str(pname),
-                            type=str(pdef.get("type", "string")),
-                            description=str(pdef.get("description", "")),
-                            required=pname in required,
-                        )
-                    )
-        desc = str(tool.get("description") or f"MCP tool '{name}'")
-        return ToolDefinition(
-            name=name,
-            description=desc[:200],
-            parameters=params,
-            security_profile="none",
-            suggested_category="dangerous",
-            timeout=tool_timeout,
-        )
-
-    @staticmethod
-    def _mcp_tool_handler(client: Any, tool_name: str,
-                          tool_timeout: float) -> Any:
-        """Build the async handler forwarding a BoarAi tool call to MCP."""
-
-        async def _handler(ctx: Any, **kwargs: Any) -> Dict[str, Any]:
-            import asyncio as _asyncio
-
-            try:
-                result = await _asyncio.wait_for(
-                    client.call_tool(tool_name, dict(kwargs)),
-                    timeout=tool_timeout,
-                )
-            except Exception as e:  # noqa: BLE001 — surface as tool error
-                return {"error": f"MCP tool '{tool_name}' failed: {e}"}
-            if result.get("is_error"):
-                return {"error": result.get("content") or "MCP tool error"}
-            return {"result": result.get("content", "")}
-
-        return _handler
 
     @staticmethod
     def _find_loaded_module_by_file(target: Path) -> Optional[Any]:
@@ -1638,6 +1526,7 @@ class ExtensionLoader:
         if api is None or manifest is None:
             return
         contrib = manifest.contributes
+        await api.close_mcp()
         try:
             # Middlewares registered via ExtensionBase.register_middleware:
             # remove them so hot-reload never stacks stale closures.
@@ -1700,17 +1589,6 @@ class ExtensionLoader:
                 await api.unregister_my_tools()
             except Exception:  # noqa: BLE001
                 pass
-            # MCP servers: unregister bridged tools, then close the clients
-            for client, registered in self._mcp_clients.pop(manifest.name, []):
-                for tool_name in registered:
-                    try:
-                        await api.unregister_tool(tool_name)
-                    except Exception:  # noqa: BLE001
-                        pass
-                try:
-                    await client.close()
-                except Exception:  # noqa: BLE001
-                    pass
         except Exception as e:  # noqa: BLE001
             logger.error(
                 f"Failed to unmount contributes for '{manifest.name}': {e}"
@@ -1720,13 +1598,12 @@ class ExtensionLoader:
 
         try:
 
-            if extension.status == ExtensionStatus.RUNNING:
-
-                await extension.stop()
-
-            await extension.cleanup()
-
-            await self._unmount_contributes(extension)
+            try:
+                if extension.status == ExtensionStatus.RUNNING:
+                    await extension.stop()
+                await extension.cleanup()
+            finally:
+                await self._unmount_contributes(extension)
 
             # Drop module cache so hot-reload can re-import a fresh copy.
             module_keys = [

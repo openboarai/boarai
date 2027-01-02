@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .mcp.config import ContributedMCPServer
+
 logger = logging.getLogger(__name__)
 
 @dataclass
@@ -66,18 +68,6 @@ class ContributedService:
 
     methods: List[str] = field(default_factory=list)
 
-
-@dataclass
-class ContributedMCPServer:
-    """An external MCP server bridged in by this extension."""
-
-    name: str                        # short id, snake_case (tool name prefix)
-    command: str                     # executable (stdio transport)
-    args: List[str] = field(default_factory=list)
-    env: Dict[str, str] = field(default_factory=dict)
-    cwd: Optional[str] = None
-    timeout: float = 30.0            # per JSON-RPC call timeout
-    tool_timeout: float = 120.0      # per tool-call execution timeout
 
 @dataclass
 class ContributedUIAction:
@@ -186,14 +176,7 @@ class Contributes:
                 for p in self.hook_points
             ],
             "services": [{"methods": s.methods} for s in self.services],
-            "mcp_servers": [
-                {
-                    "name": m.name, "command": m.command, "args": m.args,
-                    "env": m.env, "cwd": m.cwd, "timeout": m.timeout,
-                    "tool_timeout": m.tool_timeout,
-                }
-                for m in self.mcp_servers
-            ],
+            "mcp_servers": [m.public_dict() for m in self.mcp_servers],
             "ui": self.ui.to_dict() if self.ui is not None else None,
         }
 
@@ -351,32 +334,21 @@ def _parse_contributes(data: Any) -> Contributes:
         c.services.append(
             ContributedService(methods=list(item.get("methods", []) or []))
         )
-    # mcp_servers
-    for item in data.get("mcp_servers", []) or []:
-        if not isinstance(item, dict) or "command" not in item:
-            logger.warning(
-                "contributes.mcp_servers: item discarded (missing 'command'): %r", item,
-            )
-            continue
-        name = str(item.get("name", "")).strip()
-        if not name or " " in name:
-            # server id becomes a tool-name prefix — enforce snake_case
-            logger.warning(
-                "contributes.mcp_servers: item discarded (name %r must be a "
-                "non-empty snake_case tool-name prefix)", name,
-            )
-            continue
-        c.mcp_servers.append(
-            ContributedMCPServer(
-                name=name,
-                command=str(item["command"]),
-                args=[str(a) for a in (item.get("args", []) or [])],
-                env={str(k): str(v) for k, v in (item.get("env", {}) or {}).items()},
-                cwd=item.get("cwd"),
-                timeout=float(item.get("timeout", 30.0)),
-                tool_timeout=float(item.get("tool_timeout", 120.0)),
-            )
-        )
+    # Malformed server settings must not prevent sibling contributions loading.
+    servers = data.get("mcp_servers", [])
+    if not isinstance(servers, list):
+        logger.warning("contributes.mcp_servers: item discarded (expected array)")
+        servers = []
+    seen_servers = set()
+    for index, item in enumerate(servers):
+        try:
+            server = ContributedMCPServer.parse(item)
+            if server.name in seen_servers:
+                raise ValueError("duplicate server name")
+            seen_servers.add(server.name)
+            c.mcp_servers.append(server)
+        except ValueError as error:
+            logger.warning("contributes.mcp_servers: item discarded (#%d, %s)", index, error)
     # ui (settings panel metadata + action buttons)
     ui_raw = data.get("ui")
     if ui_raw is not None:

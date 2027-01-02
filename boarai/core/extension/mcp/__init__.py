@@ -1,14 +1,10 @@
-"""MCP (Model Context Protocol) bridge for the BoarAi extension system.
+"""BoarAI MCP clients and extension bridge."""
 
-Bridges external MCP servers into BoarAi's tool registry: an extension
-declares ``contributes.mcp_servers`` in its manifest; the loader starts a
-:class:`StdioMCPClient` per server, lists its tools, and registers each as a
-BoarAi tool whose handler forwards to ``tools/call``.
+from .client import MCPClient, MCPClientError, MCPTransportError, StdioMCPClient, create_client
+from .config import ContributedMCPServer
+from .http import HTTPMCPClient
 
-Transport: stdio with newline-delimited JSON-RPC 2.0 (the MCP default for
-local servers). One client instance owns one subprocess.
-"""
-
-from .client import StdioMCPClient, MCPClientError
-
-__all__ = ["StdioMCPClient", "MCPClientError"]
+__all__ = [
+    "MCPClient", "MCPClientError", "MCPTransportError", "StdioMCPClient",
+    "HTTPMCPClient", "ContributedMCPServer", "create_client",
+]

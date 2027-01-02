@@ -6,8 +6,7 @@ The single injected capability facade. Every extension receives an
 set of capabilities — tools, routes, hooks, hook points, services,
 event publishing, extension config read/write (``get_config``/
 ``set_config``, persisted), and resource access — WITHOUT exposing any
-core internals. (MCP servers are bridged by the loader from the
-manifest's ``contributes.mcp_servers`` declarations, not via this API.)
+core internals. Manifest and runtime MCP connections share the same owner.
 
 Isolation model (v1.5, one-way layered dependency): core/ never imports
 extensions; extensions MAY freely import any ``core.*`` module (they are
@@ -54,6 +53,7 @@ class ExtensionAPI:
         self._routes = route_registry
         self._services = service_registry
         self._tools = tool_registry
+        self._mcp_manager = None
         # Ownership tracking for DYNAMICALLY registered tools: the global
         # ToolRegistry has no per-extension index, so without this list a
         # tool registered via api.register_tool (initialize/start) could
@@ -331,6 +331,20 @@ class ExtensionAPI:
             entry for entry in get_channel_host().list_channels()
             if entry["extension_id"] == self._id
         ]
+
+    # --- MCP connections (owned by this extension) ---
+
+    @property
+    def mcp(self):
+        from .mcp.manager import MCPManager
+
+        if self._mcp_manager is None:
+            self._mcp_manager = MCPManager(self)
+        return self._mcp_manager
+
+    async def close_mcp(self) -> None:
+        if self._mcp_manager is not None:
+            await self._mcp_manager.close()
 
     # --- Tools ---
 

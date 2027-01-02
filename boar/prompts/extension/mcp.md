@@ -1,50 +1,62 @@
-# MCP Bridging (stdio)
+# Connect MCP servers
 
-> Purpose: file_read this file when injecting tools from an external MCP
-> server (read common.md first).
-> Location: boar/prompts/extension/mcp.md
+For an existing server, open **Extensions → MCP → mcp_servers → Settings**.
+Add its Streamable HTTP URL or choose HTTP + SSE for a legacy endpoint.
+**Test connection** initializes a temporary session, lists operations and closes
+it. It never calls a remote tool. Save to register the tools immediately.
 
-Inject tools from external MCP servers (Model Context Protocol, stdio
-transport) into this system: declare contributes.mcp_servers in the
-manifest; the loader spawns the subprocess, completes the MCP handshake,
-lists its tools, and registers each as a BoarAi tool (named
-mcp_<server>_<tool>), forwarding calls over JSON-RPC. The subprocess is
-stopped automatically when the extension unmounts.
+The built-in `mcp_servers` extension reads `<data>/config/mcp.json`.
+The panel imports HTTP/SSE entries in this format. Configure trusted local
+commands directly in the file, then select **Refresh**.
+
+```json
+{
+  "mcpServers": {
+    "example": {
+      "url": "https://example.com/mcp",
+      "timeout": 15,
+      "tool_timeout": 120,
+      "enabled": true,
+      "disabledTools": []
+    }
+  }
+}
+```
+
+An extension can also own servers through `manifest.yaml`. Read `common.md`
+for the extension entry point and lifecycle. Give servers unique names
+across extensions and the user configuration.
 
 ```yaml
 contributes:
   mcp_servers:
-    - name: fs_server            # snake_case; becomes the tool-name prefix
-      command: npx               # launch command (stdio transport)
-      args: ["-y", "@modelcontextprotocol/server-filesystem", "/data"]
-      env: {}                    # optional environment variables
-      timeout: 30                # handshake/list timeout (seconds)
-      tool_timeout: 120          # per tool-call timeout (seconds)
+    - name: remote
+      url: https://example.com/mcp
+      transport: http
+    - name: local
+      command: python
+      args: ["-u", "/path/to/server.py"]
+      cwd: /path/to
+      env: {}
+      timeout: 30
+      tool_timeout: 120
 ```
 
-## Behavior contract
+- Supply exactly one of `command` (stdio) or `url` (HTTP). Use `transport: sse`
+  for a legacy SSE URL. HTTP headers belong in the private configuration file.
+  Never commit credentials. Local commands run with the server process's privileges.
+- `timeout` applies to setup, discovery and health checks. `tool_timeout`
+  controls remote calls independently. Both are positive seconds.
+- The bridge registers `mcp_<server>_<tool>` with a complete input schema and
+  the dangerous category. Agent allowlists and session approvals still apply.
+  Names outside the provider character or length limits receive a hash suffix.
+- `disabledTools` lists original remote tool names. A server advertising
+  resources or prompts also gets list/read or list/get operations.
+- Text and structured results are preserved. Supported images are delivered
+  through the active run's vision route. Chat history excludes base64 blocks.
+  A text-only model without a vision slot receives image metadata only.
+- Disconnects trigger backoff and rediscovery. Never assume a timed-out action
+  failed on the device. Inspect its state before repeating a write or gesture.
+- Disable or unload to unregister tools and close sessions and subprocesses.
 
-- Registered tools get security_profile: none (external servers are
-  user-configured trusted code) + suggested_category: dangerous (still
-  gated by approval flows by default)
-- Handlers return {"result": "<text>"}; server errors return {"error": ...}
-- A single server failing to start only logs an error — the rest of the
-  extension still loads
-- extension_type: mcp still works as a directory marker, but MCP capability
-  is type-independent — any extension can bridge MCP servers
-
-## Pitfalls
-
-- Windows: spawned subprocesses must hide console windows
-  (CREATE_NO_WINDOW), or black windows flash when the server runs detached —
-  the bridge client (core/extension/mcp/) already handles this; mind it if
-  you spawn your own subprocess
-- command must be an absolute path or resolvable in the server process PATH
-  (GUI-launched processes may have a different PATH than a terminal)
-- Never hardcode secrets in env; sensitive config goes through
-  .boarai/config/
-
-## Reference implementation
-
-core/extension/mcp/ — stdio bridge client (handshake, tool listing,
-JSON-RPC forwarding, subprocess lifecycle)
+Implementation lives in `boarai/core/extension/mcp/`.

@@ -93,6 +93,11 @@ class ExtensionAPIHandler:
         # contributes + source). Fall back to the extension's own property.
         m = getattr(ext, "_manifest", None) or ext.manifest
         c = m.contributes
+        tool_names = [t.id for t in c.tools]
+        mcp = getattr(getattr(ext, "api", None), "_mcp_manager", None)
+        if mcp is not None:
+            for connection in mcp.snapshots():
+                tool_names.extend(connection["tools"])
         notices = False
         if m.extension_type == "channel":
             from ..extension.channel.host import get_channel_host
@@ -117,7 +122,7 @@ class ExtensionAPIHandler:
             "permissions": m.permissions,
             "source": m.source,
             "contributes": {
-                "tools": [t.id for t in c.tools],
+                "tools": tool_names,
                 "routes": [f"{r.method} {r.path}" for r in c.routes],
                 "hooks": [h.event for h in c.hooks],
                 "hook_points": [p.name for p in c.hook_points],

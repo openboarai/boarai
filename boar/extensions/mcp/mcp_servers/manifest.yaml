@@ -1,0 +1,14 @@
+name: mcp_servers
+version: 1.0.0
+description: "MCP servers · 管理连接、查看工具并测试服务"
+extension_type: mcp
+author: BoarAI
+contributes:
+  ui:
+    panel:
+      title: "MCP servers"
+      title_i18n: {zh: "MCP 服务"}
+      icon: "plug"
+      kind: custom
+      custom_url: "/static/mcp_servers/settings.html"
+      custom_height: 490

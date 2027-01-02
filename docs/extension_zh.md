@@ -28,7 +28,7 @@
 | `contribution/` | `HookRegistry` / `RouteRegistry` / `ServiceRegistry` + 核心 hook 点声明 |
 | `tool/` | `ToolRegistry` / `ToolDefinition` / `ToolContext` / `@tool` 装饰器 |
 | `channel/` | `ChannelAdapter` 契约 + `ChannelHost` |
-| `mcp/` | `StdioMCPClient`（newline JSON-RPC over 子进程） |
+| `mcp/` | MCP 客户端、连接管理、工具发现与注册 |
 | `skill/` | SKILL.md 技能存储/校验/管理/演化/监视 |
 
 ## 发现与目录
@@ -48,7 +48,7 @@
 - route：method/path/handler/use_prefix（默认挂 `/api/ext/<id><path>`）。
 - hook：event（`core.*` 或 `ext.<other>.*`）+ handler + order。
 - hook_point：name（自动前缀 `ext.<id>.<name>`）+ semantics(observe|blockable|transform) + visibility。
-- mcp_server：name（snake_case，成为工具名前缀）+ command/args/env/cwd/timeout/tool_timeout。
+- `mcp_servers` 每项需要 `name`，再选填 `url` 或 `command` 其中之一，可设置传输方式、超时和工具过滤。
 - ui：panel（仅 `kind: custom`，自家 iframe 页）+ actions 按钮；没有 config_schema——设置面板就是扩展自己的页面。
 
 ## 生命周期与门面
@@ -74,7 +74,9 @@
 
 ## MCP 桥接
 
-manifest 声明 `contributes.mcp_servers` → loader 自动 spawn 子进程、握手、注册工具（命名固定 `mcp_<server>_<tool>`）、卸载时注销工具并关闭客户端；一个坏 server 不阻塞同扩展其余 server。
+打开 **扩展 → MCP → mcp_servers → 设置**，可添加 Streamable HTTP 或旧版 SSE 服务、测试连接、查看和停用单个工具、重新连接。面板复用扩展设置接口，连接保存在 `<数据目录>/config/mcp.json`。本地 stdio 命令通过文件配置。
+
+扩展也可以声明 `contributes.mcp_servers`。两种入口共用连接管理器，按 `mcp_<服务名>_<工具名>` 注册工具，断线后重连且不重放调用，停用时关闭连接。详见[配置示例](../boar/prompts/extension/zh/mcp.md)。
 
 ## 技能体系
 

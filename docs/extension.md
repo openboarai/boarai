@@ -28,7 +28,7 @@ Extension discovery, loading, the manifest contract, the capability facade, hook
 | `contribution/` | `HookRegistry` / `RouteRegistry` / `ServiceRegistry` + core hook point declarations |
 | `tool/` | `ToolRegistry` / `ToolDefinition` / `ToolContext` / `@tool` decorator |
 | `channel/` | `ChannelAdapter` contract + `ChannelHost` |
-| `mcp/` | `StdioMCPClient` (newline JSON-RPC over a subprocess) |
+| `mcp/` | MCP clients, connection supervisor, discovery and tool bridge |
 | `skill/` | SKILL.md skill store/validation/management/evolution/watcher |
 
 ## Discovery and directories
@@ -48,7 +48,7 @@ Valid `contributes` kinds: `tools / routes / hooks / hook_points / services / mc
 - route: method/path/handler/use_prefix (mounted at `/api/ext/<id><path>` by default).
 - hook: event (`core.*` or `ext.<other>.*`) + handler + order.
 - hook_point: name (auto-prefixed `ext.<id>.<name>`) + semantics(observe|blockable|transform) + visibility.
-- mcp_server: name (snake_case, becomes the tool-name prefix) + command/args/env/cwd/timeout/tool_timeout.
+- `mcp_servers` entries take `name`, either `url` or `command`, and optional transport, timeout and tool filters.
 - ui: panel (`kind: custom` only — your own iframe page) + action buttons; there is no config_schema — the settings panel is your own page.
 
 ## Lifecycle and facade
@@ -74,7 +74,9 @@ Valid `contributes` kinds: `tools / routes / hooks / hook_points / services / mc
 
 ## MCP bridging
 
-Manifest-declared `contributes.mcp_servers` → the loader spawns the subprocess, handshakes, registers tools (names fixed as `mcp_<server>_<tool>`), and on unload unregisters tools and closes clients; one bad server never blocks the rest of the same extension.
+Open **Extensions → MCP → mcp_servers → Settings** to add a Streamable HTTP or legacy SSE server, test discovery, inspect tools, disable individual tools or reconnect. The panel uses the existing extension settings API and stores connections in `<data>/config/mcp.json`. Local stdio commands are configured on disk.
+
+Extensions can also declare `contributes.mcp_servers`. Both paths use the same manager. It registers `mcp_<server>_<tool>`, reconnects without replaying calls, and disconnects when the owner stops. See the [configuration examples](../boar/prompts/extension/mcp.md).
 
 ## Skill system
 

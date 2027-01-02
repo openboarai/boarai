@@ -32,6 +32,12 @@ from .discovery import ExtensionDiscovery
 
 logger = logging.getLogger(__name__)
 
+async def _close_mcp(extension: ExtensionBase) -> None:
+    close = getattr(getattr(extension, "api", None), "close_mcp", None)
+    if close is not None:
+        await close()
+
+
 class ExtensionManager:
 
     """Extension lifecycle manager with hot-reload support."""
@@ -997,8 +1003,10 @@ class ExtensionManager:
 
                 )
 
-            # Start extension
-
+            # Re-enable a previously stopped extension's manifest connections.
+            declared = getattr(getattr(extension, "_manifest", None), "contributes", None)
+            if getattr(declared, "mcp_servers", None):
+                await extension.api.mcp.configure(declared.mcp_servers)
             await extension.start()
 
             extension.set_status(ExtensionStatus.RUNNING)
@@ -1039,6 +1047,7 @@ class ExtensionManager:
 
         except Exception as e:
 
+            await _close_mcp(extension)
             error_msg = f"Failed to enable extension {extension_name}: {e}"
 
             logger.error(error_msg)
@@ -1092,6 +1101,7 @@ class ExtensionManager:
 
         if extension.status != ExtensionStatus.RUNNING:
 
+            await _close_mcp(extension)
             logger.warning(f"Extension {extension_name} is not running")
 
             return True
@@ -1115,9 +1125,10 @@ class ExtensionManager:
 
                 get_source_registry().unregister(manifest.source_id)
 
-            # Stop extension
-
-            await extension.stop()
+            try:
+                await extension.stop()
+            finally:
+                await _close_mcp(extension)
 
             extension.set_status(ExtensionStatus.STOPPED)
 
@@ -1380,6 +1391,7 @@ class ExtensionManager:
 
             else:
 
+                await _close_mcp(extension)
                 results[extension_name] = True
 
         return results

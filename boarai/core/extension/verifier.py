@@ -43,6 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .mcp.config import ContributedMCPServer, SERVER_KEYS
+
 logger = logging.getLogger(__name__)
 
 LEVEL_ERROR = "error"
@@ -91,9 +93,7 @@ UNIT_KEYS: Dict[str, frozenset] = {
     "hooks": frozenset({"event", "handler", "order"}),
     "hook_points": frozenset({"name", "semantics", "description", "visibility"}),
     "services": frozenset({"methods"}),
-    "mcp_servers": frozenset({
-        "name", "command", "args", "env", "cwd", "timeout", "tool_timeout",
-    }),
+    "mcp_servers": frozenset(SERVER_KEYS),
 }
 
 # Required per-unit fields — the manifest parser silently DISCARDS items
@@ -105,7 +105,7 @@ UNIT_REQUIRED: Dict[str, tuple] = {
     "routes": ("method", "path", "handler"),
     "hooks": ("event", "handler"),
     "hook_points": ("name",),
-    "mcp_servers": ("command",),
+    "mcp_servers": ("name",),
 }
 
 VALID_EXTENSION_TYPES = frozenset({"channel", "plugin", "tool", "skill", "mcp"})
@@ -735,7 +735,13 @@ def verify_extension(ext_path: Any) -> List[Issue]:
         ))
 
     for kind, allowed in UNIT_KEYS.items():
-        for item in contributes.get(kind) or []:
+        units = contributes.get(kind) or []
+        if kind == "mcp_servers" and not isinstance(units, list):
+            issues.append(Issue(ext=ext, level=LEVEL_ERROR, code="schema.bad_unit",
+                                message="mcp_servers must be an array", file=str(manifest_file)))
+            continue
+        seen_servers = set()
+        for item in units:
             if not isinstance(item, dict):
                 issues.append(Issue(
                     ext=ext, level=LEVEL_ERROR, code="schema.bad_unit",
@@ -763,13 +769,16 @@ def verify_extension(ext_path: Any) -> List[Issue]:
                     hint=f"Allowed for {kind}: {', '.join(sorted(allowed))}",
                 ))
             if kind == "mcp_servers":
-                srv_name = str(item.get("name") or "").strip()
-                if not srv_name or " " in srv_name:
+                try:
+                    server = ContributedMCPServer.parse(item)
+                    if server.name in seen_servers:
+                        raise ValueError("duplicate server name")
+                    seen_servers.add(server.name)
+                except ValueError as error:
                     issues.append(Issue(
-                        ext=ext, level=LEVEL_ERROR, code="schema.bad_mcp_name",
-                        message=f"mcp_servers name {srv_name!r} must be a "
-                                "non-empty snake_case tool-name prefix",
-                        unit=srv_name, file=str(manifest_file),
+                        ext=ext, level=LEVEL_ERROR,
+                        code="schema.bad_mcp_name" if str(error).startswith("name ") else "schema.bad_mcp_server",
+                        message=f"mcp_servers: {error}", unit=unit_id, file=str(manifest_file),
                     ))
 
     # --- Python syntax + handler references (AST only, no execution) ---

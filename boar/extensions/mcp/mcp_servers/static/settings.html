@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCP</title>
+<script src="/static/js/boar-sdk.js"></script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --line: #dce2e9; --muted: #59687b; --surface: #f7f9fb;
+    --primary: #265bc9; --success: #097355; --alert: #b03c2b;
+  }
+  :root[data-theme-resolved="dark"] {
+    --line: #374355; --muted: #a8b5c8; --surface: #192333;
+    --primary: #5382e6; --success: #65d3af; --alert: #ffa799;
+  }
+  * {box-sizing: border-box}
+  [hidden] {display:none !important}
+  body {margin:0; padding:14px; color:CanvasText; font:13px/1.55 system-ui,sans-serif}
+  h2,p {margin:0}
+  h2 {font-size:14px; font-weight:650}
+  button,input,select,textarea {
+    font:inherit; color:inherit; background:transparent; padding:7px 11px;
+    border:1px solid var(--line); border-radius:8px; min-height:34px;
+  }
+  button {cursor:pointer; font-weight:500}
+  button:hover:not(:disabled) {background:var(--surface); border-color:var(--muted)}
+  button.primary {background:var(--primary); border-color:transparent; color:#fff}
+  button.primary:hover:not(:disabled) {background:var(--primary); filter:brightness(1.08)}
+  :focus-visible {outline:2px solid var(--primary); outline-offset:2px}
+  button:disabled {opacity:.55; cursor:wait}
+  .danger,.error {color:var(--alert)}
+  .muted,small {color:var(--muted); font-size:12px}
+  .row {display:flex; align-items:center; flex-wrap:wrap; gap:7px}
+  .spacer {flex:1}
+  #list,form {display:grid; gap:12px}
+  article,form {padding:14px; border:1px solid var(--line); border-radius:12px}
+  article {display:grid; gap:10px}
+  form {background:var(--surface); margin-bottom:12px}
+  input,select,textarea {width:100%; min-width:0; background:Canvas}
+  input[type=checkbox] {width:16px; min-height:16px; margin:0; accent-color:var(--primary)}
+  input:read-only {color:var(--muted)}
+  label {display:grid; gap:4px}
+  .pair {display:grid; gap:10px; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr)}
+  code,textarea {font:12px/1.6 ui-monospace,monospace}
+  code,p,h2,summary {overflow-wrap:anywhere}
+  textarea {resize:vertical; min-height:130px}
+  summary {cursor:pointer; font-weight:500}
+  .tool {display:flex; align-items:center; gap:9px; padding:6px 0; cursor:pointer}
+  .tool input {flex-shrink:0}
+  .tools {border-top:1px solid var(--line); padding-top:10px}
+  .tool-list {display:grid; gap:2px 16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+  .tool-list .tool {min-width:0}
+  .tool-list .tool:hover code {color:var(--primary)}
+  .tools[open] summary {margin-bottom:5px}
+  .state {font-size:12px; color:var(--muted); display:flex; align-items:center; gap:6px}
+  .state::before {content:""; width:7px; height:7px; border-radius:50%; background:currentColor}
+  .connected {color:var(--success)}
+  .retrying {color:var(--alert)}
+  #message {margin:9px 0; min-height:1.5em; overflow-wrap:anywhere}
+  #message:empty {min-height:0; margin:14px 0}
+  #hint {margin:14px 0 6px}
+  #empty {padding:24px 8px; text-align:center}
+  @media(max-width:420px) {
+    body {padding:10px} .pair {grid-template-columns:minmax(0, 1fr)}
+    .row {gap:6px} button {padding:6px 9px} article {padding:12px}
+  }
+</style>
+</head>
+<body>
+<header class="row">
+  <button id="add" class="primary"></button><button id="import"></button>
+  <span class="spacer"></span><button id="refresh"></button>
+</header>
+<p id="message" role="status" aria-live="polite"></p>
+<form id="editor" hidden>
+  <h2 id="heading"></h2>
+  <div class="pair">
+    <label><span id="nameLabel"></span><input id="name" required maxlength="48" pattern="[a-zA-Z0-9_\-]+" placeholder="phone" spellcheck="false"></label>
+    <label><span id="transportLabel"></span><select id="transport"><option value="http">Streamable HTTP</option><option value="sse">HTTP + SSE</option></select></label>
+  </div>
+  <label><span id="urlLabel"></span><input id="url" type="url" placeholder="https://example.com/mcp" required spellcheck="false" autocomplete="off"></label>
+  <div class="pair">
+    <label><span id="connectLabel"></span><input id="timeout" type="number" required min="0.1" step="any"></label>
+    <label><span id="callLabel"></span><input id="toolTimeout" type="number" required min="0.1" step="any"></label>
+  </div>
+  <div class="row"><button id="save" class="primary"></button><button id="test" type="button"></button><button class="cancel" type="button"></button></div>
+</form>
+<form id="jsonForm" hidden>
+  <label><span id="jsonLabel"></span>
+    <textarea id="json" required spellcheck="false" placeholder='{"mcpServers":{"example":{"url":"https://example.com/mcp"}}}'></textarea>
+  </label>
+  <div class="row"><button id="doImport" class="primary"></button><button type="button" class="cancel"></button></div>
+</form>
+<div id="list"></div>
+<p id="hint" class="muted"></p>
+<script src="settings.js"></script>
+</body>
+</html>

@@ -145,9 +145,14 @@ class ToolDefinition:
     dangerous_actions: tuple[str, ...] = ()
     """For aggregate tools, classify these actions as dangerous by default."""
 
+    # Preserve provider schemas that cannot be flattened into ToolParameter
+    # objects (root $defs, oneOf, additionalProperties, etc.).
+    input_schema: Optional[Dict[str, Any]] = None
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name, "description": self.description,
+            **({"input_schema": deepcopy(self.input_schema)} if self.input_schema is not None else {}),
             "parameters": [p.to_dict() for p in self.parameters],
             "security_profile": self.security_profile,
             "suggested_category": self.suggested_category,
@@ -159,6 +164,11 @@ class ToolDefinition:
         }
 
     def to_openai_function(self) -> Dict[str, Any]:
+        if self.input_schema is not None:
+            return {"type": "function", "function": {
+                "name": self.name, "description": self.description,
+                "parameters": deepcopy(self.input_schema),
+            }}
         properties = {}
         required = []
         for param in self.parameters:
